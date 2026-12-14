@@ -401,6 +401,45 @@ async function startServer() {
     localFilePath?: string;
   }
 
+  async function fetchAssetWithSafeRedirect(
+    url: string,
+    authToken: string | undefined,
+    timeoutMs: number
+  ): Promise<globalThis.Response> {
+    let currentUrl = url;
+    let sendAuth = Boolean(authToken);
+    for (let hop = 0; hop < 4; hop++) {
+      const headers: Record<string, string> = {
+        Accept: 'application/octet-stream',
+        'User-Agent': 'Selo-Relay-Server',
+      };
+      if (sendAuth && authToken) {
+        headers.Authorization = `Bearer ${authToken}`;
+      }
+      const response = await fetch(currentUrl, {
+        headers,
+        redirect: 'manual',
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (
+        response.status === 301 ||
+        response.status === 302 ||
+        response.status === 303 ||
+        response.status === 307 ||
+        response.status === 308
+      ) {
+        const nextLocation = response.headers.get('location');
+        if (!nextLocation) return response;
+        const resolved = new URL(nextLocation, currentUrl);
+        sendAuth = resolved.origin === new URL(currentUrl).origin && Boolean(authToken);
+        currentUrl = resolved.toString();
+        continue;
+      }
+      return response;
+    }
+    throw new Error('Muitos redirecionamentos ao baixar ativo.');
+  }
+
   let cachedApkInfo: { fetchedAt: number; data: ResolvedApkRelease } | null = null;
 
   async function resolveLatestApkRelease(): Promise<ResolvedApkRelease> {
@@ -489,18 +528,10 @@ async function startServer() {
 
         if (manifestAsset) {
           try {
-            const manRes = await fetch(
+            const manRes = await fetchAssetWithSafeRedirect(
               ghToken ? manifestAsset.url : manifestAsset.browser_download_url,
-              {
-                headers: ghToken
-                  ? {
-                      Accept: 'application/octet-stream',
-                      Authorization: `Bearer ${ghToken}`,
-                      'User-Agent': 'Selo-Relay-Server',
-                    }
-                  : { 'User-Agent': 'Selo-Relay-Server' },
-                signal: AbortSignal.timeout(4000),
-              }
+              ghToken || undefined,
+              4500
             );
             if (manRes.ok) {
               const manData = (await manRes.json()) as {
@@ -603,18 +634,11 @@ async function startServer() {
     }
 
     try {
-      const headers: Record<string, string> = {
-        Accept: 'application/octet-stream',
-        'User-Agent': 'Selo-Relay-Server',
-      };
-      if (info.upstreamAuthToken) {
-        headers.Authorization = `Bearer ${info.upstreamAuthToken}`;
-      }
-      const upstream = await fetch(info.upstreamUrl, {
-        headers,
-        redirect: 'follow',
-        signal: AbortSignal.timeout(60_000),
-      });
+      const upstream = await fetchAssetWithSafeRedirect(
+        info.upstreamUrl,
+        info.upstreamAuthToken,
+        60_000
+      );
       if (!upstream.ok || !upstream.body) {
         res.status(502).json({ error: 'Falha ao obter o arquivo Selo.apk no momento.' });
         return;
