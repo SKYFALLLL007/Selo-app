@@ -1,0 +1,6 @@
+{
+  "name": "Selo",
+  "description": "Aplicativo de mensagens privadas com criptografia de ponta a ponta, adição de contatos por código ou arquivo .key e suporte offline.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

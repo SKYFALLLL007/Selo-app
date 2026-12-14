@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" fill="none">
+  <defs>
+    <linearGradient id="bgGrad" x1="0" y1="0" x2="512" y2="512" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F4F7FE" />
+      <stop offset="100%" stop-color="#EAF0FC" />
+    </linearGradient>
+    <radialGradient id="ambientGlow" cx="256" cy="272" r="158" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#9BC5FF" stop-opacity="0.48" />
+      <stop offset="65%" stop-color="#C7DFFF" stop-opacity="0.22" />
+      <stop offset="100%" stop-color="#EFF4FD" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="shieldRim" x1="148" y1="390" x2="364" y2="115" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0039C6" />
+      <stop offset="48%" stop-color="#0066F5" />
+      <stop offset="100%" stop-color="#199EFF" />
+    </linearGradient>
+    <linearGradient id="shieldInner" x1="176" y1="146" x2="342" y2="378" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F7FAFF" />
+      <stop offset="32%" stop-color="#DDEAFF" />
+      <stop offset="68%" stop-color="#76B3FF" />
+      <stop offset="100%" stop-color="#226CEB" />
+    </linearGradient>
+    <linearGradient id="innerGloss" x1="184" y1="150" x2="290" y2="280" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.95" />
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.0" />
+    </linearGradient>
+  </defs>
+
+  <rect width="512" height="512" rx="112" fill="url(#bgGrad)" />
+  <circle cx="256" cy="272" r="158" fill="url(#ambientGlow)" />
+
+  <!-- Outer 3D Royal Blue Shield -->
+  <path
+    d="M256 106 C246 106 236 114 214 125 C192 136 168 143 156 146 C146 149 142 156 142 167 V242 C142 318 190 376 247 402 C253 405 259 405 265 402 C322 376 370 318 370 242 V167 C370 156 366 149 356 146 C344 143 320 136 298 125 C276 114 266 106 256 106 Z"
+    fill="url(#shieldRim)"
+  />
+
+  <!-- Inner Frosted Blue-White Shield -->
+  <path
+    d="M256 132 C248 132 238 138 220 147 C202 156 184 162 174 164 C168 166 165 170 165 177 V242 C165 304 205 352 251 375 C254 377 258 377 261 375 C307 352 347 304 347 242 V177 C347 170 344 166 338 164 C328 162 310 156 292 147 C274 138 264 132 256 132 Z"
+    fill="url(#shieldInner)"
+  />
+
+  <!-- Soft Top-Left Frosted Highlight -->
+  <path
+    d="M256 137 C249 137 240 143 223 151 C206 160 189 165 179 167 C174 169 171 172 171 178 V240 C171 275 186 308 210 333 C218 282 248 228 310 188 C301 180 288 171 274 162 C265 144 261 137 256 137 Z"
+    fill="url(#innerGloss)"
+  />
+</svg>

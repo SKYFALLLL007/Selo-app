@@ -1,0 +1,48 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --font-display: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+    --font-sans: "DM Sans", system-ui, -apple-system, sans-serif;
+    --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  }
+
+  body {
+    font-family: var(--font-sans);
+    background-color: #f6f7f9;
+    color: #0f172a;
+  }
+
+  html.dark body {
+    background-color: #020617;
+    color: #f1f5f9;
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: var(--font-display);
+  }
+
+  code, pre, .font-mono {
+    font-family: var(--font-mono);
+  }
+}
+
+html.selo-anti-screenshot body {
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
+/* Anti-screenshot privacy blur shield: blurs message bubbles on hover out or when taking screenshot */
+html.selo-anti-screenshot .selo-protected-chat {
+  filter: blur(5px);
+  transition: filter 0.2s ease;
+}
+
+html.selo-anti-screenshot .selo-protected-chat:hover,
+html.selo-anti-screenshot .selo-protected-chat:focus-within {
+  filter: blur(0px);
+}
+
+

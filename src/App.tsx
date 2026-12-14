@@ -1,0 +1,4564 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Archive,
+  ArrowLeft,
+  AudioWaveform,
+  ChevronRight,
+  Eraser,
+  Eye,
+  EyeOff,
+  FileKey2,
+  Flame,
+  ImagePlus,
+  KeyRound,
+  Lock,
+  LockOpen,
+  MessageSquareLock,
+  Mic,
+  MoreVertical,
+  PackageCheck,
+  Paperclip,
+  Phone,
+  Play,
+  Radio,
+  Search,
+  Send,
+  ShieldAlert,
+  ShieldCheck,
+  SlidersHorizontal,
+  Square,
+  Timer,
+  Trash2,
+  Tv,
+  Unlink,
+  UserPlus,
+  WifiOff,
+  X,
+} from 'lucide-react';
+import {
+  computeSafetyVerification,
+  decryptCompactBinaryPacket,
+  decryptMessageFromContact,
+  derivePeerIdAndFingerprint,
+  deriveVoiceCallKey,
+  encryptCompactBinaryPacket,
+  generateDisposableAlias,
+  generateDisposableMailboxId,
+  generateIdentity,
+} from './lib/crypto';
+import { EncryptedVoiceRelay } from './lib/encryptedVoiceRelay';
+import { deleteAttachmentBlob, saveAttachmentBlob } from './lib/fileStore';
+import { sanitizeFileMetadata } from './lib/metadataSanitizer';
+import {
+  disableBlindPush,
+  enableAndSyncBlindPush,
+  getNotificationPermission,
+  isBlindPushSupported,
+  loadBlindPushEnabled,
+  showSeloNotification,
+  syncBlindPushTargets,
+  type SeloNotificationPermission,
+} from './lib/notifications';
+import { loadPinLockConfig, type PinLockConfig } from './lib/pinLock';
+import {
+  applyAppearancePreferences,
+  loadAppearancePreferences,
+  saveAppearancePreferences,
+  type AppearancePreferences,
+} from './lib/preferences';
+import {
+  compactBytesToRatchetEnvelope,
+  parseRatchetTextPacket,
+  ratchetDecryptBytes,
+  ratchetEncryptBytes,
+  ratchetEnvelopeToCompactBytes,
+} from './lib/ratchet';
+import { sealMessageForRecipient, unsealMessageEnvelope } from './lib/sealedSender';
+import { embedPacketInPng, extractPacketFromPng } from './lib/steganography';
+import {
+  loadContacts,
+  loadIdentity,
+  loadMessages,
+  loadOutbox,
+  loadPendingAliases,
+  loadPendingOutboxHandshakes,
+  loadRevokedPeers,
+  loadSearchablePreference,
+  saveContacts,
+  saveIdentity,
+  saveMessages,
+  saveOutbox,
+  savePendingAliases,
+  savePendingOutboxHandshakes,
+  saveRevokedPeers,
+  saveSearchablePreference,
+  wipeAllLocalData,
+  type QueuedOutboxItem,
+} from './lib/storage';
+import {
+  createVoiceMaskPipeline,
+  VOICE_MASK_OPTIONS,
+  type VoiceMaskPipeline,
+} from './lib/voiceMasking';
+import {
+  decodeWirePayload,
+  encodeControlWirePayload,
+  encodeFileWirePayload,
+  encodeTextWireBytes,
+  encodeYouTubeWirePayload,
+  MAX_ATTACHMENT_BYTES,
+  padWirePayload,
+  sanitizeFileName,
+} from './lib/wirePayload';
+import {
+  useLocalRelay,
+  type IncomingRelayMessage,
+  type IncomingRelayRequest,
+  type IncomingSealedRelayMessage,
+} from './hooks/useLocalRelay';
+import { useOnlineStatus } from './hooks/useOnlineStatus';
+import type {
+  ChatMessage,
+  Contact,
+  DirectoryPeer,
+  IncomingCallSignal,
+  MessageTransport,
+  PendingAliasRecord,
+  PendingConnectionRequest,
+  RatchetState,
+  UserIdentity,
+  VoiceMaskPreset,
+  YouTubeSyncEvent,
+} from './types';
+import { AddContactPanel } from './components/AddContactModal';
+import { AttachmentBubble } from './components/AttachmentBubble';
+import { ContactManageModal, type ContactManageAction } from './components/ContactManageModal';
+import { DecryptPacketPanel } from './components/DecryptPacketModal';
+import { MyKeyPanel } from './components/MyKeyModal';
+import { OfflineIndicator } from './components/OfflineIndicator';
+import { PacketExportModal, type ExportModalTab } from './components/PacketExportModal';
+import { PinLockScreen } from './components/PinLockScreen';
+import { ProtectionSeal } from './components/ProtectionSeal';
+import { PWAInstallButton } from './components/PWAInstallButton';
+import { SafetyVerifyModal } from './components/SafetyVerifyModal';
+import { SendSealedPhotoModal } from './components/SendSealedPhotoModal';
+import { SettingsModal } from './components/SettingsModal';
+import { VaultModal } from './components/VaultModal';
+import { VoiceCallBar, type VoiceCallStatus } from './components/VoiceCallBar';
+import { YouTubeWatchPanel, type WatchTogetherState } from './components/YouTubeWatchPanel';
+import type { SeloVaultPayload } from './lib/vault';
+
+type WorkspaceView = 'chats' | 'add-contact' | 'my-key' | 'decrypt';
+
+function formatTime(ts: number): string {
+  return new Date(ts).toLocaleTimeString('pt-BR', {
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+function sourceLabel(source: Contact['source']): string {
+  if (source === 'key-file') return 'Arquivo .key';
+  if (source === 'local-network') return 'Rede local';
+  if (source === 'qr') return 'QR Code';
+  if (source === 'directory') return 'Busca por nome';
+  return 'Código de contato';
+}
+
+function formatDuration(seconds: number): string {
+  const safe = Math.max(0, Math.floor(seconds));
+  const mins = Math.floor(safe / 60);
+  const secs = safe % 60;
+  return `${mins}:${secs.toString().padStart(2, '0')}`;
+}
+
+const DISAPPEAR_OPTIONS = [
+  { ms: 0, label: 'Desligado', short: 'Off' },
+  { ms: 60_000, label: '1 minuto', short: '1m' },
+  { ms: 5 * 60_000, label: '5 minutos', short: '5m' },
+  { ms: 3600_000, label: '1 hora', short: '1h' },
+  { ms: 24 * 3600_000, label: '24 horas', short: '24h' },
+] as const;
+
+function formatDisappearLabel(durationMs?: number): string {
+  if (!durationMs || durationMs <= 0) return 'Desligado';
+  const found = DISAPPEAR_OPTIONS.find((opt) => opt.ms === durationMs);
+  if (found) return found.label;
+  if (durationMs < 60_000) return `${Math.ceil(durationMs / 1000)}s`;
+  if (durationMs < 3600_000) return `${Math.round(durationMs / 60_000)} min`;
+  return `${Math.round(durationMs / 3600_000)} h`;
+}
+
+function formatDisappearShort(durationMs?: number): string {
+  if (!durationMs || durationMs <= 0) return '';
+  const found = DISAPPEAR_OPTIONS.find((opt) => opt.ms === durationMs);
+  if (found) return found.short;
+  if (durationMs < 3600_000) return `${Math.max(1, Math.round(durationMs / 60_000))}m`;
+  return `${Math.max(1, Math.round(durationMs / 3600_000))}h`;
+}
+
+function formatRemainingExpiry(expiresAt: number, nowTs: number): string {
+  const diffSec = Math.max(0, Math.ceil((expiresAt - nowTs) / 1000));
+  if (diffSec < 60) return `${diffSec}s`;
+  if (diffSec < 3600) return `${Math.ceil(diffSec / 60)}m`;
+  return `${Math.ceil(diffSec / 3600)}h`;
+}
+
+export default function App() {
+  const [identity, setIdentity] = useState<UserIdentity | null>(() => loadIdentity());
+  const [contacts, setContacts] = useState<Contact[]>(() => loadContacts());
+  const [messages, setMessages] = useState<ChatMessage[]>(() =>
+    loadMessages().filter((m) => m.expiresAt === undefined || m.expiresAt > Date.now())
+  );
+
+  const [appearance, setAppearance] = useState<AppearancePreferences>(() =>
+    loadAppearancePreferences()
+  );
+  const [pinConfig, setPinConfig] = useState<PinLockConfig | null>(() => loadPinLockConfig());
+  const [isAppLocked, setIsAppLocked] = useState<boolean>(() =>
+    Boolean(loadPinLockConfig()?.enabled)
+  );
+  const [showSettingsModal, setShowSettingsModal] = useState(false);
+
+  const [onboardingName, setOnboardingName] = useState('');
+  const [creatingIdentity, setCreatingIdentity] = useState(false);
+
+  const [activeView, setActiveView] = useState<WorkspaceView>('chats');
+  const [selectedPeerId, setSelectedPeerId] = useState<string | null>(null);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [discoverable, setDiscoverable] = useState(false);
+  const [searchable, setSearchable] = useState<boolean>(() => loadSearchablePreference());
+
+  const [pendingRequests, setPendingRequests] = useState<PendingConnectionRequest[]>([]);
+  const [pendingAliases, setPendingAliases] = useState<PendingAliasRecord[]>(() =>
+    loadPendingAliases()
+  );
+  const [revokedPeers, setRevokedPeers] = useState<string[]>(() => loadRevokedPeers());
+  const [outbox, setOutbox] = useState<QueuedOutboxItem[]>(() => loadOutbox());
+  const [outboxHandshakes, setOutboxHandshakes] = useState<string[]>(() =>
+    loadPendingOutboxHandshakes()
+  );
+  const [directoryMatches, setDirectoryMatches] = useState<DirectoryPeer[]>([]);
+  const [searchingDirectory, setSearchingDirectory] = useState(false);
+  const [composerMode, setComposerMode] = useState<MessageTransport>('local-network');
+  const [draftText, setDraftText] = useState('');
+  const [composerError, setComposerError] = useState('');
+  const [sending, setSending] = useState(false);
+
+  const [showSealedPhotoModal, setShowSealedPhotoModal] = useState(false);
+  const [showVaultModal, setShowVaultModal] = useState(false);
+  const [viewOnceDraft, setViewOnceDraft] = useState(false);
+  const [showDisappearMenu, setShowDisappearMenu] = useState(false);
+  const [showChatManageMenu, setShowChatManageMenu] = useState(false);
+  const [nowTick, setNowTick] = useState(() => Date.now());
+  const [notifPermission, setNotifPermission] = useState<SeloNotificationPermission>(() =>
+    getNotificationPermission()
+  );
+  const [blindPushEnabled, setBlindPushEnabled] = useState<boolean>(() => loadBlindPushEnabled());
+  const [blindPushBusy, setBlindPushBusy] = useState(false);
+  const [blindPushError, setBlindPushError] = useState('');
+  const [youtubeOpenByPeer, setYoutubeOpenByPeer] = useState<Record<string, boolean>>({});
+  const [watchSessions, setWatchSessions] = useState<Record<string, WatchTogetherState>>({});
+
+  const [safetyModalPeerId, setSafetyModalPeerId] = useState<string | null>(null);
+  const [manageModalState, setManageModalState] = useState<{
+    peerId: string;
+    action: ContactManageAction;
+  } | null>(null);
+  const [packetExportData, setPacketExportData] = useState<{
+    recipientName: string;
+    packet: string;
+    compactBytes?: Uint8Array;
+    messageId: string;
+    initialTab?: ExportModalTab;
+  } | null>(null);
+  const [showWipeConfirm, setShowWipeConfirm] = useState(false);
+
+  const [isRecordingAudio, setIsRecordingAudio] = useState(false);
+  const [recordingSeconds, setRecordingSeconds] = useState(0);
+
+  const [callState, setCallState] = useState<{
+    callId: string;
+    peerId: string;
+    peerName: string;
+    status: VoiceCallStatus;
+    startedAt: number | null;
+    isMuted: boolean;
+    transportMode?: 'p2p' | 'relay';
+  } | null>(null);
+  const [callDurationSec, setCallDurationSec] = useState(0);
+
+  const isOnline = useOnlineStatus();
+  const threadEndRef = useRef<HTMLDivElement>(null);
+  const fileAttachInputRef = useRef<HTMLInputElement>(null);
+  const compactCacheRef = useRef<Map<string, Uint8Array>>(new Map());
+  const peerLockRef = useRef<Map<string, Promise<unknown>>>(new Map());
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const recordingStreamRef = useRef<MediaStream | null>(null);
+  const recordingChunksRef = useRef<BlobPart[]>([]);
+  const recordingTimerRef = useRef<number | null>(null);
+
+  const pcRef = useRef<RTCPeerConnection | null>(null);
+  const localCallStreamRef = useRef<MediaStream | null>(null);
+  const remoteAudioRef = useRef<HTMLAudioElement | null>(null);
+  const pendingIceRef = useRef<RTCIceCandidateInit[]>([]);
+  const voiceRelayRef = useRef<EncryptedVoiceRelay | null>(null);
+  const relayActiveCallIdRef = useRef<string | null>(null);
+  const relayInitPromiseRef = useRef<{ callId: string; promise: Promise<void> } | null>(null);
+  const callAudioCtxRef = useRef<AudioContext | null>(null);
+  const voiceMaskPipelineRef = useRef<VoiceMaskPipeline | null>(null);
+  const recVoiceMaskPipelineRef = useRef<VoiceMaskPipeline | null>(null);
+  const p2pFallbackTimerRef = useRef<number | null>(null);
+  const p2pDisconnectTimerRef = useRef<number | null>(null);
+  const callMutedRef = useRef<boolean>(false);
+  const acceptingCallIdRef = useRef<string | null>(null);
+  const activeCallRef = useRef<{
+    callId: string;
+    peerId: string;
+    peerName: string;
+    status: VoiceCallStatus;
+    remoteOfferSdp?: string;
+  } | null>(null);
+  const hiddenAtRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    saveAppearancePreferences(appearance);
+    applyAppearancePreferences(appearance);
+    const nextMask: VoiceMaskPreset = appearance.voiceMask ?? 'off';
+    voiceMaskPipelineRef.current?.setPreset(nextMask);
+    recVoiceMaskPipelineRef.current?.setPreset(nextMask);
+  }, [appearance]);
+
+  useEffect(() => {
+    if (identity) saveIdentity(identity);
+  }, [identity]);
+
+  useEffect(() => {
+    saveContacts(contacts);
+  }, [contacts]);
+
+  useEffect(() => {
+    saveMessages(messages);
+  }, [messages]);
+
+  useEffect(() => {
+    saveOutbox(outbox);
+  }, [outbox]);
+
+  useEffect(() => {
+    savePendingOutboxHandshakes(outboxHandshakes);
+  }, [outboxHandshakes]);
+
+  useEffect(() => {
+    savePendingAliases(pendingAliases);
+  }, [pendingAliases]);
+
+  useEffect(() => {
+    saveRevokedPeers(revokedPeers);
+  }, [revokedPeers]);
+
+  useEffect(() => {
+    saveSearchablePreference(searchable);
+  }, [searchable]);
+
+  const identityRef = useRef(identity);
+  const contactsRef = useRef(contacts);
+  const messagesRef = useRef(messages);
+  const outboxRef = useRef(outbox);
+  const outboxHandshakesRef = useRef(outboxHandshakes);
+  const pendingAliasesRef = useRef(pendingAliases);
+  const revokedPeersRef = useRef(revokedPeers);
+  const appearanceRef = useRef(appearance);
+  const selectedPeerIdRef = useRef(selectedPeerId);
+  const blindPushEnabledRef = useRef(blindPushEnabled);
+  const pinConfigRef = useRef(pinConfig);
+  const isOnlineRef = useRef(isOnline);
+  const isRecordingAudioRef = useRef(isRecordingAudio);
+  const connectionStateRef = useRef<'disconnected' | 'connecting' | 'connected'>('disconnected');
+  const sendRelayHandshakeRef = useRef<
+    (type: 'relay:request' | 'relay:accept', toPeerId: string) => boolean
+  >(() => false);
+  const sendEncryptedMessageRef = useRef<
+    (payload: {
+      id: string;
+      toPeerId: string;
+      ciphertext: string;
+      iv: string;
+      timestamp: number;
+      ephemeral?: boolean;
+    }) => boolean
+  >(() => false);
+  const sendSealedMessageRef = useRef<
+    (payload: {
+      id: string;
+      toTargetId: string;
+      sealedEnvelope: string;
+      timestamp: number;
+      ephemeral?: boolean;
+    }) => boolean
+  >(() => false);
+  identityRef.current = identity;
+  contactsRef.current = contacts;
+  messagesRef.current = messages;
+  outboxRef.current = outbox;
+  outboxHandshakesRef.current = outboxHandshakes;
+  pendingAliasesRef.current = pendingAliases;
+  revokedPeersRef.current = revokedPeers;
+  appearanceRef.current = appearance;
+  selectedPeerIdRef.current = selectedPeerId;
+  blindPushEnabledRef.current = blindPushEnabled;
+  pinConfigRef.current = pinConfig;
+  isOnlineRef.current = isOnline;
+  isRecordingAudioRef.current = isRecordingAudio;
+
+  const enqueueOutboxItem = useCallback((item: QueuedOutboxItem) => {
+    setOutbox((prev) => {
+      if (prev.some((x) => x.id === item.id)) return prev;
+      const next = [...prev, item].slice(-80);
+      outboxRef.current = next;
+      return next;
+    });
+  }, []);
+
+  const sendOrQueueHandshake = useCallback((peerId: string) => {
+    const sent = sendRelayHandshakeRef.current('relay:request', peerId);
+    if (!sent) {
+      setOutboxHandshakes((prev) => {
+        if (prev.includes(peerId)) return prev;
+        const next = [...prev, peerId].slice(-50);
+        outboxHandshakesRef.current = next;
+        return next;
+      });
+    }
+  }, []);
+
+  const withPeerLock = useCallback(<T,>(peerId: string, task: () => Promise<T>): Promise<T> => {
+    const prev = peerLockRef.current.get(peerId) || Promise.resolve();
+    const next = prev.then(task, task);
+    peerLockRef.current.set(
+      peerId,
+      next.catch(() => undefined)
+    );
+    return next;
+  }, []);
+
+  const updateContactRatchet = useCallback((peerId: string, nextRatchet: RatchetState) => {
+    contactsRef.current = contactsRef.current.map((c) =>
+      c.peerId === peerId ? { ...c, ratchet: nextRatchet } : c
+    );
+    setContacts((prev) =>
+      prev.map((c) => (c.peerId === peerId ? { ...c, ratchet: nextRatchet } : c))
+    );
+  }, []);
+
+  const handleResetRatchet = useCallback((peerId: string) => {
+    contactsRef.current = contactsRef.current.map((c) =>
+      c.peerId === peerId ? { ...c, ratchet: undefined } : c
+    );
+    setContacts((prev) =>
+      prev.map((c) => (c.peerId === peerId ? { ...c, ratchet: undefined } : c))
+    );
+  }, []);
+
+  const unrevokePeerIds = useCallback((ids: Array<string | undefined>) => {
+    const clean = ids.filter((x): x is string => Boolean(x));
+    if (clean.length === 0) return;
+    setRevokedPeers((prev) => {
+      const next = prev.filter((id) => !clean.includes(id));
+      revokedPeersRef.current = next;
+      return next;
+    });
+  }, []);
+
+  const upsertContact = useCallback(
+    (contact: Contact) => {
+      unrevokePeerIds([contact.peerId, contact.theirAliasId]);
+      setContacts((prev) => {
+        const idx = prev.findIndex((c) => c.peerId === contact.peerId);
+        const next =
+          idx === -1
+            ? [contact, ...prev]
+            : prev.map((item, i) =>
+                i === idx
+                  ? {
+                      ...item,
+                      displayName: contact.displayName || item.displayName,
+                      publicKeyJwk: contact.publicKeyJwk,
+                      fingerprint: contact.fingerprint,
+                      safetyDigits: contact.safetyDigits,
+                      safetySymbols: contact.safetySymbols,
+                      source: contact.source,
+                      myLocalIdentity: contact.myLocalIdentity || item.myLocalIdentity,
+                      myAliasId: contact.myAliasId || item.myAliasId,
+                      theirAliasId: contact.theirAliasId || item.theirAliasId,
+                    }
+                  : item
+              );
+        contactsRef.current = next;
+        return next;
+      });
+      setSelectedPeerId(contact.peerId);
+      setActiveView('chats');
+    },
+    [unrevokePeerIds]
+  );
+
+  const deliverRatchetPayload = useCallback(
+    async (
+      latestContact: Contact,
+      rawPacket: string,
+      envelopeId: string,
+      timestamp: number,
+      ephemeral?: boolean
+    ): Promise<boolean> => {
+      const myId = identityRef.current;
+      if (!myId) return false;
+      const effId = latestContact.myLocalIdentity || myId;
+      const targetId = latestContact.theirAliasId || latestContact.peerId;
+      const useSealed = appearanceRef.current.sealedSender !== false;
+
+      if (useSealed) {
+        const sealedEnvelope = await sealMessageForRecipient({
+          recipientPublicKeyJwk: latestContact.publicKeyJwk,
+          recipientRoutingId: targetId,
+          senderPeerId: effId.peerId,
+          senderPublicKeyJwk: effId.publicKeyJwk,
+          senderName: myId.displayName,
+          innerId: envelopeId,
+          iv: 'dr3',
+          ciphertext: rawPacket,
+          timestamp,
+        });
+
+        const sent =
+          connectionStateRef.current === 'connected'
+            ? sendSealedMessageRef.current({
+                id: envelopeId,
+                toTargetId: targetId,
+                sealedEnvelope,
+                timestamp,
+                ephemeral,
+              })
+            : false;
+
+        if (!sent && !ephemeral) {
+          enqueueOutboxItem({
+            id: envelopeId,
+            toPeerId: latestContact.peerId,
+            toTargetId: targetId,
+            sealedEnvelope,
+            ciphertext: rawPacket,
+            iv: 'dr3',
+            timestamp,
+          });
+        }
+        return sent;
+      }
+
+      const sent =
+        connectionStateRef.current === 'connected'
+          ? sendEncryptedMessageRef.current({
+              id: envelopeId,
+              toPeerId: latestContact.peerId,
+              ciphertext: rawPacket,
+              iv: 'dr3',
+              timestamp,
+              ephemeral,
+            })
+          : false;
+
+      if (!sent && !ephemeral) {
+        enqueueOutboxItem({
+          id: envelopeId,
+          toPeerId: latestContact.peerId,
+          ciphertext: rawPacket,
+          iv: 'dr3',
+          timestamp,
+        });
+      }
+      return sent;
+    },
+    [enqueueOutboxItem]
+  );
+
+  const handleCycleVoiceMask = useCallback(() => {
+    setAppearance((prev) => {
+      const current = prev.voiceMask ?? 'off';
+      const idx = VOICE_MASK_OPTIONS.findIndex((o) => o.id === current);
+      const next = VOICE_MASK_OPTIONS[(idx + 1) % VOICE_MASK_OPTIONS.length].id;
+      return { ...prev, voiceMask: next };
+    });
+  }, []);
+
+  const handleCreateDisposableAlias = useCallback((alias: PendingAliasRecord) => {
+    setPendingAliases((prev) => {
+      const filtered = prev.filter(
+        (p) => p.peerId !== alias.peerId && p.mailboxId !== alias.mailboxId
+      );
+      const next = [alias, ...filtered].slice(0, 30);
+      pendingAliasesRef.current = next;
+      return next;
+    });
+  }, []);
+
+  const handleRotateContactAlias = useCallback(
+    async (peerId: string) => {
+      const myId = identityRef.current;
+      if (!myId) return;
+      const newBox = generateDisposableMailboxId();
+      let updatedContact: Contact | null = null;
+      setContacts((prev) => {
+        const next = prev.map((c) => {
+          if (c.peerId !== peerId) return c;
+          updatedContact = { ...c, myAliasId: newBox };
+          return updatedContact;
+        });
+        contactsRef.current = next;
+        return next;
+      });
+      if (!updatedContact) return;
+      const contactSnapshot: Contact = updatedContact;
+      const effId = contactSnapshot.myLocalIdentity || myId;
+
+      await withPeerLock(peerId, async () => {
+        const latest =
+          contactsRef.current.find((c) => c.peerId === peerId) || contactSnapshot;
+        const wireBytes = padWirePayload(
+          encodeControlWirePayload({
+            action: 'alias-sync',
+            mailboxId: newBox,
+            sentAt: Date.now(),
+          })
+        );
+        const res = await ratchetEncryptBytes(effId, latest, wireBytes);
+        updateContactRatchet(latest.peerId, res.nextRatchet);
+        await deliverRatchetPayload(
+          latest,
+          res.rawPacket,
+          res.envelope.id,
+          res.envelope.ts
+        );
+      });
+    },
+    [deliverRatchetPayload, updateContactRatchet, withPeerLock]
+  );
+
+  const handleAddContactFromModal = useCallback(
+    async (incomingContact: Contact) => {
+      const myId = identityRef.current;
+      if (!myId) return;
+
+      // For SELO-KEY-V2 disposable keys, immediately create an isolated local ECDH identity + mailbox
+      if (incomingContact.theirAliasId && !incomingContact.myLocalIdentity) {
+        const alias = await generateDisposableAlias(myId.displayName);
+        const isolatedIdentity: UserIdentity = {
+          peerId: alias.peerId,
+          displayName: alias.displayName,
+          publicKeyJwk: alias.publicKeyJwk,
+          privateKeyJwk: alias.privateKeyJwk,
+          fingerprint: alias.fingerprint,
+          createdAt: alias.createdAt,
+        };
+        const safety = await computeSafetyVerification(
+          isolatedIdentity.publicKeyJwk,
+          incomingContact.publicKeyJwk
+        );
+        const isolatedContact: Contact = {
+          ...incomingContact,
+          safetyDigits: safety.digits,
+          safetySymbols: safety.symbols,
+          myLocalIdentity: isolatedIdentity,
+          myAliasId: alias.mailboxId,
+        };
+        upsertContact(isolatedContact);
+
+        // Immediately push our disposable mailbox ID & isolated public key inside an E2EE sealed control packet
+        void withPeerLock(isolatedContact.peerId, async () => {
+          const latest =
+            contactsRef.current.find((c) => c.peerId === isolatedContact.peerId) ||
+            isolatedContact;
+          const wireBytes = padWirePayload(
+            encodeControlWirePayload({
+              action: 'alias-sync',
+              mailboxId: alias.mailboxId,
+              sentAt: Date.now(),
+            })
+          );
+          const res = await ratchetEncryptBytes(isolatedIdentity, latest, wireBytes);
+          updateContactRatchet(latest.peerId, res.nextRatchet);
+          await deliverRatchetPayload(
+            latest,
+            res.rawPacket,
+            res.envelope.id,
+            res.envelope.ts
+          );
+        });
+        return;
+      }
+
+      const withBox: Contact = incomingContact.myAliasId
+        ? incomingContact
+        : { ...incomingContact, myAliasId: generateDisposableMailboxId() };
+      upsertContact(withBox);
+    },
+    [deliverRatchetPayload, updateContactRatchet, upsertContact, withPeerLock]
+  );
+
+  const appendMessageIdempotent = useCallback((msg: ChatMessage, skipExpiry = false) => {
+    const contact = contactsRef.current.find((c) => c.peerId === msg.contactPeerId);
+    const disappearMs = contact?.disappearAfterMs;
+    const stampedMsg: ChatMessage =
+      !skipExpiry && disappearMs && disappearMs > 0 && msg.expiresAt === undefined
+        ? { ...msg, expiresAt: msg.timestamp + disappearMs }
+        : msg;
+
+    setMessages((prev) => {
+      if (prev.some((m) => m.id === stampedMsg.id)) return prev;
+      return [...prev, stampedMsg];
+    });
+    setContacts((prev) =>
+      prev.map((c) => (c.peerId === stampedMsg.contactPeerId ? { ...c, lastMessageAt: stampedMsg.timestamp } : c))
+    );
+  }, []);
+
+  const notifyIfNeeded = useCallback((_senderName: string, peerId: string, _body: string) => {
+    if (!blindPushEnabledRef.current) return;
+    const isBackground =
+      typeof document !== 'undefined' && (document.visibilityState !== 'visible' || !document.hasFocus());
+    const isDifferentChat = selectedPeerIdRef.current !== peerId;
+    if (isBackground || isDifferentChat) {
+      void showSeloNotification({
+        title: 'Selo',
+        body: 'Nova atividade criptografada aguardando.',
+        tag: 'selo-blind-activity',
+      });
+    }
+  }, []);
+
+  const handleIncomingRelayMessage = useCallback(
+    async (incoming: IncomingRelayMessage, matchedContactOverride?: Contact) => {
+      const myId = identityRef.current;
+      if (!myId) return;
+
+      let contact =
+        matchedContactOverride ||
+        contactsRef.current.find((c) => c.peerId === incoming.fromPeerId);
+      if (!contact) {
+        const derived = await derivePeerIdAndFingerprint(incoming.fromPublicKeyJwk);
+        if (
+          revokedPeersRef.current.includes(incoming.fromPeerId) ||
+          revokedPeersRef.current.includes(derived.peerId)
+        ) {
+          return;
+        }
+        const safety = await computeSafetyVerification(myId.publicKeyJwk, incoming.fromPublicKeyJwk);
+        contact = {
+          peerId: derived.peerId,
+          displayName: incoming.fromName,
+          publicKeyJwk: incoming.fromPublicKeyJwk,
+          fingerprint: derived.fingerprint,
+          safetyDigits: safety.digits,
+          safetySymbols: safety.symbols,
+          verified: false,
+          source: 'local-network',
+          addedAt: Date.now(),
+          myAliasId: generateDisposableMailboxId(),
+        };
+        contactsRef.current = [contact, ...contactsRef.current];
+        setContacts((prev) => (prev.some((c) => c.peerId === contact!.peerId) ? prev : [contact!, ...prev]));
+        setPendingRequests((prev) => prev.filter((p) => p.fromPeerId !== contact!.peerId));
+      }
+
+      const peerId = contact.peerId;
+      await withPeerLock(peerId, async () => {
+        const latestContact = contactsRef.current.find((c) => c.peerId === peerId) || contact!;
+        const effectiveId = latestContact.myLocalIdentity || myId;
+        try {
+          if (incoming.iv === 'dr3' || incoming.ciphertext.startsWith('SELO-DR3:')) {
+            const env = parseRatchetTextPacket(incoming.ciphertext);
+            if (!env || env.fromPeerId !== latestContact.peerId || env.toPeerId !== effectiveId.peerId) {
+              return;
+            }
+            const res = await ratchetDecryptBytes(effectiveId, latestContact, env);
+            updateContactRatchet(latestContact.peerId, res.nextRatchet);
+
+            const decoded = decodeWirePayload(res.data);
+
+            if (decoded.kind === 'youtube') {
+              const ev = decoded.event;
+              if (ev.action === 'close') {
+                setWatchSessions((prev) => {
+                  const next = { ...prev };
+                  delete next[latestContact.peerId];
+                  return next;
+                });
+                setYoutubeOpenByPeer((prev) => ({ ...prev, [latestContact.peerId]: false }));
+              } else {
+                setWatchSessions((prev) => ({
+                  ...prev,
+                  [latestContact.peerId]: {
+                    videoId: ev.videoId,
+                    title: ev.title || prev[latestContact.peerId]?.title,
+                    playing: ev.action === 'load' || ev.action === 'play',
+                    time: ev.time,
+                    updatedAt: ev.sentAt,
+                    remoteTick: Date.now() + Math.random(),
+                    lastAction: ev.action,
+                  },
+                }));
+                if (ev.action === 'load') {
+                  setActiveView('chats');
+                  setSelectedPeerId(latestContact.peerId);
+                  setYoutubeOpenByPeer((prev) => ({ ...prev, [latestContact.peerId]: true }));
+                  appendMessageIdempotent({
+                    id: incoming.id,
+                    contactPeerId: latestContact.peerId,
+                    direction: 'incoming',
+                    plaintext: ev.title
+                      ? `Compartilhou no YouTube: ${ev.title}`
+                      : `Compartilhou um vídeo do YouTube (https://youtu.be/${ev.videoId})`,
+                    timestamp: incoming.timestamp,
+                    transport: 'local-network',
+                    status: 'received',
+                    ratchetStep: res.stepNumber,
+                    youtubeShare: {
+                      videoId: ev.videoId,
+                      title: ev.title,
+                    },
+                  });
+                  notifyIfNeeded(
+                    latestContact.displayName,
+                    latestContact.peerId,
+                    ev.title
+                      ? `Enviou no YouTube: ${ev.title}`
+                      : 'Compartilhou um vídeo do YouTube para assistirem juntos'
+                  );
+                }
+              }
+              return;
+            }
+
+            if (decoded.kind === 'control') {
+              const ev = decoded.event;
+              if (ev.action === 'media-viewed') {
+                const viewedId = ev.messageId;
+                setMessages((prev) => {
+                  const next = prev.map((m) =>
+                    m.id === viewedId
+                      ? {
+                          ...m,
+                          isViewed: true,
+                          attachment: m.attachment ? { ...m.attachment, isViewed: true } : undefined,
+                        }
+                      : m
+                  );
+                  saveMessages(next);
+                  return next;
+                });
+                void deleteAttachmentBlob(viewedId);
+                return;
+              }
+
+              if (ev.action === 'alias-sync') {
+                contactsRef.current = contactsRef.current.map((c) =>
+                  c.peerId === latestContact.peerId ? { ...c, theirAliasId: ev.mailboxId } : c
+                );
+                setContacts((prev) =>
+                  prev.map((c) =>
+                    c.peerId === latestContact.peerId ? { ...c, theirAliasId: ev.mailboxId } : c
+                  )
+                );
+                return;
+              }
+
+              const nextMs = ev.durationMs;
+              contactsRef.current = contactsRef.current.map((c) =>
+                c.peerId === latestContact.peerId ? { ...c, disappearAfterMs: nextMs } : c
+              );
+              setContacts((prev) =>
+                prev.map((c) =>
+                  c.peerId === latestContact.peerId ? { ...c, disappearAfterMs: nextMs } : c
+                )
+              );
+              appendMessageIdempotent(
+                {
+                  id: incoming.id,
+                  contactPeerId: latestContact.peerId,
+                  direction: 'incoming',
+                  plaintext:
+                    nextMs > 0
+                      ? `Mensagens temporárias ativadas (${formatDisappearLabel(nextMs)})`
+                      : 'Mensagens temporárias desativadas nesta conversa',
+                  timestamp: incoming.timestamp,
+                  transport: 'local-network',
+                  status: 'received',
+                  ratchetStep: res.stepNumber,
+                },
+                true
+              );
+              notifyIfNeeded(
+                latestContact.displayName,
+                latestContact.peerId,
+                nextMs > 0
+                  ? `Ativou mensagens temporárias (${formatDisappearLabel(nextMs)})`
+                  : 'Desativou as mensagens temporárias'
+              );
+              return;
+            }
+
+            if (decoded.kind === 'file') {
+              const blob = new Blob([new Uint8Array(decoded.fileBytes)], { type: decoded.meta.mimeType });
+              await saveAttachmentBlob(incoming.id, blob);
+              const isAudio = decoded.meta.mimeType.toLowerCase().startsWith('audio/');
+              const isViewOnce = Boolean(decoded.meta.viewOnce);
+              appendMessageIdempotent({
+                id: incoming.id,
+                contactPeerId: latestContact.peerId,
+                direction: 'incoming',
+                plaintext: decoded.meta.isStegoPng
+                  ? 'Foto Selada recebida'
+                  : isViewOnce
+                  ? isAudio
+                    ? 'Áudio de visualização única recebido'
+                    : 'Foto de visualização única recebida'
+                  : isAudio
+                  ? 'Mensagem de áudio recebida'
+                  : `Arquivo: ${decoded.meta.name}`,
+                timestamp: incoming.timestamp,
+                transport: decoded.meta.isStegoPng ? 'stego-png' : 'local-network',
+                status: 'received',
+                ratchetStep: res.stepNumber,
+                viewOnce: isViewOnce,
+                isViewed: false,
+                attachment: {
+                  ...decoded.meta,
+                  viewOnce: isViewOnce,
+                  isViewed: false,
+                },
+              });
+              notifyIfNeeded(
+                latestContact.displayName,
+                latestContact.peerId,
+                decoded.meta.isStegoPng
+                  ? 'Foto Selada recebida'
+                  : isViewOnce
+                  ? isAudio
+                    ? 'Enviou um áudio de visualização única (1x)'
+                    : 'Enviou uma foto de visualização única (1x)'
+                  : isAudio
+                  ? 'Enviou uma mensagem de áudio'
+                  : `Arquivo cifrado recebido: ${decoded.meta.name}`
+              );
+              return;
+            }
+
+            appendMessageIdempotent({
+              id: incoming.id,
+              contactPeerId: latestContact.peerId,
+              direction: 'incoming',
+              plaintext: decoded.text,
+              timestamp: incoming.timestamp,
+              transport: 'local-network',
+              status: 'received',
+              ratchetStep: res.stepNumber,
+            });
+            notifyIfNeeded(
+              latestContact.displayName,
+              latestContact.peerId,
+              'Nova mensagem privada recebida'
+            );
+            return;
+          }
+
+          const plaintext = await decryptMessageFromContact(
+            effectiveId,
+            latestContact.publicKeyJwk,
+            incoming.fromPeerId,
+            effectiveId.peerId,
+            incoming.timestamp,
+            incoming.ciphertext,
+            incoming.iv
+          );
+
+          appendMessageIdempotent({
+            id: incoming.id,
+            contactPeerId: latestContact.peerId,
+            direction: 'incoming',
+            plaintext,
+            timestamp: incoming.timestamp,
+            transport: 'local-network',
+            status: 'received',
+          });
+          notifyIfNeeded(
+            latestContact.displayName,
+            latestContact.peerId,
+            'Nova mensagem privada recebida'
+          );
+        } catch {
+          // Invalid ciphertext or key mismatch ignored silently
+        }
+      });
+    },
+    [appendMessageIdempotent, notifyIfNeeded, updateContactRatchet, withPeerLock]
+  );
+
+  const handleIncomingSealedMessage = useCallback(
+    async (msg: IncomingSealedRelayMessage) => {
+      const myId = identityRef.current;
+      if (!myId || !msg.sealedEnvelope) return;
+
+      const routingId = msg.toTargetId || myId.peerId;
+      const candidateIdentities: Array<{
+        identity: UserIdentity;
+        pendingAlias?: PendingAliasRecord;
+        matchedContact?: Contact;
+      }> = [];
+
+      for (const c of contactsRef.current) {
+        if (
+          c.myAliasId === routingId ||
+          c.myLocalIdentity?.peerId === routingId
+        ) {
+          candidateIdentities.push({
+            identity: c.myLocalIdentity || myId,
+            matchedContact: c,
+          });
+        }
+      }
+
+      for (const alias of pendingAliasesRef.current) {
+        if (alias.mailboxId === routingId || alias.peerId === routingId) {
+          candidateIdentities.push({
+            identity: {
+              peerId: alias.peerId,
+              displayName: alias.displayName,
+              publicKeyJwk: alias.publicKeyJwk,
+              privateKeyJwk: alias.privateKeyJwk,
+              fingerprint: alias.fingerprint,
+              createdAt: alias.createdAt,
+            },
+            pendingAlias: alias,
+          });
+        }
+      }
+
+      candidateIdentities.push({ identity: myId });
+
+      for (const candidate of candidateIdentities) {
+        try {
+          const unsealed = await unsealMessageEnvelope({
+            myIdentity: candidate.identity,
+            routingId,
+            sealedEnvelope: msg.sealedEnvelope,
+          });
+
+          let matchedContact = candidate.matchedContact;
+
+          if (
+            !matchedContact &&
+            revokedPeersRef.current.includes(unsealed.fromPeerId)
+          ) {
+            return;
+          }
+
+          if (!matchedContact && candidate.pendingAlias) {
+            const existing = contactsRef.current.find((c) => c.peerId === unsealed.fromPeerId);
+            if (existing) {
+              matchedContact = existing;
+            } else {
+              const derived = await derivePeerIdAndFingerprint(unsealed.fromPublicKeyJwk);
+              if (revokedPeersRef.current.includes(derived.peerId)) {
+                return;
+              }
+              const safety = await computeSafetyVerification(
+                candidate.identity.publicKeyJwk,
+                unsealed.fromPublicKeyJwk
+              );
+              const promoted: Contact = {
+                peerId: derived.peerId,
+                displayName: unsealed.fromName,
+                publicKeyJwk: unsealed.fromPublicKeyJwk,
+                fingerprint: derived.fingerprint,
+                safetyDigits: safety.digits,
+                safetySymbols: safety.symbols,
+                verified: false,
+                source: 'key-code',
+                addedAt: Date.now(),
+                myLocalIdentity: candidate.identity,
+                myAliasId: candidate.pendingAlias.mailboxId,
+              };
+              contactsRef.current = [promoted, ...contactsRef.current];
+              setContacts((prev) =>
+                prev.some((c) => c.peerId === promoted.peerId) ? prev : [promoted, ...prev]
+              );
+              const remainingAliases = pendingAliasesRef.current.filter(
+                (p) => p.mailboxId !== candidate.pendingAlias!.mailboxId
+              );
+              pendingAliasesRef.current = remainingAliases;
+              setPendingAliases(remainingAliases);
+              matchedContact = promoted;
+            }
+          }
+
+          await handleIncomingRelayMessage(unsealed, matchedContact);
+          return;
+        } catch {
+          // Try next candidate identity
+        }
+      }
+    },
+    [handleIncomingRelayMessage]
+  );
+
+  const handleIncomingHandshake = useCallback(async (req: IncomingRelayRequest) => {
+    const myId = identityRef.current;
+    if (!myId) return;
+
+    const derived = await derivePeerIdAndFingerprint(req.fromPublicKeyJwk);
+    const safety = await computeSafetyVerification(myId.publicKeyJwk, req.fromPublicKeyJwk);
+
+    if (req.type === 'relay:accept') {
+      upsertContact({
+        peerId: derived.peerId,
+        displayName: req.fromName,
+        publicKeyJwk: req.fromPublicKeyJwk,
+        fingerprint: derived.fingerprint,
+        safetyDigits: safety.digits,
+        safetySymbols: safety.symbols,
+        verified: false,
+        source: 'local-network',
+        addedAt: Date.now(),
+        myAliasId: generateDisposableMailboxId(),
+      });
+      return;
+    }
+
+    const exists = contactsRef.current.some((c) => c.peerId === derived.peerId);
+    if (exists) {
+      sendRelayHandshakeRef.current('relay:accept', derived.peerId);
+      return;
+    }
+
+    if (revokedPeersRef.current.includes(derived.peerId)) {
+      return;
+    }
+
+    setPendingRequests((prev) => {
+      if (prev.some((p) => p.fromPeerId === derived.peerId)) return prev;
+      return [
+        {
+          fromPeerId: derived.peerId,
+          fromName: req.fromName,
+          fromPublicKeyJwk: req.fromPublicKeyJwk,
+          safetyDigits: safety.digits,
+          safetySymbols: safety.symbols,
+          timestamp: req.timestamp,
+        },
+        ...prev,
+      ];
+    });
+    notifyIfNeeded(req.fromName, derived.peerId, 'Enviou a chave para conectar com você no Selo');
+  }, [notifyIfNeeded, upsertContact]);
+
+  const handleDeliveryAck = useCallback(
+    (messageId: string, status: 'delivered' | 'queued' | 'peer_offline') => {
+      setMessages((prev) =>
+        prev.map((m) => {
+          if (m.id !== messageId) return m;
+          if (m.status === 'delivered') return m;
+          return { ...m, status };
+        })
+      );
+    },
+    []
+  );
+
+  const sendCallSignalRef = useRef<
+    (payload: {
+      callId: string;
+      toPeerId: string;
+      fromAliasId?: string;
+      signalType: IncomingCallSignal['signalType'];
+      sdp?: string;
+      candidate?: {
+        candidate: string;
+        sdpMid: string | null;
+        sdpMLineIndex: number | null;
+      };
+      audioData?: string;
+    }) => boolean
+  >(() => false);
+
+  const clearP2pTimers = useCallback(() => {
+    if (p2pFallbackTimerRef.current !== null) {
+      window.clearTimeout(p2pFallbackTimerRef.current);
+      p2pFallbackTimerRef.current = null;
+    }
+    if (p2pDisconnectTimerRef.current !== null) {
+      window.clearTimeout(p2pDisconnectTimerRef.current);
+      p2pDisconnectTimerRef.current = null;
+    }
+  }, []);
+
+  const ensureUnlockedAudioContext = useCallback((): AudioContext => {
+    const AudioCtxCtor =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    if (!callAudioCtxRef.current || callAudioCtxRef.current.state === 'closed') {
+      callAudioCtxRef.current = new AudioCtxCtor();
+    }
+    if (callAudioCtxRef.current.state === 'suspended') {
+      void callAudioCtxRef.current.resume().catch(() => {});
+    }
+    return callAudioCtxRef.current;
+  }, []);
+
+  const closePeerConnectionSafely = useCallback(() => {
+    if (pcRef.current) {
+      pcRef.current.onicecandidate = null;
+      pcRef.current.ontrack = null;
+      pcRef.current.onconnectionstatechange = null;
+      pcRef.current.oniceconnectionstatechange = null;
+      pcRef.current.close();
+      pcRef.current = null;
+    }
+    if (remoteAudioRef.current) {
+      remoteAudioRef.current.srcObject = null;
+    }
+  }, []);
+
+  const cleanupVoiceCall = useCallback(() => {
+    clearP2pTimers();
+    acceptingCallIdRef.current = null;
+    relayActiveCallIdRef.current = null;
+    relayInitPromiseRef.current = null;
+    callMutedRef.current = false;
+
+    if (voiceRelayRef.current) {
+      voiceRelayRef.current.stop();
+      voiceRelayRef.current = null;
+    }
+    if (voiceMaskPipelineRef.current) {
+      voiceMaskPipelineRef.current.cleanup();
+      voiceMaskPipelineRef.current = null;
+    }
+    if (callAudioCtxRef.current) {
+      void callAudioCtxRef.current.close().catch(() => {});
+      callAudioCtxRef.current = null;
+    }
+    if (localCallStreamRef.current) {
+      localCallStreamRef.current.getTracks().forEach((track) => track.stop());
+      localCallStreamRef.current = null;
+    }
+    closePeerConnectionSafely();
+    pendingIceRef.current = [];
+    activeCallRef.current = null;
+    setCallState(null);
+    setCallDurationSec(0);
+  }, [clearP2pTimers, closePeerConnectionSafely]);
+
+  const activateRelayFallback = useCallback(
+    async (callId: string, notifyPeer: boolean): Promise<void> => {
+      if (!activeCallRef.current || activeCallRef.current.callId !== callId) return;
+      if (relayActiveCallIdRef.current === callId) {
+        if (relayInitPromiseRef.current?.callId === callId) {
+          await relayInitPromiseRef.current.promise;
+        }
+        return;
+      }
+
+      relayActiveCallIdRef.current = callId;
+      clearP2pTimers();
+      closePeerConnectionSafely();
+
+      const initPromise = (async () => {
+        try {
+          const currentIdentity = identityRef.current;
+          const active = activeCallRef.current;
+          if (!currentIdentity || !active || active.callId !== callId) return;
+
+          const contact = contactsRef.current.find((c) => c.peerId === active.peerId);
+          if (!contact) {
+            cleanupVoiceCall();
+            return;
+          }
+
+          let rawStream = localCallStreamRef.current;
+          if (!rawStream) {
+            rawStream = await navigator.mediaDevices.getUserMedia({
+              audio: {
+                echoCancellation: true,
+                noiseSuppression: true,
+                autoGainControl: true,
+              },
+            });
+            if (!activeCallRef.current || activeCallRef.current.callId !== callId) {
+              rawStream.getTracks().forEach((t) => t.stop());
+              return;
+            }
+            localCallStreamRef.current = rawStream;
+          }
+
+          rawStream.getAudioTracks().forEach((track) => {
+            track.enabled = !callMutedRef.current;
+          });
+
+          const audioCtx = ensureUnlockedAudioContext();
+          if (!voiceMaskPipelineRef.current) {
+            voiceMaskPipelineRef.current = createVoiceMaskPipeline(
+              rawStream,
+              appearanceRef.current.voiceMask ?? 'off',
+              audioCtx
+            );
+          }
+          const maskedStream = voiceMaskPipelineRef.current.maskedStream;
+          maskedStream.getAudioTracks().forEach((track) => {
+            track.enabled = !callMutedRef.current;
+          });
+
+          const effIdentity = contact.myLocalIdentity || currentIdentity;
+          const routingTarget = contact.theirAliasId || contact.peerId;
+          const fromAlias = contact.myLocalIdentity?.peerId || contact.myAliasId;
+
+          const aesKey = await deriveVoiceCallKey(
+            effIdentity.privateKeyJwk,
+            contact.publicKeyJwk,
+            callId
+          );
+
+          if (!activeCallRef.current || activeCallRef.current.callId !== callId) return;
+
+          if (notifyPeer) {
+            sendCallSignalRef.current({
+              callId,
+              toPeerId: routingTarget,
+              fromAliasId: fromAlias,
+              signalType: 'call:relay-fallback',
+            });
+          }
+
+          if (voiceRelayRef.current) {
+            voiceRelayRef.current.stop();
+          }
+          voiceRelayRef.current = new EncryptedVoiceRelay({
+            callId,
+            stream: maskedStream,
+            aesKey,
+            audioCtx,
+            isMuted: () => callMutedRef.current,
+            onSendEncryptedFrame: (audioData) => {
+              if (!activeCallRef.current || activeCallRef.current.callId !== callId) return;
+              sendCallSignalRef.current({
+                callId,
+                toPeerId: routingTarget,
+                fromAliasId: fromAlias,
+                signalType: 'call:audio',
+                audioData,
+              });
+            },
+          });
+
+          activeCallRef.current.status = 'connected';
+          setCallState((prev) =>
+            prev && prev.callId === callId
+              ? {
+                  ...prev,
+                  status: 'connected',
+                  startedAt: prev.startedAt ?? Date.now(),
+                  transportMode: 'relay',
+                }
+              : prev
+          );
+        } catch {
+          if (activeCallRef.current?.callId === callId) {
+            cleanupVoiceCall();
+            setComposerError('Não foi possível iniciar o canal de áudio criptografado.');
+          }
+        }
+      })();
+
+      relayInitPromiseRef.current = { callId, promise: initPromise };
+      await initPromise;
+    },
+    [cleanupVoiceCall, clearP2pTimers, closePeerConnectionSafely, ensureUnlockedAudioContext]
+  );
+
+  const scheduleP2pFallback = useCallback(
+    (callId: string) => {
+      if (p2pFallbackTimerRef.current !== null) {
+        window.clearTimeout(p2pFallbackTimerRef.current);
+      }
+      p2pFallbackTimerRef.current = window.setTimeout(() => {
+        p2pFallbackTimerRef.current = null;
+        if (
+          activeCallRef.current?.callId === callId &&
+          activeCallRef.current.status !== 'connected' &&
+          relayActiveCallIdRef.current !== callId
+        ) {
+          void activateRelayFallback(callId, true);
+        }
+      }, 3500);
+    },
+    [activateRelayFallback]
+  );
+
+  const createVoicePeerConnection = useCallback(
+    (callId: string, toTargetId: string, stream: MediaStream, fromAliasId?: string) => {
+      const iceServers: RTCIceServer[] = [
+        { urls: 'stun:stun.l.google.com:19302' },
+        { urls: 'stun:stun1.l.google.com:19302' },
+        { urls: 'stun:stun2.l.google.com:19302' },
+        { urls: 'stun:stun.cloudflare.com:3478' },
+        { urls: 'stun:stun.stunprotocol.org:3478' },
+      ];
+      const pc = new RTCPeerConnection({
+        iceServers,
+        iceCandidatePoolSize: 4,
+        bundlePolicy: 'max-bundle',
+      });
+      stream.getTracks().forEach((track) => pc.addTrack(track, stream));
+
+      const markP2pConnected = () => {
+        if (relayActiveCallIdRef.current === callId) return;
+        if (activeCallRef.current?.callId !== callId) return;
+        clearP2pTimers();
+        activeCallRef.current.status = 'connected';
+        setCallState((prev) =>
+          prev && prev.callId === callId
+            ? {
+                ...prev,
+                status: 'connected',
+                startedAt: prev.startedAt ?? Date.now(),
+                transportMode: 'p2p',
+              }
+            : prev
+        );
+      };
+
+      const scheduleDisconnectFallback = () => {
+        if (p2pDisconnectTimerRef.current !== null) return;
+        p2pDisconnectTimerRef.current = window.setTimeout(() => {
+          p2pDisconnectTimerRef.current = null;
+          if (
+            activeCallRef.current?.callId === callId &&
+            relayActiveCallIdRef.current !== callId &&
+            pcRef.current === pc &&
+            pc.connectionState !== 'connected' &&
+            pc.iceConnectionState !== 'connected' &&
+            pc.iceConnectionState !== 'completed'
+          ) {
+            void activateRelayFallback(callId, true);
+          }
+        }, 2000);
+      };
+
+      pc.onicecandidate = (ev) => {
+        if (ev.candidate && activeCallRef.current?.callId === callId && relayActiveCallIdRef.current !== callId) {
+          sendCallSignalRef.current({
+            callId,
+            toPeerId: toTargetId,
+            fromAliasId,
+            signalType: 'call:ice',
+            candidate: {
+              candidate: ev.candidate.candidate,
+              sdpMid: ev.candidate.sdpMid,
+              sdpMLineIndex: ev.candidate.sdpMLineIndex,
+            },
+          });
+        }
+      };
+
+      pc.ontrack = (ev) => {
+        if (relayActiveCallIdRef.current === callId) return;
+        const audioEl = remoteAudioRef.current;
+        if (audioEl) {
+          const remoteStream = ev.streams[0] || new MediaStream([ev.track]);
+          audioEl.srcObject = remoteStream;
+          void audioEl.play().catch(() => {});
+        }
+      };
+
+      pc.onconnectionstatechange = () => {
+        if (relayActiveCallIdRef.current === callId || activeCallRef.current?.callId !== callId) {
+          return;
+        }
+        if (
+          pc.connectionState === 'connected' ||
+          pc.iceConnectionState === 'connected' ||
+          pc.iceConnectionState === 'completed'
+        ) {
+          markP2pConnected();
+        } else if (pc.connectionState === 'failed' || pc.iceConnectionState === 'failed') {
+          void activateRelayFallback(callId, true);
+        } else if (pc.connectionState === 'disconnected' || pc.iceConnectionState === 'disconnected') {
+          scheduleDisconnectFallback();
+        }
+      };
+
+      pc.oniceconnectionstatechange = () => {
+        if (relayActiveCallIdRef.current === callId || activeCallRef.current?.callId !== callId) {
+          return;
+        }
+        if (pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed') {
+          markP2pConnected();
+        } else if (pc.iceConnectionState === 'failed') {
+          void activateRelayFallback(callId, true);
+        } else if (pc.iceConnectionState === 'disconnected') {
+          scheduleDisconnectFallback();
+        }
+      };
+
+      pcRef.current = pc;
+      return pc;
+    },
+    [activateRelayFallback, clearP2pTimers]
+  );
+
+  const handleIncomingCallSignal = useCallback(
+    async (sig: IncomingCallSignal) => {
+      if (!sig.callId || !sig.fromPeerId) return;
+      const known = contactsRef.current.find(
+        (c) => c.peerId === sig.fromPeerId || c.theirAliasId === sig.fromPeerId
+      );
+      if (!known) return;
+
+      if (sig.signalType === 'call:offer') {
+        if (!sig.sdp) return;
+        if (activeCallRef.current) {
+          sendCallSignalRef.current({
+            callId: sig.callId,
+            toPeerId: known.theirAliasId || known.peerId,
+            fromAliasId: known.myLocalIdentity?.peerId || known.myAliasId,
+            signalType: 'call:busy',
+          });
+          return;
+        }
+
+        pendingIceRef.current = [];
+        callMutedRef.current = false;
+        activeCallRef.current = {
+          callId: sig.callId,
+          peerId: known.peerId,
+          peerName: known.displayName,
+          status: 'incoming',
+          remoteOfferSdp: sig.sdp,
+        };
+        setCallState({
+          callId: sig.callId,
+          peerId: known.peerId,
+          peerName: known.displayName,
+          status: 'incoming',
+          startedAt: null,
+          isMuted: false,
+        });
+        notifyIfNeeded(
+          known.displayName,
+          known.peerId,
+          'Chamada de voz criptografada recebida'
+        );
+        return;
+      }
+
+      if (!activeCallRef.current || activeCallRef.current.callId !== sig.callId) {
+        return;
+      }
+
+      if (sig.signalType === 'call:answer') {
+        const pc = pcRef.current;
+        if (!pc || !sig.sdp || relayActiveCallIdRef.current === sig.callId) return;
+        try {
+          await pc.setRemoteDescription({ type: 'answer', sdp: sig.sdp });
+          const queued = pendingIceRef.current;
+          pendingIceRef.current = [];
+          for (const candidate of queued) {
+            await pc.addIceCandidate(candidate).catch(() => {});
+          }
+          if (activeCallRef.current?.callId === sig.callId && relayActiveCallIdRef.current !== sig.callId) {
+            activeCallRef.current.status = 'connecting';
+            setCallState((prev) =>
+              prev && prev.callId === sig.callId ? { ...prev, status: 'connecting' } : prev
+            );
+            scheduleP2pFallback(sig.callId);
+          }
+        } catch {
+          void activateRelayFallback(sig.callId, true);
+        }
+        return;
+      }
+
+      if (sig.signalType === 'call:ice' && sig.candidate) {
+        if (relayActiveCallIdRef.current === sig.callId) return;
+        const pc = pcRef.current;
+        if (pc && pc.remoteDescription) {
+          await pc.addIceCandidate(sig.candidate).catch(() => {});
+        } else {
+          pendingIceRef.current.push(sig.candidate);
+        }
+        return;
+      }
+
+      if (sig.signalType === 'call:relay-fallback') {
+        await activateRelayFallback(sig.callId, false);
+        return;
+      }
+
+      if (sig.signalType === 'call:audio' && sig.audioData) {
+        if (relayActiveCallIdRef.current !== sig.callId || !voiceRelayRef.current) {
+          await activateRelayFallback(sig.callId, false);
+        }
+        if (activeCallRef.current?.callId === sig.callId && voiceRelayRef.current) {
+          void voiceRelayRef.current.pushRemoteEncryptedFrame(sig.audioData);
+        }
+        return;
+      }
+
+      if (
+        sig.signalType === 'call:hangup' ||
+        sig.signalType === 'call:reject' ||
+        sig.signalType === 'call:busy'
+      ) {
+        if (sig.signalType === 'call:busy') {
+          setComposerError('O contato já está em outra chamada no momento.');
+        } else if (sig.signalType === 'call:reject') {
+          setComposerError('Ligação recusada pelo contato.');
+        }
+        cleanupVoiceCall();
+      }
+    },
+    [activateRelayFallback, cleanupVoiceCall, notifyIfNeeded, scheduleP2pFallback]
+  );
+
+  const watchedPeerIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const c of contacts) {
+      ids.add(c.peerId);
+      if (c.theirAliasId) ids.add(c.theirAliasId);
+    }
+    return Array.from(ids);
+  }, [contacts]);
+
+  const mailboxIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const c of contacts) {
+      if (c.myLocalIdentity?.peerId) ids.add(c.myLocalIdentity.peerId);
+      if (c.myAliasId) ids.add(c.myAliasId);
+    }
+    for (const p of pendingAliases) {
+      ids.add(p.peerId);
+      ids.add(p.mailboxId);
+    }
+    return Array.from(ids);
+  }, [contacts, pendingAliases]);
+
+  const pushTargets = useMemo(() => {
+    const ids = new Set<string>(mailboxIds);
+    if (identity?.peerId) ids.add(identity.peerId);
+    return Array.from(ids);
+  }, [identity, mailboxIds]);
+
+  useEffect(() => {
+    if (!blindPushEnabled || pushTargets.length === 0) return;
+    const timer = window.setTimeout(() => {
+      void syncBlindPushTargets(pushTargets);
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [blindPushEnabled, pushTargets]);
+
+  const {
+    connectionState,
+    nearbyPeers,
+    onlinePeers,
+    sendRelayHandshake,
+    sendEncryptedMessage,
+    sendSealedMessage,
+    sendCallSignal,
+    searchDirectory,
+  } = useLocalRelay({
+    identity,
+    discoverable,
+    searchable,
+    watchedPeerIds,
+    mailboxIds,
+    onIncomingMessage: handleIncomingRelayMessage,
+    onIncomingSealedMessage: handleIncomingSealedMessage,
+    onIncomingHandshake: handleIncomingHandshake,
+    onDeliveryAck: handleDeliveryAck,
+    onIncomingCallSignal: handleIncomingCallSignal,
+  });
+  connectionStateRef.current = connectionState;
+  sendCallSignalRef.current = sendCallSignal;
+  sendRelayHandshakeRef.current = sendRelayHandshake;
+  sendEncryptedMessageRef.current = sendEncryptedMessage;
+  sendSealedMessageRef.current = sendSealedMessage;
+
+  useEffect(() => {
+    if (connectionState !== 'connected' || outboxHandshakesRef.current.length === 0) return;
+    const remaining: string[] = [];
+    for (const peerId of outboxHandshakesRef.current) {
+      const ok = sendRelayHandshake('relay:request', peerId);
+      if (!ok) remaining.push(peerId);
+    }
+    if (remaining.length !== outboxHandshakesRef.current.length) {
+      outboxHandshakesRef.current = remaining;
+      setOutboxHandshakes(remaining);
+    }
+  }, [connectionState, outboxHandshakes.length, sendRelayHandshake]);
+
+  useEffect(() => {
+    const trimmed = searchQuery.trim();
+    if (connectionState !== 'connected' || trimmed.length < 2) {
+      setDirectoryMatches([]);
+      setSearchingDirectory(false);
+      return;
+    }
+
+    let cancelled = false;
+    setSearchingDirectory(true);
+    const timer = window.setTimeout(async () => {
+      try {
+        const res = await searchDirectory(trimmed);
+        if (!cancelled) {
+          const existingIds = new Set(contactsRef.current.map((c) => c.peerId));
+          setDirectoryMatches(res.filter((p) => !existingIds.has(p.peerId)));
+        }
+      } finally {
+        if (!cancelled) setSearchingDirectory(false);
+      }
+    }, 220);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [searchQuery, connectionState, searchDirectory, contacts.length]);
+
+  useEffect(() => {
+    if (connectionState !== 'connected' || outboxRef.current.length === 0) return;
+    const snapshot = [...outboxRef.current];
+    const remaining: QueuedOutboxItem[] = [];
+    const flushedIds = new Set<string>();
+
+    for (const item of snapshot) {
+      const ok =
+        item.sealedEnvelope && item.toTargetId
+          ? sendSealedMessage({
+              id: item.id,
+              toTargetId: item.toTargetId,
+              sealedEnvelope: item.sealedEnvelope,
+              timestamp: item.timestamp,
+            })
+          : sendEncryptedMessage({
+              id: item.id,
+              toPeerId: item.toPeerId,
+              ciphertext: item.ciphertext,
+              iv: item.iv,
+              timestamp: item.timestamp,
+            });
+      if (ok) {
+        flushedIds.add(item.id);
+      } else {
+        remaining.push(item);
+      }
+    }
+
+    if (flushedIds.size > 0) {
+      outboxRef.current = remaining;
+      setOutbox(remaining);
+      setMessages((prev) =>
+        prev.map((m) =>
+          flushedIds.has(m.id) && (m.status === 'queued' || m.status === 'peer_offline')
+            ? { ...m, status: 'sending' }
+            : m
+        )
+      );
+    }
+  }, [connectionState, outbox.length, sendEncryptedMessage, sendSealedMessage]);
+
+  useEffect(() => {
+    return () => {
+      cleanupVoiceCall();
+    };
+  }, [cleanupVoiceCall]);
+
+  useEffect(() => {
+    if (!callState || callState.status !== 'connected' || !callState.startedAt) {
+      setCallDurationSec(0);
+      return;
+    }
+    const startedAt = callState.startedAt;
+    const timer = window.setInterval(() => {
+      setCallDurationSec(Math.floor((Date.now() - startedAt) / 1000));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [callState]);
+
+  useEffect(() => {
+    const handleVisibilityChange = () => {
+      const cfg = pinConfigRef.current;
+      if (!cfg?.enabled || cfg.autoLockMinutes === -1) return;
+      if (document.visibilityState === 'hidden') {
+        hiddenAtRef.current = Date.now();
+      } else if (document.visibilityState === 'visible') {
+        const hiddenAt = hiddenAtRef.current;
+        hiddenAtRef.current = null;
+        if (!hiddenAt) return;
+        if (activeCallRef.current || isRecordingAudioRef.current) return;
+        const elapsed = Date.now() - hiddenAt;
+        const threshold = cfg.autoLockMinutes === 0 ? 1500 : cfg.autoLockMinutes * 60_000;
+        if (elapsed >= threshold) {
+          setIsAppLocked(true);
+        }
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => document.removeEventListener('visibilitychange', handleVisibilityChange);
+  }, []);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      const now = Date.now();
+      const expired = messagesRef.current.filter(
+        (m) => m.expiresAt !== undefined && m.expiresAt <= now
+      );
+      if (expired.length > 0) {
+        expired.forEach((m) => {
+          if (m.attachment) {
+            void deleteAttachmentBlob(m.id);
+          }
+        });
+        setMessages((prev) =>
+          prev.filter((m) => m.expiresAt === undefined || m.expiresAt > now)
+        );
+      }
+      if (messagesRef.current.some((m) => m.expiresAt !== undefined)) {
+        setNowTick(now);
+      }
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    setShowDisappearMenu(false);
+  }, [selectedPeerId]);
+
+  useEffect(() => {
+    if (connectionState === 'connected' && isOnline) {
+      setComposerMode((prev) => (prev === 'offline-packet' ? 'local-network' : prev));
+
+      // Automatically flush queued outbox items
+      const currentOutbox = outboxRef.current;
+      if (currentOutbox.length > 0) {
+        const remaining: QueuedOutboxItem[] = [];
+        for (const item of currentOutbox) {
+          const sent =
+            item.sealedEnvelope && item.toTargetId
+              ? sendSealedMessage({
+                  id: item.id,
+                  toTargetId: item.toTargetId,
+                  sealedEnvelope: item.sealedEnvelope,
+                  timestamp: item.timestamp,
+                })
+              : sendEncryptedMessage({
+                  id: item.id,
+                  toPeerId: item.toPeerId,
+                  ciphertext: item.ciphertext,
+                  iv: item.iv,
+                  timestamp: item.timestamp,
+                });
+          if (sent) {
+            setMessages((prev) =>
+              prev.map((m) => (m.id === item.id ? { ...m, status: 'sending' } : m))
+            );
+          } else {
+            remaining.push(item);
+          }
+        }
+        setOutbox(remaining);
+        outboxRef.current = remaining;
+        saveOutbox(remaining);
+
+        // Also flush queued handshakes
+        const currentHandshakes = outboxHandshakesRef.current;
+        if (currentHandshakes.length > 0) {
+          const unackedHandshakes: string[] = [];
+          for (const peerId of currentHandshakes) {
+            const sent = sendRelayHandshakeRef.current('relay:request', peerId);
+            if (!sent) {
+              unackedHandshakes.push(peerId);
+            }
+          }
+          setOutboxHandshakes(unackedHandshakes);
+          outboxHandshakesRef.current = unackedHandshakes;
+          savePendingOutboxHandshakes(unackedHandshakes);
+        }
+      }
+    }
+  }, [connectionState, isOnline, sendEncryptedMessage, sendSealedMessage]);
+
+  useEffect(() => {
+    threadEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [messages.length, selectedPeerId, youtubeOpenByPeer]);
+
+  const activeContact = useMemo(
+    () => contacts.find((c) => c.peerId === selectedPeerId) || null,
+    [contacts, selectedPeerId]
+  );
+
+  const safetyModalContact = useMemo(
+    () => (safetyModalPeerId ? contacts.find((c) => c.peerId === safetyModalPeerId) || null : null),
+    [contacts, safetyModalPeerId]
+  );
+
+  const manageModalContact = useMemo(
+    () => (manageModalState ? contacts.find((c) => c.peerId === manageModalState.peerId) || null : null),
+    [contacts, manageModalState]
+  );
+
+  const activeThread = useMemo(
+    () =>
+      selectedPeerId
+        ? messages
+            .filter((m) => m.contactPeerId === selectedPeerId)
+            .sort((a, b) => a.timestamp - b.timestamp)
+        : [],
+    [messages, selectedPeerId]
+  );
+
+  const filteredContacts = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    const sorted = [...contacts].sort(
+      (a, b) => (b.lastMessageAt || b.addedAt) - (a.lastMessageAt || a.addedAt)
+    );
+    if (!q) return sorted;
+    return sorted.filter(
+      (c) =>
+        c.displayName.toLowerCase().includes(q) ||
+        c.peerId.toLowerCase().includes(q)
+    );
+  }, [contacts, searchQuery]);
+
+  const handleCreateIdentity = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (creatingIdentity) return;
+    setCreatingIdentity(true);
+    try {
+      const created = await generateIdentity(onboardingName || 'Usuário Local');
+      setIdentity(created);
+    } finally {
+      setCreatingIdentity(false);
+    }
+  };
+
+  const handleSendMessage = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!identity || !activeContact || !draftText.trim() || sending) return;
+
+    const text = draftText.trim();
+    if (composerMode === 'acoustic' && new TextEncoder().encode(text).length > 115) {
+      setComposerError('No Modem Som, cada mensagem cifrada aceita até 115 bytes (~115 letras). Para textos longos, use Foto Selada ou Pacote .msg.');
+      return;
+    }
+
+    setComposerError('');
+    setSending(true);
+    try {
+      await withPeerLock(activeContact.peerId, async () => {
+        const latestContact =
+          contactsRef.current.find((c) => c.peerId === activeContact.peerId) || activeContact;
+        const effId = latestContact.myLocalIdentity || identity;
+        const wireBytes =
+          composerMode === 'acoustic'
+            ? encodeTextWireBytes(text)
+            : padWirePayload(encodeTextWireBytes(text));
+        const res = await ratchetEncryptBytes(effId, latestContact, wireBytes);
+        updateContactRatchet(latestContact.peerId, res.nextRatchet);
+        compactCacheRef.current.set(res.envelope.id, res.compactBytes);
+
+        if (composerMode === 'local-network') {
+          const sent = await deliverRatchetPayload(
+            latestContact,
+            res.rawPacket,
+            res.envelope.id,
+            res.envelope.ts
+          );
+
+          appendMessageIdempotent({
+            id: res.envelope.id,
+            contactPeerId: latestContact.peerId,
+            direction: 'outgoing',
+            plaintext: text,
+            timestamp: res.envelope.ts,
+            transport: 'local-network',
+            status: sent ? 'sending' : 'queued',
+            rawPacket: res.rawPacket,
+            ratchetStep: res.stepNumber,
+          });
+        } else {
+          const transport: MessageTransport =
+            composerMode === 'stego-png'
+              ? 'stego-png'
+              : composerMode === 'acoustic'
+              ? 'acoustic'
+              : 'offline-packet';
+
+          appendMessageIdempotent({
+            id: res.envelope.id,
+            contactPeerId: latestContact.peerId,
+            direction: 'outgoing',
+            plaintext: text,
+            timestamp: res.envelope.ts,
+            transport,
+            status: 'local-only',
+            rawPacket: res.rawPacket,
+            ratchetStep: res.stepNumber,
+          });
+
+          const initialTab: ExportModalTab =
+            composerMode === 'stego-png'
+              ? 'stego'
+              : composerMode === 'acoustic'
+              ? 'acoustic'
+              : 'text';
+
+          setPacketExportData({
+            recipientName: latestContact.displayName,
+            packet: res.rawPacket,
+            compactBytes: res.compactBytes,
+            messageId: res.envelope.id,
+            initialTab,
+          });
+        }
+
+        setDraftText('');
+      });
+    } catch (err) {
+      setComposerError(err instanceof Error ? err.message : 'Falha ao cifrar mensagem.');
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const handleOpenExportForMessage = async (msg: ChatMessage) => {
+    if (!identity || !activeContact) return;
+    let compactBytes = compactCacheRef.current.get(msg.id);
+    let packetStr = msg.rawPacket || '';
+
+    if (!compactBytes && packetStr.startsWith('SELO-DR3:')) {
+      const env = parseRatchetTextPacket(packetStr);
+      if (env) {
+        compactBytes = ratchetEnvelopeToCompactBytes(env);
+        compactCacheRef.current.set(msg.id, compactBytes);
+      }
+    }
+
+    if (!compactBytes) {
+      const effId = activeContact.myLocalIdentity || identity;
+      const generated = await encryptCompactBinaryPacket(
+        effId,
+        activeContact.publicKeyJwk,
+        activeContact.peerId,
+        msg.plaintext
+      );
+      compactBytes = generated.bytes;
+      compactCacheRef.current.set(msg.id, compactBytes);
+      if (!packetStr) packetStr = generated.rawPacket;
+    }
+
+    const initialTab: ExportModalTab =
+      msg.transport === 'stego-png'
+        ? 'stego'
+        : msg.transport === 'acoustic'
+        ? 'acoustic'
+        : 'text';
+    setPacketExportData({
+      recipientName: activeContact.displayName,
+      packet: packetStr,
+      compactBytes,
+      messageId: msg.id,
+      initialTab,
+    });
+  };
+
+  const handleSendFileAttachment = async (file: File, forceViewOnce?: boolean) => {
+    if (!identity || !activeContact || sending) return;
+    if (connectionState !== 'connected') {
+      setComposerError('Conecte-se à Rede Local para enviar arquivos diretamente na conversa.');
+      return;
+    }
+    if (file.size > MAX_ATTACHMENT_BYTES) {
+      setComposerError('Arquivo grande demais. O limite para envio direto na rede é 4 MB.');
+      return;
+    }
+
+    setComposerError('');
+    setSending(true);
+    const isViewOnce = forceViewOnce !== undefined ? forceViewOnce : viewOnceDraft;
+    try {
+      let isStegoPng = false;
+      if (file.type === 'image/png') {
+        try {
+          await extractPacketFromPng(file);
+          isStegoPng = true;
+        } catch {
+          isStegoPng = false;
+        }
+      }
+
+      const shouldStrip = !isStegoPng && appearance.stripMetadata !== false;
+      const sanitized = shouldStrip
+        ? await sanitizeFileMetadata(file)
+        : { file, stripped: false };
+      const cleanFile = sanitized.file;
+
+      const rawBytes = new Uint8Array(await cleanFile.arrayBuffer());
+      if (rawBytes.length > MAX_ATTACHMENT_BYTES) {
+        setComposerError('Arquivo grande demais após limpeza de metadados (máx. 4 MB).');
+        return;
+      }
+
+      const safeName = sanitizeFileName(cleanFile.name);
+      const mimeType = cleanFile.type || 'application/octet-stream';
+      const wireBytes = padWirePayload(
+        encodeFileWirePayload(
+          {
+            name: safeName,
+            mimeType,
+            size: rawBytes.length,
+            isStegoPng,
+            viewOnce: isViewOnce,
+            metadataStripped: sanitized.stripped,
+          },
+          rawBytes
+        )
+      );
+
+      await withPeerLock(activeContact.peerId, async () => {
+        const latestContact =
+          contactsRef.current.find((c) => c.peerId === activeContact.peerId) || activeContact;
+        const effId = latestContact.myLocalIdentity || identity;
+        const res = await ratchetEncryptBytes(effId, latestContact, wireBytes);
+        updateContactRatchet(latestContact.peerId, res.nextRatchet);
+        await saveAttachmentBlob(res.envelope.id, cleanFile);
+
+        const sent = await deliverRatchetPayload(
+          latestContact,
+          res.rawPacket,
+          res.envelope.id,
+          res.envelope.ts
+        );
+
+        const isAudio = mimeType.toLowerCase().startsWith('audio/');
+        appendMessageIdempotent({
+          id: res.envelope.id,
+          contactPeerId: latestContact.peerId,
+          direction: 'outgoing',
+          plaintext: isStegoPng
+            ? 'Foto Selada enviada'
+            : isViewOnce
+            ? isAudio
+              ? 'Áudio de visualização única enviado'
+              : 'Foto de visualização única enviada'
+            : isAudio
+            ? 'Mensagem de áudio enviada'
+            : `Arquivo: ${safeName}`,
+          timestamp: res.envelope.ts,
+          transport: isStegoPng ? 'stego-png' : 'local-network',
+          status: sent ? 'sending' : 'peer_offline',
+          ratchetStep: res.stepNumber,
+          viewOnce: isViewOnce,
+          isViewed: false,
+          attachment: {
+            name: safeName,
+            mimeType,
+            size: rawBytes.length,
+            isStegoPng,
+            viewOnce: isViewOnce,
+            isViewed: false,
+            metadataStripped: sanitized.stripped,
+          },
+        });
+      });
+      if (isViewOnce) {
+        setViewOnceDraft(false);
+      }
+    } catch (err) {
+      setComposerError(err instanceof Error ? err.message : 'Falha ao cifrar e enviar arquivo.');
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const handleSendSealedPhoto = async (
+    secretText: string,
+    coverFile: File | null,
+    viewOnce?: boolean
+  ) => {
+    if (!identity || !activeContact) return;
+    if (connectionState !== 'connected') {
+      throw new Error('Conecte-se à Rede Local para enviar a Foto Selada diretamente.');
+    }
+
+    const isViewOnce = Boolean(viewOnce || viewOnceDraft);
+    setSending(true);
+    try {
+      const cleanCover =
+        coverFile && appearance.stripMetadata !== false
+          ? (await sanitizeFileMetadata(coverFile)).file
+          : coverFile;
+
+      await withPeerLock(activeContact.peerId, async () => {
+        const latestContact =
+          contactsRef.current.find((c) => c.peerId === activeContact.peerId) || activeContact;
+        const effId = latestContact.myLocalIdentity || identity;
+        const innerRes = await ratchetEncryptBytes(
+          effId,
+          latestContact,
+          padWirePayload(encodeTextWireBytes(secretText))
+        );
+        const contactAfterInner: Contact = { ...latestContact, ratchet: innerRes.nextRatchet };
+
+        const { blob, previewUrl } = await embedPacketInPng(innerRes.compactBytes, cleanCover);
+        URL.revokeObjectURL(previewUrl);
+
+        const pngBytes = new Uint8Array(await blob.arrayBuffer());
+        if (pngBytes.length > MAX_ATTACHMENT_BYTES) {
+          throw new Error('A foto escolhida gerou um PNG acima de 4 MB. Escolha uma foto menor ou use a capa padrão.');
+        }
+
+        const fileName = `foto-selada-${innerRes.envelope.id.slice(4, 12)}.png`;
+        const wireBytes = padWirePayload(
+          encodeFileWirePayload(
+            {
+              name: fileName,
+              mimeType: 'image/png',
+              size: pngBytes.length,
+              isStegoPng: true,
+              viewOnce: isViewOnce,
+              metadataStripped: true,
+            },
+            pngBytes
+          )
+        );
+
+        const outerRes = await ratchetEncryptBytes(effId, contactAfterInner, wireBytes);
+        updateContactRatchet(latestContact.peerId, outerRes.nextRatchet);
+        await saveAttachmentBlob(outerRes.envelope.id, blob);
+
+        const sent = await deliverRatchetPayload(
+          latestContact,
+          outerRes.rawPacket,
+          outerRes.envelope.id,
+          outerRes.envelope.ts
+        );
+
+        appendMessageIdempotent({
+          id: outerRes.envelope.id,
+          contactPeerId: latestContact.peerId,
+          direction: 'outgoing',
+          plaintext: isViewOnce ? 'Foto Selada (Visualização Única)' : secretText,
+          timestamp: outerRes.envelope.ts,
+          transport: 'stego-png',
+          status: sent ? 'sending' : 'peer_offline',
+          ratchetStep: outerRes.stepNumber,
+          viewOnce: isViewOnce,
+          isViewed: false,
+          attachment: {
+            name: fileName,
+            mimeType: 'image/png',
+            size: pngBytes.length,
+            isStegoPng: true,
+            viewOnce: isViewOnce,
+            isViewed: false,
+            metadataStripped: true,
+          },
+        });
+      });
+      if (isViewOnce) {
+        setViewOnceDraft(false);
+      }
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const handleConsumeViewOnce = useCallback(
+    (msg: ChatMessage) => {
+      // 1. Mark as viewed in messages and purge local blob
+      setMessages((prev) => {
+        const next = prev.map((m) =>
+          m.id === msg.id
+            ? {
+                ...m,
+                isViewed: true,
+                attachment: m.attachment ? { ...m.attachment, isViewed: true } : undefined,
+              }
+            : m
+        );
+        saveMessages(next);
+        return next;
+      });
+      void deleteAttachmentBlob(msg.id);
+
+      // 2. Notify sender via encrypted control packet
+      if (connectionState === 'connected' && identity) {
+        const targetContact = contactsRef.current.find((c) => c.peerId === msg.contactPeerId);
+        if (targetContact) {
+          void withPeerLock(targetContact.peerId, async () => {
+            const latest =
+              contactsRef.current.find((c) => c.peerId === targetContact.peerId) || targetContact;
+            const effId = latest.myLocalIdentity || identity;
+            const wireBytes = padWirePayload(
+              encodeControlWirePayload({
+                action: 'media-viewed',
+                messageId: msg.id,
+                sentAt: Date.now(),
+              })
+            );
+            const res = await ratchetEncryptBytes(effId, latest, wireBytes);
+            updateContactRatchet(latest.peerId, res.nextRatchet);
+            await deliverRatchetPayload(
+              latest,
+              res.rawPacket,
+              res.envelope.id,
+              res.envelope.ts,
+              true
+            );
+          });
+        }
+      }
+    },
+    [connectionState, deliverRatchetPayload, identity, updateContactRatchet, withPeerLock]
+  );
+
+  const handleRestoreVault = useCallback((payload: SeloVaultPayload) => {
+    saveIdentity(payload.identity);
+    setIdentity(payload.identity);
+    saveContacts(payload.contacts);
+    setContacts(payload.contacts);
+    contactsRef.current = payload.contacts;
+    saveMessages(payload.messages);
+    setMessages(payload.messages);
+    if (payload.pinConfig) {
+      setPinConfig(payload.pinConfig);
+    }
+    if (payload.appearance) {
+      setAppearance(payload.appearance);
+      applyAppearancePreferences(payload.appearance);
+      saveAppearancePreferences(payload.appearance);
+    }
+    if (payload.searchable !== undefined) {
+      setSearchable(payload.searchable);
+      saveSearchablePreference(payload.searchable);
+    }
+    if (Array.isArray(payload.revokedPeers)) {
+      revokedPeersRef.current = payload.revokedPeers;
+      setRevokedPeers(payload.revokedPeers);
+      saveRevokedPeers(payload.revokedPeers);
+    }
+    setShowVaultModal(false);
+  }, []);
+
+  const handleRevealStegoSecret = async (msg: ChatMessage, blob: Blob) => {
+    if (!identity) return;
+    const pngFile = new File([blob], msg.attachment?.name || 'foto-selada.png', {
+      type: 'image/png',
+    });
+    const bytes = await extractPacketFromPng(pngFile);
+
+    let secretText = '';
+    if (bytes[0] === 0x54 || bytes[0] === 0x55) {
+      const env = compactBytesToRatchetEnvelope(bytes);
+      await withPeerLock(msg.contactPeerId, async () => {
+        const sender = contactsRef.current.find((c) => c.peerId === env.fromPeerId);
+        if (!sender) {
+          throw new Error('Remetente não encontrado na lista de contatos.');
+        }
+        const effId = sender.myLocalIdentity || identity;
+        const res = await ratchetDecryptBytes(effId, sender, env);
+        updateContactRatchet(sender.peerId, res.nextRatchet);
+        const decoded = decodeWirePayload(res.data);
+        secretText = decoded.kind === 'text' ? decoded.text : '';
+      });
+    } else {
+      const legacy = await decryptCompactBinaryPacket(identity, contactsRef.current, bytes);
+      secretText = legacy.plaintext;
+    }
+
+    setMessages((prev) =>
+      prev.map((m) =>
+        m.id === msg.id && m.attachment
+          ? { ...m, attachment: { ...m.attachment, revealedSecret: secretText } }
+          : m
+      )
+    );
+  };
+
+  const handleSendYouTubeSync = async (event: YouTubeSyncEvent) => {
+    if (!identity || !activeContact) return;
+
+    if (event.action === 'close') {
+      setWatchSessions((prev) => {
+        const next = { ...prev };
+        delete next[activeContact.peerId];
+        return next;
+      });
+    } else {
+      setWatchSessions((prev) => ({
+        ...prev,
+        [activeContact.peerId]: {
+          videoId: event.videoId,
+          title: event.title || prev[activeContact.peerId]?.title,
+          playing: event.action === 'load' || event.action === 'play',
+          time: event.time,
+          updatedAt: event.sentAt,
+          remoteTick: 0,
+          lastAction: event.action,
+        },
+      }));
+    }
+
+    if (connectionState !== 'connected') return;
+
+    const wireBytes = padWirePayload(encodeYouTubeWirePayload(event));
+    await withPeerLock(activeContact.peerId, async () => {
+      const latestContact =
+        contactsRef.current.find((c) => c.peerId === activeContact.peerId) || activeContact;
+      const effId = latestContact.myLocalIdentity || identity;
+      const res = await ratchetEncryptBytes(effId, latestContact, wireBytes);
+      updateContactRatchet(latestContact.peerId, res.nextRatchet);
+
+      const sent = await deliverRatchetPayload(
+        latestContact,
+        res.rawPacket,
+        res.envelope.id,
+        res.envelope.ts,
+        event.action !== 'load'
+      );
+
+      if (event.action === 'load') {
+        appendMessageIdempotent({
+          id: res.envelope.id,
+          contactPeerId: latestContact.peerId,
+          direction: 'outgoing',
+          plaintext: event.title
+            ? `Compartilhou no YouTube: ${event.title}`
+            : `Compartilhou um vídeo do YouTube (https://youtu.be/${event.videoId})`,
+          timestamp: res.envelope.ts,
+          transport: 'local-network',
+          status: sent ? 'sending' : 'queued',
+          ratchetStep: res.stepNumber,
+          youtubeShare: {
+            videoId: event.videoId,
+            title: event.title,
+          },
+        });
+      }
+    });
+  };
+
+  const cleanupAudioRecorder = useCallback(() => {
+    if (recordingTimerRef.current !== null) {
+      window.clearInterval(recordingTimerRef.current);
+      recordingTimerRef.current = null;
+    }
+    if (recVoiceMaskPipelineRef.current) {
+      recVoiceMaskPipelineRef.current.cleanup();
+      recVoiceMaskPipelineRef.current = null;
+    }
+    if (recordingStreamRef.current) {
+      recordingStreamRef.current.getTracks().forEach((track) => track.stop());
+      recordingStreamRef.current = null;
+    }
+    mediaRecorderRef.current = null;
+    recordingChunksRef.current = [];
+    setIsRecordingAudio(false);
+    setRecordingSeconds(0);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      const rec = mediaRecorderRef.current;
+      if (rec && rec.state !== 'inactive') {
+        rec.onstop = null;
+        rec.stop();
+      }
+      cleanupAudioRecorder();
+    };
+  }, [cleanupAudioRecorder]);
+
+  useEffect(() => {
+    if (isRecordingAudio && (composerMode !== 'local-network' || !selectedPeerId)) {
+      const rec = mediaRecorderRef.current;
+      if (rec && rec.state !== 'inactive') {
+        rec.onstop = null;
+        rec.stop();
+      }
+      cleanupAudioRecorder();
+    }
+  }, [isRecordingAudio, composerMode, selectedPeerId, cleanupAudioRecorder]);
+
+  const handleStartRecordingAudio = async () => {
+    if (isRecordingAudio || sending) return;
+    if (composerMode !== 'local-network' || connectionState !== 'connected') {
+      setComposerError('Conecte-se à Rede Local para enviar mensagens de áudio.');
+      return;
+    }
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+      setComposerError('Seu navegador não suporta gravação de áudio pelo microfone.');
+      return;
+    }
+
+    setComposerError('');
+    try {
+      const rawStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      recordingStreamRef.current = rawStream;
+      recordingChunksRef.current = [];
+
+      const maskPipeline = createVoiceMaskPipeline(
+        rawStream,
+        appearanceRef.current.voiceMask ?? 'off'
+      );
+      recVoiceMaskPipelineRef.current = maskPipeline;
+      const targetStream = maskPipeline.maskedStream;
+
+      const candidateMimes = [
+        'audio/webm;codecs=opus',
+        'audio/webm',
+        'audio/mp4',
+        'audio/ogg;codecs=opus',
+        'audio/ogg',
+      ];
+      const supportedMime =
+        typeof MediaRecorder.isTypeSupported === 'function'
+          ? candidateMimes.find((m) => MediaRecorder.isTypeSupported(m))
+          : undefined;
+
+      const recorder = supportedMime
+        ? new MediaRecorder(targetStream, { mimeType: supportedMime })
+        : new MediaRecorder(targetStream);
+
+      mediaRecorderRef.current = recorder;
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) {
+          recordingChunksRef.current.push(ev.data);
+        }
+      };
+
+      recorder.start(250);
+      setIsRecordingAudio(true);
+      setRecordingSeconds(0);
+      recordingTimerRef.current = window.setInterval(() => {
+        setRecordingSeconds((prev) => prev + 1);
+      }, 1000);
+    } catch {
+      cleanupAudioRecorder();
+      setComposerError('Permita o acesso ao microfone para gravar e enviar áudio.');
+    }
+  };
+
+  const handleCancelRecordingAudio = () => {
+    const rec = mediaRecorderRef.current;
+    if (rec && rec.state !== 'inactive') {
+      rec.onstop = null;
+      rec.stop();
+    }
+    cleanupAudioRecorder();
+  };
+
+  const handleStopAndSendAudio = () => {
+    const rec = mediaRecorderRef.current;
+    if (!rec) {
+      cleanupAudioRecorder();
+      return;
+    }
+
+    const activeMime = rec.mimeType || 'audio/webm';
+    rec.onstop = () => {
+      const chunks = [...recordingChunksRef.current];
+      cleanupAudioRecorder();
+      const blob = new Blob(chunks, { type: activeMime });
+      if (blob.size < 128) {
+        setComposerError('Áudio muito curto. Segure ou grave por mais tempo.');
+        return;
+      }
+      const baseMime = activeMime.split(';')[0].trim().toLowerCase();
+      const ext = baseMime === 'audio/mp4' ? '.m4a' : baseMime === 'audio/ogg' ? '.ogg' : '.webm';
+      const audioFile = new File([blob], `audio-${Date.now()}${ext}`, { type: activeMime });
+      void handleSendFileAttachment(audioFile);
+    };
+
+    if (rec.state !== 'inactive') {
+      rec.stop();
+    } else {
+      cleanupAudioRecorder();
+    }
+  };
+
+  const handleToggleBlindPush = async () => {
+    if (blindPushBusy) return;
+    setBlindPushError('');
+    setBlindPushBusy(true);
+    try {
+      if (blindPushEnabled) {
+        await disableBlindPush();
+        setBlindPushEnabled(false);
+        return;
+      }
+
+      const res = await enableAndSyncBlindPush(pushTargets);
+      setNotifPermission(getNotificationPermission());
+      if (res.ok) {
+        setBlindPushEnabled(true);
+        void showSeloNotification({
+          title: 'Selo · Push Cego ativo',
+          body: 'Você receberá um aviso genérico quando chegarem pacotes com o app fechado.',
+          tag: 'selo-blind-push-enabled',
+        });
+      } else if ('reason' in res) {
+        setBlindPushError(res.reason);
+      }
+    } finally {
+      setBlindPushBusy(false);
+    }
+  };
+
+  const handleAcceptPendingRequest = async (req: PendingConnectionRequest) => {
+    const derived = await derivePeerIdAndFingerprint(req.fromPublicKeyJwk);
+    upsertContact({
+      peerId: derived.peerId,
+      displayName: req.fromName,
+      publicKeyJwk: req.fromPublicKeyJwk,
+      fingerprint: derived.fingerprint,
+      safetyDigits: req.safetyDigits,
+      safetySymbols: req.safetySymbols,
+      verified: false,
+      source: 'local-network',
+      addedAt: Date.now(),
+      myAliasId: generateDisposableMailboxId(),
+    });
+    sendRelayHandshake('relay:accept', req.fromPeerId);
+    setPendingRequests((prev) => prev.filter((p) => p.fromPeerId !== req.fromPeerId));
+  };
+
+  const handleConnectDirectoryPeer = async (peer: DirectoryPeer) => {
+    if (!identity) return;
+    const derived = await derivePeerIdAndFingerprint(peer.publicKeyJwk);
+    const safety = await computeSafetyVerification(identity.publicKeyJwk, peer.publicKeyJwk);
+    upsertContact({
+      peerId: derived.peerId,
+      displayName: peer.displayName,
+      publicKeyJwk: peer.publicKeyJwk,
+      fingerprint: derived.fingerprint,
+      safetyDigits: safety.digits,
+      safetySymbols: safety.symbols,
+      verified: false,
+      source: 'directory',
+      addedAt: Date.now(),
+      myAliasId: generateDisposableMailboxId(),
+    });
+    sendOrQueueHandshake(derived.peerId);
+    setSearchQuery('');
+    setDirectoryMatches([]);
+  };
+
+  const handleToggleVerified = (peerId: string) => {
+    setContacts((prev) =>
+      prev.map((c) => (c.peerId === peerId ? { ...c, verified: !c.verified } : c))
+    );
+  };
+
+  const handleSetDisappearTimer = async (durationMs: number) => {
+    if (!identity || !activeContact) return;
+    setShowDisappearMenu(false);
+    const peerId = activeContact.peerId;
+    contactsRef.current = contactsRef.current.map((c) =>
+      c.peerId === peerId ? { ...c, disappearAfterMs: durationMs } : c
+    );
+    setContacts((prev) =>
+      prev.map((c) => (c.peerId === peerId ? { ...c, disappearAfterMs: durationMs } : c))
+    );
+
+    const noticeText =
+      durationMs > 0
+        ? `Você ativou mensagens temporárias (${formatDisappearLabel(durationMs)})`
+        : 'Você desativou as mensagens temporárias desta conversa';
+
+    const wireBytes = padWirePayload(
+      encodeControlWirePayload({
+        action: 'disappear-timer',
+        durationMs,
+        sentAt: Date.now(),
+      })
+    );
+    await withPeerLock(peerId, async () => {
+      const latestContact = contactsRef.current.find((c) => c.peerId === peerId) || activeContact;
+      const effId = latestContact.myLocalIdentity || identity;
+      const res = await ratchetEncryptBytes(effId, latestContact, wireBytes);
+      updateContactRatchet(latestContact.peerId, res.nextRatchet);
+      const sent = await deliverRatchetPayload(
+        latestContact,
+        res.rawPacket,
+        res.envelope.id,
+        res.envelope.ts
+      );
+      appendMessageIdempotent(
+        {
+          id: res.envelope.id,
+          contactPeerId: latestContact.peerId,
+          direction: 'outgoing',
+          plaintext: noticeText,
+          timestamp: res.envelope.ts,
+          transport: 'local-network',
+          status: sent ? 'sending' : 'queued',
+          ratchetStep: res.stepNumber,
+        },
+        true
+      );
+    });
+  };
+
+  const handleStartVoiceCall = async () => {
+    if (!identity || !activeContact || activeCallRef.current) return;
+    if (connectionState !== 'connected') {
+      setComposerError('Conecte-se à Rede Local para fazer ligação de voz criptografada.');
+      return;
+    }
+    if (!navigator.mediaDevices?.getUserMedia || typeof RTCPeerConnection === 'undefined') {
+      setComposerError('Seu navegador não suporta ligações de voz WebRTC.');
+      return;
+    }
+
+    setComposerError('');
+    const audioCtx = ensureUnlockedAudioContext();
+    void remoteAudioRef.current?.play().catch(() => {});
+
+    try {
+      const rawStream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      });
+      if (activeCallRef.current) {
+        rawStream.getTracks().forEach((track) => track.stop());
+        return;
+      }
+
+      localCallStreamRef.current = rawStream;
+      pendingIceRef.current = [];
+      callMutedRef.current = false;
+
+      const maskPipeline = createVoiceMaskPipeline(
+        rawStream,
+        appearanceRef.current.voiceMask ?? 'off',
+        audioCtx
+      );
+      voiceMaskPipelineRef.current = maskPipeline;
+      const maskedStream = maskPipeline.maskedStream;
+
+      const callId = crypto.randomUUID();
+      const targetPeerId = activeContact.peerId;
+      const targetRoutingId = activeContact.theirAliasId || activeContact.peerId;
+      const fromAlias = activeContact.myLocalIdentity?.peerId || activeContact.myAliasId;
+      const targetName = activeContact.displayName;
+      activeCallRef.current = {
+        callId,
+        peerId: targetPeerId,
+        peerName: targetName,
+        status: 'outgoing',
+      };
+      setCallState({
+        callId,
+        peerId: targetPeerId,
+        peerName: targetName,
+        status: 'outgoing',
+        startedAt: null,
+        isMuted: false,
+      });
+
+      const pc = createVoicePeerConnection(callId, targetRoutingId, maskedStream, fromAlias);
+      const offer = await pc.createOffer();
+      if (activeCallRef.current?.callId !== callId) return;
+      await pc.setLocalDescription(offer);
+      if (activeCallRef.current?.callId !== callId) return;
+
+      const ok = sendCallSignalRef.current({
+        callId,
+        toPeerId: targetRoutingId,
+        fromAliasId: fromAlias,
+        signalType: 'call:offer',
+        sdp: offer.sdp,
+      });
+      if (!ok) {
+        cleanupVoiceCall();
+        setComposerError('Não foi possível sinalizar a chamada. Verifique a Rede Local.');
+      }
+    } catch {
+      cleanupVoiceCall();
+      setComposerError('Permita o uso do microfone para fazer ligações de voz.');
+    }
+  };
+
+  const handleAcceptVoiceCall = async () => {
+    const active = activeCallRef.current;
+    if (!active || active.status !== 'incoming' || !active.remoteOfferSdp) return;
+    if (acceptingCallIdRef.current === active.callId) return;
+    if (!navigator.mediaDevices?.getUserMedia || typeof RTCPeerConnection === 'undefined') {
+      cleanupVoiceCall();
+      setComposerError('Seu navegador não suporta ligações de voz WebRTC.');
+      return;
+    }
+
+    const contact = contactsRef.current.find((c) => c.peerId === active.peerId);
+    const targetRoutingId = contact?.theirAliasId || active.peerId;
+    const fromAlias = contact?.myLocalIdentity?.peerId || contact?.myAliasId;
+
+    acceptingCallIdRef.current = active.callId;
+    setComposerError('');
+    const audioCtx = ensureUnlockedAudioContext();
+    void remoteAudioRef.current?.play().catch(() => {});
+
+    try {
+      const rawStream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      });
+      if (activeCallRef.current?.callId !== active.callId) {
+        rawStream.getTracks().forEach((track) => track.stop());
+        return;
+      }
+
+      localCallStreamRef.current = rawStream;
+      callMutedRef.current = false;
+      const maskPipeline = createVoiceMaskPipeline(
+        rawStream,
+        appearanceRef.current.voiceMask ?? 'off',
+        audioCtx
+      );
+      voiceMaskPipelineRef.current = maskPipeline;
+      const maskedStream = maskPipeline.maskedStream;
+
+      active.status = 'connecting';
+      setCallState((prev) =>
+        prev && prev.callId === active.callId ? { ...prev, status: 'connecting' } : prev
+      );
+
+      const pc = createVoicePeerConnection(active.callId, targetRoutingId, maskedStream, fromAlias);
+      await pc.setRemoteDescription({ type: 'offer', sdp: active.remoteOfferSdp });
+      if (activeCallRef.current?.callId !== active.callId) return;
+
+      const queued = pendingIceRef.current;
+      pendingIceRef.current = [];
+      for (const candidate of queued) {
+        await pc.addIceCandidate(candidate).catch(() => {});
+      }
+
+      const answer = await pc.createAnswer();
+      if (activeCallRef.current?.callId !== active.callId) return;
+      await pc.setLocalDescription(answer);
+      if (activeCallRef.current?.callId !== active.callId) return;
+
+      sendCallSignalRef.current({
+        callId: active.callId,
+        toPeerId: targetRoutingId,
+        fromAliasId: fromAlias,
+        signalType: 'call:answer',
+        sdp: answer.sdp,
+      });
+
+      scheduleP2pFallback(active.callId);
+    } catch {
+      if (activeCallRef.current?.callId === active.callId) {
+        sendCallSignalRef.current({
+          callId: active.callId,
+          toPeerId: targetRoutingId,
+          fromAliasId: fromAlias,
+          signalType: 'call:reject',
+        });
+        cleanupVoiceCall();
+        setComposerError('Permita o acesso ao microfone para atender a chamada.');
+      }
+    } finally {
+      if (acceptingCallIdRef.current === active.callId) {
+        acceptingCallIdRef.current = null;
+      }
+    }
+  };
+
+  const handleRejectVoiceCall = () => {
+    const active = activeCallRef.current;
+    if (!active) return;
+    const contact = contactsRef.current.find((c) => c.peerId === active.peerId);
+    sendCallSignalRef.current({
+      callId: active.callId,
+      toPeerId: contact?.theirAliasId || active.peerId,
+      fromAliasId: contact?.myLocalIdentity?.peerId || contact?.myAliasId,
+      signalType: 'call:reject',
+    });
+    cleanupVoiceCall();
+  };
+
+  const handleHangupVoiceCall = () => {
+    const active = activeCallRef.current;
+    if (active) {
+      const contact = contactsRef.current.find((c) => c.peerId === active.peerId);
+      sendCallSignalRef.current({
+        callId: active.callId,
+        toPeerId: contact?.theirAliasId || active.peerId,
+        fromAliasId: contact?.myLocalIdentity?.peerId || contact?.myAliasId,
+        signalType: 'call:hangup',
+      });
+    }
+    cleanupVoiceCall();
+  };
+
+  const handleToggleCallMute = () => {
+    const nextMuted = !(callState?.isMuted ?? false);
+    callMutedRef.current = nextMuted;
+    const stream = localCallStreamRef.current;
+    if (stream) {
+      stream.getAudioTracks().forEach((track) => {
+        track.enabled = !nextMuted;
+      });
+    }
+    const maskedStream = voiceMaskPipelineRef.current?.maskedStream;
+    if (maskedStream) {
+      maskedStream.getAudioTracks().forEach((track) => {
+        track.enabled = !nextMuted;
+      });
+    }
+    setCallState((prev) => (prev ? { ...prev, isMuted: nextMuted } : prev));
+  };
+
+  const handleClearContactMessages = useCallback((peerId: string) => {
+    const contact = contactsRef.current.find((c) => c.peerId === peerId);
+    const idsToDelete = messagesRef.current
+      .filter((m) => m.contactPeerId === peerId)
+      .map((m) => m.id);
+    for (const msgId of idsToDelete) {
+      void deleteAttachmentBlob(msgId);
+    }
+
+    setMessages((prev) => prev.filter((m) => m.contactPeerId !== peerId));
+    setOutbox((prev) => {
+      const next = prev.filter(
+        (item) =>
+          item.toPeerId !== peerId &&
+          item.toTargetId !== peerId &&
+          (!contact?.theirAliasId || item.toTargetId !== contact.theirAliasId)
+      );
+      outboxRef.current = next;
+      return next;
+    });
+    setContacts((prev) => {
+      const next = prev.map((c) =>
+        c.peerId === peerId ? { ...c, lastMessageAt: undefined } : c
+      );
+      contactsRef.current = next;
+      return next;
+    });
+  }, []);
+
+  const removeContactLocally = useCallback(
+    (peerId: string, revokeSilently: boolean) => {
+      const contact = contactsRef.current.find((c) => c.peerId === peerId);
+
+      if (activeCallRef.current?.peerId === peerId) {
+        if (!revokeSilently && contact) {
+          sendCallSignalRef.current({
+            callId: activeCallRef.current.callId,
+            toPeerId: contact.theirAliasId || peerId,
+            fromAliasId: contact.myLocalIdentity?.peerId || contact.myAliasId,
+            signalType: 'call:hangup',
+          });
+        }
+        cleanupVoiceCall();
+      }
+
+      const idsToDelete = messagesRef.current
+        .filter((m) => m.contactPeerId === peerId)
+        .map((m) => m.id);
+      for (const msgId of idsToDelete) {
+        void deleteAttachmentBlob(msgId);
+      }
+
+      if (revokeSilently) {
+        const revokeList = [peerId, contact?.theirAliasId].filter((x): x is string =>
+          Boolean(x)
+        );
+        setRevokedPeers((prev) => {
+          const next = Array.from(new Set([...prev, ...revokeList])).slice(-200);
+          revokedPeersRef.current = next;
+          return next;
+        });
+      }
+
+      setContacts((prev) => {
+        const next = prev.filter((c) => c.peerId !== peerId);
+        contactsRef.current = next;
+        return next;
+      });
+      setMessages((prev) => prev.filter((m) => m.contactPeerId !== peerId));
+      setOutbox((prev) => {
+        const next = prev.filter(
+          (item) =>
+            item.toPeerId !== peerId &&
+            item.toTargetId !== peerId &&
+            (!contact?.theirAliasId || item.toTargetId !== contact.theirAliasId)
+        );
+        outboxRef.current = next;
+        return next;
+      });
+      setOutboxHandshakes((prev) => {
+        const next = prev.filter((id) => id !== peerId);
+        outboxHandshakesRef.current = next;
+        return next;
+      });
+      setPendingRequests((prev) => prev.filter((p) => p.fromPeerId !== peerId));
+      setWatchSessions((prev) => {
+        if (!(peerId in prev)) return prev;
+        const next = { ...prev };
+        delete next[peerId];
+        return next;
+      });
+      setYoutubeOpenByPeer((prev) => {
+        if (!(peerId in prev)) return prev;
+        const next = { ...prev };
+        delete next[peerId];
+        return next;
+      });
+      if (selectedPeerIdRef.current === peerId) {
+        setSelectedPeerId(null);
+      }
+      if (safetyModalPeerId === peerId) {
+        setSafetyModalPeerId(null);
+      }
+      setShowChatManageMenu(false);
+      setShowDisappearMenu(false);
+    },
+    [cleanupVoiceCall, safetyModalPeerId]
+  );
+
+  const handleDeleteContact = useCallback(
+    (peerId: string) => {
+      removeContactLocally(peerId, false);
+    },
+    [removeContactLocally]
+  );
+
+  const handleSilentUnlinkContact = useCallback(
+    (peerId: string) => {
+      removeContactLocally(peerId, true);
+    },
+    [removeContactLocally]
+  );
+
+  const handleWipeAll = () => {
+    cleanupVoiceCall();
+    cleanupAudioRecorder();
+    void disableBlindPush();
+    wipeAllLocalData();
+    outboxRef.current = [];
+    outboxHandshakesRef.current = [];
+    pendingAliasesRef.current = [];
+    revokedPeersRef.current = [];
+    setOutbox([]);
+    setOutboxHandshakes([]);
+    setPendingAliases([]);
+    setRevokedPeers([]);
+    setBlindPushEnabled(false);
+    setBlindPushError('');
+    setIdentity(null);
+    setContacts([]);
+    setMessages([]);
+    setSelectedPeerId(null);
+    setPendingRequests([]);
+    setDirectoryMatches([]);
+    setWatchSessions({});
+    setYoutubeOpenByPeer({});
+    setPinConfig(null);
+    setIsAppLocked(false);
+    setShowWipeConfirm(false);
+  };
+
+  const handleDuressUnlock = useCallback(async () => {
+    cleanupVoiceCall();
+    cleanupAudioRecorder();
+    void disableBlindPush();
+    wipeAllLocalData();
+    outboxRef.current = [];
+    outboxHandshakesRef.current = [];
+    pendingAliasesRef.current = [];
+    revokedPeersRef.current = [];
+    setOutbox([]);
+    setOutboxHandshakes([]);
+    setPendingAliases([]);
+    setRevokedPeers([]);
+    setBlindPushEnabled(false);
+    setBlindPushError('');
+    setPendingRequests([]);
+    setDirectoryMatches([]);
+    setWatchSessions({});
+    setYoutubeOpenByPeer({});
+    setPinConfig(null);
+    setShowWipeConfirm(false);
+
+    // Create a harmless decoy identity and innocuous conversation immediately
+    const decoyIdentity = await generateIdentity('Rafael');
+    const decoyContactSeed = await generateIdentity('Lucas');
+    const safety = await computeSafetyVerification(
+      decoyIdentity.publicKeyJwk,
+      decoyContactSeed.publicKeyJwk
+    );
+    const now = Date.now();
+    const decoyContact: Contact = {
+      peerId: decoyContactSeed.peerId,
+      displayName: 'Lucas',
+      publicKeyJwk: decoyContactSeed.publicKeyJwk,
+      fingerprint: decoyContactSeed.fingerprint,
+      safetyDigits: safety.digits,
+      safetySymbols: safety.symbols,
+      verified: true,
+      source: 'local-network',
+      addedAt: now - 3600_000 * 18,
+      lastMessageAt: now - 3600_000 * 2,
+      myAliasId: generateDisposableMailboxId(),
+    };
+    const decoyMsgs: ChatMessage[] = [
+      {
+        id: `msg_${crypto.randomUUID().slice(0, 8)}`,
+        contactPeerId: decoyContact.peerId,
+        direction: 'incoming',
+        plaintext: 'Oi, tudo certo para o café amanhã?',
+        timestamp: now - 3600_000 * 3,
+        transport: 'local-network',
+        status: 'received',
+      },
+      {
+        id: `msg_${crypto.randomUUID().slice(0, 8)}`,
+        contactPeerId: decoyContact.peerId,
+        direction: 'outgoing',
+        plaintext: 'Tudo sim! Te aviso quando sair de casa.',
+        timestamp: now - 3600_000 * 2,
+        transport: 'local-network',
+        status: 'delivered',
+      },
+    ];
+
+    saveIdentity(decoyIdentity);
+    saveContacts([decoyContact]);
+    saveMessages(decoyMsgs);
+    contactsRef.current = [decoyContact];
+    messagesRef.current = decoyMsgs;
+    setIdentity(decoyIdentity);
+    setContacts([decoyContact]);
+    setMessages(decoyMsgs);
+    setSelectedPeerId(null);
+    setActiveView('chats');
+    setIsAppLocked(false);
+  }, [cleanupAudioRecorder, cleanupVoiceCall]);
+
+  if (isAppLocked && pinConfig?.enabled) {
+    return (
+      <PinLockScreen
+        onUnlock={() => setIsAppLocked(false)}
+        onDuressUnlock={() => void handleDuressUnlock()}
+        onEmergencyWipe={handleWipeAll}
+      />
+    );
+  }
+
+  // Onboarding screen when user has no local identity yet
+  if (!identity) {
+    return (
+      <div className="min-h-dvh bg-[#F6F7F9] dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col items-center justify-center p-4 sm:p-6">
+        <div className="w-full max-w-md rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 sm:p-8 shadow-sm space-y-6">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <img
+                src="/pwa-192x192.png"
+                alt="Selo"
+                className="h-11 w-11 rounded-2xl border border-slate-200 dark:border-slate-700 shadow-xs shrink-0"
+              />
+              <div>
+                <div className="flex items-center gap-2">
+                  <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100">Selo</h1>
+                  <ProtectionSeal compact onOpenVault={() => setShowVaultModal(true)} />
+                </div>
+                <p className="text-xs text-slate-500 dark:text-slate-400">Mensagens privadas sem internet</p>
+              </div>
+            </div>
+          </div>
+
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100 text-balance">
+                Crie sua identidade criptográfica neste aparelho
+              </h2>
+              <button
+                type="button"
+                onClick={() => setShowSettingsModal(true)}
+                className="min-h-[36px] inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-1 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400" />
+                <span>Tema / Letra</span>
+              </button>
+            </div>
+            <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+              Não pedimos número de telefone, e-mail nem cadastro em nuvem. Suas chaves privadas ficam salvas apenas na memória deste navegador.
+            </p>
+          </div>
+
+          <form onSubmit={handleCreateIdentity} className="space-y-4">
+            <div>
+              <label htmlFor="display-name-input" className="block text-sm font-medium text-slate-800 dark:text-slate-200 mb-1.5">
+                Apelido exibido aos seus contatos
+              </label>
+              <input
+                id="display-name-input"
+                type="text"
+                required
+                maxLength={32}
+                value={onboardingName}
+                onChange={(e) => setOnboardingName(e.target.value)}
+                placeholder="Ex: Rafael, Dispositivo B..."
+                className="w-full h-12 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3.5 text-base text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:bg-white dark:focus:bg-slate-950"
+                autoFocus
+              />
+            </div>
+
+            <button
+              type="submit"
+              disabled={creatingIdentity || !onboardingName.trim()}
+              className="w-full min-h-[48px] rounded-xl bg-teal-700 px-4 py-3 text-sm font-semibold text-white hover:bg-teal-800 disabled:opacity-50 transition-colors cursor-pointer"
+            >
+              {creatingIdentity ? 'Gerando chaves ECDH P-256...' : 'Criar Identidade Privada'}
+            </button>
+          </form>
+
+          <div className="flex items-center justify-center pt-1">
+            <button
+              type="button"
+              onClick={() => setShowVaultModal(true)}
+              className="min-h-[38px] px-3.5 rounded-xl border border-teal-500/30 bg-teal-50/70 dark:bg-teal-950/40 text-teal-800 dark:text-teal-300 hover:bg-teal-100 dark:hover:bg-teal-900/50 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+            >
+              <Archive className="w-3.5 h-3.5" />
+              <span>Já tem um cofre? Restaurar Backup (.selo)</span>
+            </button>
+          </div>
+
+          <div className="pt-4 border-t border-slate-100 dark:border-slate-800 space-y-2 text-xs text-slate-500 dark:text-slate-400">
+            <p>· Adicione contatos por QR Code, Código de Contato ou arquivo <span className="font-mono">.key</span>.</p>
+            <p>· Troque pacotes cifrados offline (<span className="font-mono">.msg</span>) ou converse e ligue pela rede Wi-Fi local.</p>
+          </div>
+
+          <PWAInstallButton />
+        </div>
+
+        {showSettingsModal && (
+          <SettingsModal
+            appearance={appearance}
+            onChangeAppearance={setAppearance}
+            pinConfig={pinConfig}
+            onPinConfigChange={setPinConfig}
+            onLockNow={() => setIsAppLocked(true)}
+            notifPermission={notifPermission}
+            blindPushEnabled={blindPushEnabled}
+            blindPushSupported={isBlindPushSupported()}
+            blindPushBusy={blindPushBusy}
+            blindPushError={blindPushError}
+            onToggleBlindPush={() => void handleToggleBlindPush()}
+            searchable={searchable}
+            onToggleSearchable={() => setSearchable((v) => !v)}
+            onOpenVault={() => setShowVaultModal(true)}
+            onClose={() => setShowSettingsModal(false)}
+          />
+        )}
+
+        {showVaultModal && (
+          <VaultModal
+            identity={identity}
+            contacts={contacts}
+            messages={messages}
+            pinConfig={pinConfig}
+            appearance={appearance}
+            searchable={searchable}
+            onRestoreVault={handleRestoreVault}
+            onClose={() => setShowVaultModal(false)}
+            initialTab="import"
+          />
+        )}
+      </div>
+    );
+  }
+
+  const showMobileChatOnly = activeView === 'chats' && activeContact !== null;
+
+  return (
+    <div className="h-dvh flex flex-col bg-[#F6F7F9] dark:bg-slate-950 text-slate-900 dark:text-slate-100 overflow-hidden">
+      <audio ref={remoteAudioRef} autoPlay playsInline className="sr-only" />
+
+      {/* Top Bar: Strict 3-zone contract */}
+      <header className="h-14 shrink-0 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 lg:px-6 flex items-center justify-between gap-8 z-30">
+        {/* Zone 1: Wordmark with Protection Seal & Ajustes Menu */}
+        <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => {
+              setActiveView('chats');
+              setSelectedPeerId(null);
+            }}
+            className="font-display text-lg font-bold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap cursor-pointer hover:opacity-85"
+          >
+            Selo
+          </button>
+          <ProtectionSeal onOpenVault={() => setShowVaultModal(true)} />
+          <button
+            type="button"
+            onClick={() => setShowSettingsModal(true)}
+            title="Ajustes de aparência, PIN e segurança"
+            aria-label="Abrir menu de ajustes"
+            className="min-h-[32px] inline-flex items-center gap-1.5 rounded-full border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/90 px-2.5 sm:px-3 py-1 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 hover:text-slate-900 dark:hover:text-white transition-all cursor-pointer whitespace-nowrap shadow-xs"
+          >
+            <SlidersHorizontal className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400" />
+            <span>Ajustes</span>
+          </button>
+        </div>
+
+        {/* Zone 2: 4 single-line text nav links (Desktop) */}
+        <nav className="hidden md:flex items-center gap-6 text-sm font-medium" aria-label="Navegação principal">
+          <button
+            type="button"
+            onClick={() => setActiveView('chats')}
+            className={`py-4 border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              activeView === 'chats'
+                ? 'border-teal-700 dark:border-teal-400 text-slate-900 dark:text-slate-100'
+                : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+            }`}
+          >
+            Conversas
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveView('add-contact')}
+            className={`py-4 border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              activeView === 'add-contact'
+                ? 'border-teal-700 dark:border-teal-400 text-slate-900 dark:text-slate-100'
+                : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+            }`}
+          >
+            Adicionar Contato
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveView('my-key')}
+            className={`py-4 border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              activeView === 'my-key'
+                ? 'border-teal-700 dark:border-teal-400 text-slate-900 dark:text-slate-100'
+                : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+            }`}
+          >
+            Minha Chave
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveView('decrypt')}
+            className={`py-4 border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              activeView === 'decrypt'
+                ? 'border-teal-700 dark:border-teal-400 text-slate-900 dark:text-slate-100'
+                : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+            }`}
+          >
+            Decifrar Mensagem
+          </button>
+        </nav>
+      </header>
+
+      {callState && (
+        <VoiceCallBar
+          peerName={callState.peerName}
+          status={callState.status}
+          durationSec={callDurationSec}
+          isMuted={callState.isMuted}
+          transportMode={callState.transportMode}
+          voiceMask={appearance.voiceMask ?? 'off'}
+          onAccept={() => void handleAcceptVoiceCall()}
+          onReject={handleRejectVoiceCall}
+          onHangup={handleHangupVoiceCall}
+          onToggleMute={handleToggleCallMute}
+          onCycleVoiceMask={handleCycleVoiceMask}
+        />
+      )}
+
+      {/* Main Split Workspace */}
+      <div className="flex-1 min-h-0 flex max-w-[1440px] w-full mx-auto bg-white dark:bg-slate-900 md:border-x md:border-slate-200 dark:md:border-slate-800">
+        {/* Left Sidebar: Contacts & Local Presence */}
+        <aside
+          className={`${
+            showMobileChatOnly || activeView !== 'chats' ? 'hidden md:flex' : 'flex'
+          } w-full md:w-[340px] lg:w-[360px] shrink-0 flex-col border-r border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 min-h-0`}
+        >
+          {/* Identity & Local Network Visibility */}
+          <div className="p-4 border-b border-slate-200 dark:border-slate-800 space-y-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="h-9 w-9 rounded-full bg-teal-700 text-white text-xs font-semibold flex items-center justify-center shrink-0">
+                {identity.displayName.slice(0, 2).toUpperCase()}
+              </div>
+              <div className="min-w-0">
+                <p className="text-base font-semibold text-slate-900 dark:text-slate-100 truncate">{identity.displayName}</p>
+                <p className="text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums truncate">
+                  {identity.fingerprint.slice(0, 11)}
+                </p>
+              </div>
+            </div>
+
+            {/* Discoverable Toggle */}
+            <div className="flex items-center justify-between gap-2 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200/80 dark:border-slate-800 px-3 py-2">
+              <div className="flex items-center gap-2 min-w-0">
+                {connectionState === 'connected' ? (
+                  <Radio className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
+                ) : (
+                  <WifiOff className="w-4 h-4 text-slate-400 dark:text-slate-500 shrink-0" />
+                )}
+                <span className="text-xs text-slate-700 dark:text-slate-300 truncate">
+                  {connectionState === 'connected'
+                    ? discoverable
+                      ? 'Visível na rede local'
+                      : 'Rede local conectada'
+                    : 'Modo offline puro'}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDiscoverable((v) => !v)}
+                disabled={connectionState !== 'connected'}
+                className={`min-h-[32px] inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-40 disabled:cursor-not-allowed ${
+                  discoverable
+                    ? 'bg-teal-700 text-white'
+                    : 'bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700'
+                }`}
+              >
+                {discoverable ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+                <span>{discoverable ? 'Visível' : 'Oculto'}</span>
+              </button>
+            </div>
+
+            {/* Search Input */}
+            <div className="relative">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="search"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Buscar contato ou nome no Selo..."
+                className="w-full h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 pl-9 pr-3 text-base text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:bg-white dark:focus:bg-slate-950"
+              />
+            </div>
+          </div>
+
+          {/* Pending Requests from Local Network */}
+          {pendingRequests.length > 0 && (
+            <div className="p-3 bg-teal-50/60 dark:bg-teal-950/40 border-b border-teal-200 dark:border-teal-800 space-y-2">
+              <p className="text-xs font-semibold text-teal-900 dark:text-teal-200">
+                Solicitações na Rede Local ({pendingRequests.length})
+              </p>
+              {pendingRequests.map((req) => (
+                <div
+                  key={req.fromPeerId}
+                  className="rounded-xl border border-teal-200 dark:border-teal-800 bg-white dark:bg-slate-900 p-3 space-y-2"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-base font-semibold text-slate-900 dark:text-slate-100 truncate">{req.fromName}</span>
+                    <span className="text-xs font-mono text-slate-500 dark:text-slate-400 tabular-nums">
+                      {req.safetySymbols.join(' ')}
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-600 dark:text-slate-300 font-mono tabular-nums">
+                    Código: {req.safetyDigits}
+                  </p>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleAcceptPendingRequest(req)}
+                      className="flex-1 min-h-[36px] rounded-lg bg-teal-700 text-white text-xs font-medium hover:bg-teal-800 cursor-pointer"
+                    >
+                      Aceitar
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPendingRequests((prev) =>
+                          prev.filter((p) => p.fromPeerId !== req.fromPeerId)
+                        )
+                      }
+                      className="min-h-[36px] px-3 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                    >
+                      Recusar
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* Contact List + Live Directory Results */}
+          <div className="flex-1 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
+            {filteredContacts.length === 0 &&
+            directoryMatches.length === 0 &&
+            !searchingDirectory ? (
+              <div className="p-6 text-center space-y-3">
+                <div className="mx-auto h-11 w-11 rounded-2xl bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 flex items-center justify-center">
+                  <FileKey2 className="w-5 h-5" />
+                </div>
+                <div className="space-y-1">
+                  <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                    {contacts.length === 0 && !searchQuery.trim()
+                      ? 'Nenhum contato adicionado'
+                      : 'Nenhum resultado'}
+                  </p>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                    {contacts.length === 0 && !searchQuery.trim()
+                      ? 'Digite o nome da pessoa em Buscar acima para enviar sua chave automaticamente pelo Selo, ou use QR Code / chave.'
+                      : 'Nenhuma pessoa encontrada com esse nome. Confira o apelido ou use Chave / QR.'}
+                  </p>
+                </div>
+                {contacts.length === 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveView('add-contact')}
+                    className="min-h-[40px] inline-flex items-center gap-1.5 rounded-xl bg-slate-900 dark:bg-teal-700 px-4 py-2 text-xs font-medium text-white hover:bg-slate-800 dark:hover:bg-teal-800 cursor-pointer"
+                  >
+                    <UserPlus className="w-3.5 h-3.5" />
+                    <span>Adicionar Primeiro Contato</span>
+                  </button>
+                )}
+              </div>
+            ) : (
+              filteredContacts.map((contact) => {
+                const isSelected = selectedPeerId === contact.peerId && activeView === 'chats';
+                const contactMsgs = messages.filter((m) => m.contactPeerId === contact.peerId);
+                const lastMsg = contactMsgs[contactMsgs.length - 1];
+                const isPeerOnline =
+                  connectionState === 'connected' &&
+                  Boolean(onlinePeers[contact.peerId] || (contact.theirAliasId && onlinePeers[contact.theirAliasId]));
+                return (
+                  <button
+                    key={contact.peerId}
+                    type="button"
+                    onClick={() => {
+                      setSelectedPeerId(contact.peerId);
+                      setShowChatManageMenu(false);
+                      setShowDisappearMenu(false);
+                      setActiveView('chats');
+                    }}
+                    className={`w-full min-h-[68px] px-4 py-3 flex items-center gap-3 text-left transition-colors cursor-pointer ${
+                      isSelected
+                        ? 'bg-teal-50/70 dark:bg-teal-950/50'
+                        : 'hover:bg-slate-50 dark:hover:bg-slate-800/60'
+                    }`}
+                  >
+                    <div className="relative shrink-0">
+                      <div
+                        className={`h-10 w-10 rounded-full text-sm font-semibold flex items-center justify-center ${
+                          isSelected
+                            ? 'bg-teal-700 text-white'
+                            : 'bg-slate-200 dark:bg-slate-800 text-slate-800 dark:text-slate-100'
+                        }`}
+                      >
+                        {contact.displayName.slice(0, 2).toUpperCase()}
+                      </div>
+                      {connectionState === 'connected' && (
+                        <span
+                          title={isPeerOnline ? 'Online agora' : 'Offline · Recebe ao conectar'}
+                          className={`absolute -bottom-0.5 -right-0.5 h-3 w-3 rounded-full border-2 border-white dark:border-slate-900 ${
+                            isPeerOnline ? 'bg-emerald-500' : 'bg-slate-400 dark:bg-slate-600'
+                          }`}
+                        />
+                      )}
+                    </div>
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-base font-semibold text-slate-900 dark:text-slate-100 truncate">
+                          {contact.displayName}
+                        </span>
+                        <span className="text-xs text-slate-400 dark:text-slate-500 tabular-nums shrink-0">
+                          {lastMsg ? formatTime(lastMsg.timestamp) : formatTime(contact.addedAt)}
+                        </span>
+                      </div>
+                      <p className="text-sm text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                        {lastMsg
+                          ? lastMsg.plaintext
+                          : isPeerOnline
+                          ? 'Online agora · Pronto para conversar'
+                          : `${contact.verified ? 'Verificado' : 'Não verificado'} · ${sourceLabel(contact.source)}`}
+                      </p>
+                    </div>
+                    <ChevronRight className="w-4 h-4 text-slate-300 dark:text-slate-600 shrink-0" />
+                  </button>
+                );
+              })
+            )}
+
+            {/* Global Name Search Matches inside Selo */}
+            {searchQuery.trim().length >= 2 && connectionState === 'connected' && (searchingDirectory || directoryMatches.length > 0) && (
+              <div className="p-3 bg-slate-50/80 dark:bg-slate-950/60 space-y-2">
+                <p className="text-xs font-semibold text-slate-600 dark:text-slate-300 px-1">
+                  {searchingDirectory ? 'Procurando no Selo...' : 'Pessoas encontradas no Selo'}
+                </p>
+                {directoryMatches.map((peer) => (
+                  <div
+                    key={peer.peerId}
+                    className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-2.5 flex items-center justify-between gap-2.5"
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <div className="relative shrink-0">
+                        <div className="h-9 w-9 rounded-full bg-teal-700 text-white text-xs font-semibold flex items-center justify-center">
+                          {peer.displayName.slice(0, 2).toUpperCase()}
+                        </div>
+                        <span
+                          className={`absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border-2 border-white dark:border-slate-900 ${
+                            peer.online ? 'bg-emerald-500' : 'bg-slate-400 dark:bg-slate-600'
+                          }`}
+                        />
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+                          {peer.displayName}
+                        </p>
+                        <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                          {peer.online ? 'Online agora' : 'Offline · Recebe ao entrar'}
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void handleConnectDirectoryPeer(peer)}
+                      className="min-h-[34px] inline-flex items-center gap-1 rounded-lg bg-teal-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-teal-800 cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      <UserPlus className="w-3.5 h-3.5" />
+                      <span>Conectar</span>
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Sidebar Footer: PWA Install + Lock Now + Panic Wipe */}
+          <div className="p-3 border-t border-slate-200 dark:border-slate-800 space-y-2 pb-20 md:pb-3">
+            <PWAInstallButton compact />
+            {pinConfig?.enabled && (
+              <button
+                type="button"
+                onClick={() => setIsAppLocked(true)}
+                className="w-full min-h-[40px] flex items-center justify-center gap-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors cursor-pointer"
+              >
+                <Lock className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400" />
+                <span>Bloquear App com PIN Agora</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setShowWipeConfirm(true)}
+              className="w-full min-h-[40px] flex items-center justify-center gap-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-red-700 dark:hover:text-red-400 hover:border-red-200 dark:hover:border-red-900 hover:bg-red-50/50 dark:hover:bg-red-950/30 transition-colors cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>Apagar Chaves e Histórico Local</span>
+            </button>
+          </div>
+        </aside>
+
+        {/* Right Main Content */}
+        <main
+          className={`${
+            !showMobileChatOnly && activeView === 'chats' ? 'hidden md:flex' : 'flex'
+          } flex-1 min-w-0 flex-col bg-[#F6F7F9] dark:bg-slate-950 min-h-0`}
+        >
+          {activeView === 'add-contact' && (
+            <div className="flex-1 overflow-y-auto p-4 sm:p-8 pb-24 md:pb-8">
+              <div className="max-w-2xl mx-auto">
+                <AddContactPanel
+                  identity={identity}
+                  existingContacts={contacts}
+                  nearbyPeers={nearbyPeers}
+                  relayConnected={connectionState === 'connected'}
+                  searchDirectory={searchDirectory}
+                  onAddContact={(c) => void handleAddContactFromModal(c)}
+                  onSendNetworkRequest={(peer) => sendOrQueueHandshake(peer.peerId)}
+                />
+              </div>
+            </div>
+          )}
+
+          {activeView === 'my-key' && (
+            <div className="flex-1 overflow-y-auto p-4 sm:p-8 pb-24 md:pb-8">
+              <div className="max-w-2xl mx-auto">
+                <MyKeyPanel
+                  identity={identity}
+                  onUpdateDisplayName={(newName) =>
+                    setIdentity((prev) => (prev ? { ...prev, displayName: newName } : prev))
+                  }
+                  onCreateDisposableAlias={handleCreateDisposableAlias}
+                />
+              </div>
+            </div>
+          )}
+
+          {activeView === 'decrypt' && (
+            <div className="flex-1 overflow-y-auto p-4 sm:p-8 pb-24 md:pb-8">
+              <div className="max-w-2xl mx-auto">
+                <DecryptPacketPanel
+                  identity={identity}
+                  contacts={contacts}
+                  onUpdateContactRatchet={updateContactRatchet}
+                  onDecryptedMessage={(msg) => {
+                    appendMessageIdempotent(msg);
+                    setSelectedPeerId(msg.contactPeerId);
+                    setActiveView('chats');
+                  }}
+                />
+              </div>
+            </div>
+          )}
+
+          {activeView === 'chats' && !activeContact && (
+            <div className="flex-1 overflow-y-auto flex items-center justify-center p-6 sm:p-10">
+              <div className="max-w-lg w-full rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 sm:p-8 space-y-6">
+                <div className="space-y-2">
+                  <h2 className="text-xl font-semibold text-slate-900 dark:text-slate-100 text-balance">
+                    Conversas criptografadas sem internet
+                  </h2>
+                  <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+                    Selecione um contato ao lado ou troque chaves por QR Code, texto ou arquivo <span className="font-mono text-slate-800 dark:text-slate-200">.key</span> para iniciar uma conversa privada.
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <button
+                    type="button"
+                    onClick={() => setActiveView('add-contact')}
+                    className="min-h-[48px] flex items-center justify-center gap-2 rounded-xl bg-teal-700 px-4 py-3 text-sm font-medium text-white hover:bg-teal-800 transition-colors cursor-pointer"
+                  >
+                    <UserPlus className="w-4 h-4" />
+                    <span>Colar Chave / QR</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveView('my-key')}
+                    className="min-h-[48px] flex items-center justify-center gap-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-4 py-3 text-sm font-medium text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors cursor-pointer"
+                  >
+                    <KeyRound className="w-4 h-4" />
+                    <span>Exportar Minha Chave</span>
+                  </button>
+                </div>
+
+                <div className="pt-4 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
+                  <span>ECDH P-256 · Double Ratchet · AES-256-GCM</span>
+                  <button
+                    type="button"
+                    onClick={() => setActiveView('decrypt')}
+                    className="font-medium text-teal-700 dark:text-teal-400 hover:underline cursor-pointer"
+                  >
+                    Decifrar pacote .msg recebido →
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {activeView === 'chats' && activeContact && (() => {
+            const isYoutubeOpen = Boolean(youtubeOpenByPeer[activeContact.peerId]);
+            const timerShort = formatDisappearShort(activeContact.disappearAfterMs);
+            const isActiveOnline = Boolean(
+              onlinePeers[activeContact.peerId] ||
+                (activeContact.theirAliasId && onlinePeers[activeContact.theirAliasId])
+            );
+            const activeVoiceMask = appearance.voiceMask ?? 'off';
+            const activeMaskOption =
+              VOICE_MASK_OPTIONS.find((opt) => opt.id === activeVoiceMask) ?? VOICE_MASK_OPTIONS[0];
+            return (
+            <div className="flex-1 min-h-0 flex flex-col">
+              {/* Conversation Header */}
+              <div className="shrink-0 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-3 sm:px-4 py-2.5 sm:py-3 flex items-center justify-between gap-2 sm:gap-3 relative">
+                <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedPeerId(null)}
+                    className="md:hidden min-h-[44px] min-w-[44px] -ml-2 flex items-center justify-center rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                    aria-label="Voltar para contatos"
+                  >
+                    <ArrowLeft className="w-5 h-5" />
+                  </button>
+                  <div className="relative shrink-0">
+                    <div className="h-9 w-9 sm:h-10 sm:w-10 rounded-full bg-teal-700 text-white text-xs sm:text-sm font-semibold flex items-center justify-center">
+                      {activeContact.displayName.slice(0, 2).toUpperCase()}
+                    </div>
+                    {connectionState === 'connected' && (
+                      <span
+                        className={`absolute -bottom-0.5 -right-0.5 h-3 w-3 rounded-full border-2 border-white dark:border-slate-900 ${
+                          isActiveOnline
+                            ? 'bg-emerald-500'
+                            : 'bg-slate-400 dark:bg-slate-600'
+                        }`}
+                      />
+                    )}
+                  </div>
+                  <div className="min-w-0 hidden sm:block">
+                    <h2 className="text-base sm:text-lg font-semibold text-slate-900 dark:text-slate-100 truncate">
+                      {activeContact.displayName}
+                    </h2>
+                    <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 truncate tabular-nums flex items-center gap-1.5">
+                      {connectionState === 'connected' ? (
+                        <span
+                          className={`font-medium ${
+                            isActiveOnline
+                              ? 'text-emerald-700 dark:text-emerald-400'
+                              : 'text-slate-500 dark:text-slate-400'
+                          }`}
+                        >
+                          {isActiveOnline
+                            ? 'Online agora'
+                            : 'Offline · Recebe ao entrar'}
+                        </span>
+                      ) : (
+                        <span>Sem conexão</span>
+                      )}
+                      <span aria-hidden="true">·</span>
+                      <span>
+                        {activeContact.verified ? 'Verificado' : 'Não verificado'} · {activeContact.safetySymbols.join(' ')}
+                      </span>
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-1 sm:gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => void handleStartVoiceCall()}
+                    disabled={connectionState !== 'connected' || Boolean(callState)}
+                    title={
+                      connectionState !== 'connected'
+                        ? 'Conecte-se à Rede Local para ligar por voz'
+                        : 'Ligação de voz criptografada ponto a ponto'
+                    }
+                    className="min-h-[40px] inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-2 sm:px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    <Phone className="w-4 h-4 text-teal-700 dark:text-teal-400" />
+                    <span className="hidden lg:inline">Ligar</span>
+                  </button>
+
+                  <div className="relative">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowChatManageMenu(false);
+                        setShowDisappearMenu((v) => !v);
+                      }}
+                      title="Mensagens temporárias (autodestruição)"
+                      className={`min-h-[40px] inline-flex items-center gap-1.5 rounded-xl border px-2.5 sm:px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                        timerShort
+                          ? 'border-teal-700 bg-teal-50 dark:bg-teal-950/60 text-teal-800 dark:text-teal-300'
+                          : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700'
+                      }`}
+                    >
+                      <Timer className="w-4 h-4" />
+                      {timerShort ? (
+                        <span className="tabular-nums">{timerShort}</span>
+                      ) : (
+                        <span className="hidden lg:inline">Temporário</span>
+                      )}
+                    </button>
+
+                    {showDisappearMenu && (
+                      <div className="absolute right-0 mt-1.5 w-52 rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl p-2 z-40 space-y-1">
+                        <p className="px-2.5 py-1 text-xs font-semibold text-slate-500 dark:text-slate-400">
+                          Apagar mensagens após:
+                        </p>
+                        {DISAPPEAR_OPTIONS.map((opt) => {
+                          const isSelectedTimer = (activeContact.disappearAfterMs ?? 0) === opt.ms;
+                          return (
+                            <button
+                              key={opt.ms}
+                              type="button"
+                              onClick={() => void handleSetDisappearTimer(opt.ms)}
+                              className={`w-full min-h-[38px] flex items-center justify-between rounded-xl px-2.5 py-1.5 text-sm font-medium transition-colors cursor-pointer ${
+                                isSelectedTimer
+                                  ? 'bg-teal-700 text-white'
+                                  : 'text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                              }`}
+                            >
+                              <span>{opt.label}</span>
+                              {isSelectedTimer && <span className="text-xs">Ativo</span>}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setYoutubeOpenByPeer((prev) => ({
+                        ...prev,
+                        [activeContact.peerId]: !prev[activeContact.peerId],
+                      }))
+                    }
+                    className={`min-h-[40px] inline-flex items-center gap-1.5 rounded-xl border px-2.5 sm:px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                      isYoutubeOpen
+                        ? 'border-teal-700 bg-teal-50 dark:bg-teal-950/60 text-teal-800 dark:text-teal-300'
+                        : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700'
+                    }`}
+                  >
+                    <Tv className="w-4 h-4" />
+                    <span className="hidden sm:inline">YouTube</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSafetyModalPeerId(activeContact.peerId)}
+                    className="min-h-[40px] inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 sm:px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    {activeContact.verified ? (
+                      <ShieldCheck className="w-4 h-4 text-teal-700 dark:text-teal-400" />
+                    ) : (
+                      <ShieldAlert className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+                    )}
+                    <span className="hidden xl:inline">Verificar Código</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveView('decrypt')}
+                    className="min-h-[40px] inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 sm:px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    <LockOpen className="w-4 h-4 text-slate-600 dark:text-slate-300" />
+                    <span className="hidden xl:inline">Decifrar .msg</span>
+                  </button>
+
+                  <div className="relative">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowDisappearMenu(false);
+                        setShowChatManageMenu((v) => !v);
+                      }}
+                      title="Gerenciar, apagar ou desvincular contato"
+                      aria-label="Opções do contato"
+                      className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-2 py-1.5 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors cursor-pointer"
+                    >
+                      <MoreVertical className="w-4 h-4" />
+                    </button>
+
+                    {showChatManageMenu && (
+                      <div className="absolute right-0 mt-1.5 w-60 rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl p-1.5 z-40 space-y-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowChatManageMenu(false);
+                            setManageModalState({ peerId: activeContact.peerId, action: 'clear' });
+                          }}
+                          className="w-full min-h-[38px] flex items-center gap-2.5 rounded-xl px-3 py-2 text-xs sm:text-sm font-medium text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer text-left"
+                        >
+                          <Eraser className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
+                          <span>Limpar conversa</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowChatManageMenu(false);
+                            setManageModalState({ peerId: activeContact.peerId, action: 'delete' });
+                          }}
+                          className="w-full min-h-[38px] flex items-center gap-2.5 rounded-xl px-3 py-2 text-xs sm:text-sm font-medium text-amber-700 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/30 transition-colors cursor-pointer text-left"
+                        >
+                          <Trash2 className="w-4 h-4 shrink-0" />
+                          <span>Apagar contato da lista</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowChatManageMenu(false);
+                            setManageModalState({ peerId: activeContact.peerId, action: 'unlink' });
+                          }}
+                          className="w-full min-h-[38px] flex items-center gap-2.5 rounded-xl px-3 py-2 text-xs sm:text-sm font-medium text-red-700 dark:text-red-300 hover:bg-red-50 dark:hover:bg-red-950/30 transition-colors cursor-pointer text-left"
+                        >
+                          <Unlink className="w-4 h-4 shrink-0" />
+                          <span>Desvincular silenciosamente</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {isYoutubeOpen && (
+                <YouTubeWatchPanel
+                  peerName={activeContact.displayName}
+                  relayConnected={connectionState === 'connected'}
+                  watchState={watchSessions[activeContact.peerId]}
+                  onSendSyncEvent={handleSendYouTubeSync}
+                  onClosePanel={() =>
+                    setYoutubeOpenByPeer((prev) => ({ ...prev, [activeContact.peerId]: false }))
+                  }
+                />
+              )}
+
+              {/* Message Thread (Scrolls cleanly underneath pinned video) */}
+              <div className="flex-1 min-h-0 overflow-y-auto p-3 sm:p-5 space-y-3">
+                {activeThread.length === 0 ? (
+                  <div className="max-w-md mx-auto my-8 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 text-center space-y-2">
+                    <Lock className="w-5 h-5 text-teal-700 dark:text-teal-400 mx-auto" />
+                    <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                      Canal cifrado pronto com {activeContact.displayName}
+                    </p>
+                    <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                      Escreva abaixo para enviar mensagens, arquivos ou <strong>Fotos Seladas</strong> pela <strong>Rede Local</strong>, fazer chamadas de voz, assistir <strong>YouTube</strong> juntos ou gerar pacotes offline.
+                    </p>
+                  </div>
+                ) : (
+                  activeThread.map((msg) => {
+                    const isOutgoing = msg.direction === 'outgoing';
+                    return (
+                      <div
+                        key={msg.id}
+                        className={`flex flex-col ${isOutgoing ? 'items-end' : 'items-start'}`}
+                      >
+                        <div
+                          className={`max-w-[88%] sm:max-w-[74%] rounded-2xl px-4 py-3 text-base leading-relaxed whitespace-pre-wrap break-words selo-protected-chat ${
+                            isOutgoing
+                              ? 'bg-teal-700 text-white rounded-br-sm'
+                              : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 rounded-bl-sm'
+                          }`}
+                        >
+                          {msg.attachment ? (
+                            <AttachmentBubble
+                              message={msg}
+                              isOutgoing={isOutgoing}
+                              onRevealStegoSecret={handleRevealStegoSecret}
+                              onConsumeViewOnce={handleConsumeViewOnce}
+                            />
+                          ) : msg.youtubeShare ? (
+                            <div className="space-y-2 min-w-[210px]">
+                              <div className="relative aspect-video w-full overflow-hidden rounded-xl bg-slate-900">
+                                <img
+                                  src={`https://i.ytimg.com/vi/${msg.youtubeShare.videoId}/mqdefault.jpg`}
+                                  alt={msg.youtubeShare.title || 'Vídeo do YouTube'}
+                                  className="w-full h-full object-cover"
+                                  referrerPolicy="no-referrer"
+                                />
+                                <div className="absolute inset-0 flex items-center justify-center bg-slate-950/25">
+                                  <span className="inline-flex h-10 w-10 items-center justify-center rounded-full bg-white/90 text-slate-900 shadow-xs">
+                                    <Play className="w-4 h-4 fill-current ml-0.5" />
+                                  </span>
+                                </div>
+                              </div>
+                              <p className="text-sm font-semibold leading-snug">
+                                {msg.youtubeShare.title || 'Vídeo do YouTube compartilhado'}
+                              </p>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (!activeContact) return;
+                                  setYoutubeOpenByPeer((prev) => ({
+                                    ...prev,
+                                    [activeContact.peerId]: true,
+                                  }));
+                                  void handleSendYouTubeSync({
+                                    action: 'load',
+                                    videoId: msg.youtubeShare!.videoId,
+                                    title: msg.youtubeShare!.title,
+                                    time: 0,
+                                    sentAt: Date.now(),
+                                  });
+                                }}
+                                className={`min-h-[40px] w-full inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-sm font-medium transition-colors cursor-pointer ${
+                                  isOutgoing
+                                    ? 'bg-white/15 text-white hover:bg-white/25'
+                                    : 'bg-teal-700 text-white hover:bg-teal-800'
+                                }`}
+                              >
+                                <Tv className="w-4 h-4" />
+                                <span>Abrir e assistir juntos</span>
+                              </button>
+                            </div>
+                          ) : (
+                            msg.plaintext
+                          )}
+                        </div>
+
+                        <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400 tabular-nums px-1">
+                          <span>{formatTime(msg.timestamp)}</span>
+                          <span aria-hidden="true">·</span>
+                          <span>
+                            {msg.transport === 'stego-png'
+                              ? 'Foto selada (.png)'
+                              : msg.transport === 'acoustic'
+                              ? 'Modem acústico'
+                              : msg.transport === 'offline-packet'
+                              ? 'Pacote offline'
+                              : msg.status === 'delivered'
+                              ? 'Rede local · Entregue'
+                              : msg.status === 'queued'
+                              ? outbox.some((o) => o.id === msg.id)
+                                ? 'Aguardando sua conexão'
+                                : 'Na caixa cifrada · Entrega ao conectar'
+                              : msg.status === 'peer_offline'
+                              ? 'Destinatário offline na rede'
+                              : msg.status === 'received'
+                              ? 'Rede local'
+                              : 'Enviando...'}
+                          </span>
+                          {msg.ratchetStep !== undefined && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span>Chave #{msg.ratchetStep}</span>
+                            </>
+                          )}
+                          {msg.expiresAt !== undefined && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="inline-flex items-center gap-1 text-teal-700 dark:text-teal-400 font-medium">
+                                <Timer className="w-3 h-3" />
+                                <span>Apaga em {formatRemainingExpiry(msg.expiresAt, nowTick)}</span>
+                              </span>
+                            </>
+                          )}
+                          {isOutgoing && !msg.attachment && !msg.youtubeShare && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <button
+                                type="button"
+                                onClick={() => handleOpenExportForMessage(msg)}
+                                className="font-medium text-teal-700 dark:text-teal-400 hover:underline cursor-pointer"
+                              >
+                                Foto / Som / .msg
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+                <div ref={threadEndRef} />
+              </div>
+
+              {/* Message & Audio Composer (Always pinned at bottom below thread) */}
+              <div
+                className={`shrink-0 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 ${
+                  isYoutubeOpen ? 'p-2.5 sm:p-3.5 space-y-2' : 'p-3 sm:p-4 space-y-2.5'
+                }`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="inline-flex flex-wrap items-center gap-1 rounded-xl bg-slate-100 dark:bg-slate-800 p-1">
+                    <button
+                      type="button"
+                      onClick={() => setComposerMode('local-network')}
+                      className={`min-h-[30px] px-2.5 py-1 rounded-lg text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                        composerMode === 'local-network'
+                          ? 'bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 shadow-xs'
+                          : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100'
+                      }`}
+                    >
+                      Rede Local
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setComposerMode('offline-packet')}
+                      className={`min-h-[30px] px-2.5 py-1 rounded-lg text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                        composerMode === 'offline-packet'
+                          ? 'bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 shadow-xs'
+                          : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100'
+                      }`}
+                    >
+                      Pacote .msg
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setComposerMode('stego-png')}
+                      className={`min-h-[30px] px-2.5 py-1 rounded-lg text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                        composerMode === 'stego-png'
+                          ? 'bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 shadow-xs'
+                          : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100'
+                      }`}
+                    >
+                      Foto Selada
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setComposerMode('acoustic')}
+                      className={`min-h-[30px] px-2.5 py-1 rounded-lg text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                        composerMode === 'acoustic'
+                          ? 'bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 shadow-xs'
+                          : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100'
+                      }`}
+                    >
+                      Modem Som
+                    </button>
+                  </div>
+
+                  <span className={`text-xs text-slate-500 dark:text-slate-400 ${isYoutubeOpen ? 'hidden sm:inline' : ''}`}>
+                    {composerMode === 'local-network'
+                      ? connectionState === 'connected'
+                        ? 'Entrega direta ou automática quando o contato entrar'
+                        : 'Sem rede agora · Envia automático quando voltar'
+                      : composerMode === 'stego-png'
+                      ? 'Esconde a mensagem em foto PNG'
+                      : composerMode === 'acoustic'
+                      ? 'Transmite por som ou rádio walkie-talkie'
+                      : 'Criptografa localmente sem usar rede'}
+                  </span>
+                </div>
+
+                {composerError && (
+                  <p className="text-xs font-medium text-red-600 dark:text-red-400" role="alert">
+                    {composerError}
+                  </p>
+                )}
+
+                {composerMode === 'local-network' && connectionState === 'connected' && (
+                  <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+                    <button
+                      type="button"
+                      disabled={sending || isRecordingAudio}
+                      onClick={() => fileAttachInputRef.current?.click()}
+                      className="min-h-[34px] inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2.5 sm:px-3 py-1 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50"
+                    >
+                      <Paperclip className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400" />
+                      <span>Arquivo</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={sending || isRecordingAudio}
+                      onClick={() => setShowSealedPhotoModal(true)}
+                      className="min-h-[34px] inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2.5 sm:px-3 py-1 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50"
+                    >
+                      <ImagePlus className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400" />
+                      <span>Foto Selada</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={sending || isRecordingAudio}
+                      onClick={() => void handleStartRecordingAudio()}
+                      className="min-h-[34px] inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2.5 sm:px-3 py-1 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50"
+                    >
+                      <Mic className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400" />
+                      <span>Gravar Áudio</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={sending || isRecordingAudio}
+                      onClick={handleCycleVoiceMask}
+                      title="Camuflagem local de voz (anti-biometria vocal)"
+                      className={`min-h-[34px] inline-flex items-center gap-1.5 rounded-xl border px-2.5 sm:px-3 py-1 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50 ${
+                        activeVoiceMask !== 'off'
+                          ? 'border-teal-600 bg-teal-500/15 text-teal-800 dark:text-teal-200 shadow-xs'
+                          : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700'
+                      }`}
+                    >
+                      <AudioWaveform className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400" />
+                      <span>
+                        {activeVoiceMask !== 'off'
+                          ? `Voz: ${activeMaskOption.shortLabel}`
+                          : 'Camuflar Voz'}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={sending || isRecordingAudio}
+                      onClick={() => setViewOnceDraft((v) => !v)}
+                      title="Mídia de Visualização Única: autodestrói após o destinatário abrir ou escutar"
+                      className={`min-h-[34px] inline-flex items-center gap-1.5 rounded-xl border px-2.5 sm:px-3 py-1 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50 ${
+                        viewOnceDraft
+                          ? 'border-amber-500 bg-amber-500/15 text-amber-800 dark:text-amber-200 shadow-xs'
+                          : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700'
+                      }`}
+                    >
+                      <span
+                        className={`h-4 px-1 rounded-full text-[10px] font-bold flex items-center justify-center ${
+                          viewOnceDraft
+                            ? 'bg-amber-600 text-white'
+                            : 'bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300'
+                        }`}
+                      >
+                        1x
+                      </span>
+                      <span>{viewOnceDraft ? '1x Única Ativa' : 'Visualização Única'}</span>
+                      {viewOnceDraft && <Flame className="w-3 h-3 text-amber-500" />}
+                    </button>
+                    <input
+                      ref={fileAttachInputRef}
+                      type="file"
+                      className="hidden"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        if (f) void handleSendFileAttachment(f);
+                        e.target.value = '';
+                      }}
+                    />
+                  </div>
+                )}
+
+                {isRecordingAudio ? (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-red-200 dark:border-red-900 bg-red-50/70 dark:bg-red-950/30 px-3.5 py-2">
+                    <div className="flex items-center gap-2.5 text-sm font-medium text-red-700 dark:text-red-300">
+                      <span className="h-2.5 w-2.5 rounded-full bg-red-600 shrink-0" />
+                      <span>{viewOnceDraft ? 'Gravando áudio (1x Única)' : 'Gravando áudio'}</span>
+                      <span className="font-mono tabular-nums text-xs text-red-800 dark:text-red-200">
+                        {formatDuration(recordingSeconds)}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={handleCancelRecordingAudio}
+                        className="min-h-[44px] inline-flex items-center gap-1.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3.5 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors cursor-pointer whitespace-nowrap"
+                      >
+                        <X className="w-4 h-4" />
+                        <span>Cancelar</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleStopAndSendAudio}
+                        className="min-h-[44px] inline-flex items-center gap-1.5 rounded-xl bg-teal-700 px-4 py-2 text-xs font-medium text-white hover:bg-teal-800 transition-colors cursor-pointer whitespace-nowrap"
+                      >
+                        <Square className="w-3.5 h-3.5 fill-current" />
+                        <span>Enviar Áudio</span>
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <form onSubmit={handleSendMessage} className="flex items-end gap-2">
+                    <textarea
+                      rows={1}
+                      value={draftText}
+                      onChange={(e) => {
+                        setDraftText(e.target.value);
+                        if (composerError) setComposerError('');
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && !e.shiftKey) {
+                          e.preventDefault();
+                          handleSendMessage(e);
+                        }
+                      }}
+                      placeholder={
+                        composerMode === 'local-network'
+                          ? isYoutubeOpen
+                            ? `Conversar com ${activeContact.displayName} (texto ou áudio)...`
+                            : `Mensagem cifrada para ${activeContact.displayName}...`
+                          : composerMode === 'stego-png'
+                          ? `Escreva para ocultar dentro de uma foto PNG...`
+                          : composerMode === 'acoustic'
+                          ? `Mensagem curta para transmitir por som/rádio...`
+                          : `Escreva para gerar pacote cifrado offline...`
+                      }
+                      className="flex-1 min-h-[48px] max-h-32 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3.5 py-2.5 text-base text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:bg-white dark:focus:bg-slate-950 resize-none"
+                    />
+                    {composerMode === 'local-network' && connectionState === 'connected' && (
+                      <button
+                        type="button"
+                        disabled={sending}
+                        onClick={() => void handleStartRecordingAudio()}
+                        aria-label="Gravar mensagem de áudio"
+                        className="min-h-[48px] min-w-[48px] inline-flex items-center justify-center rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-45 transition-colors cursor-pointer shrink-0"
+                      >
+                        <Mic className="w-5 h-5 text-teal-700 dark:text-teal-400" />
+                      </button>
+                    )}
+                    <button
+                      type="submit"
+                      disabled={!draftText.trim() || sending}
+                      className="min-h-[48px] inline-flex items-center justify-center gap-2 rounded-xl bg-teal-700 px-4 py-2.5 text-base font-medium text-white hover:bg-teal-800 disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      {composerMode === 'local-network' ? (
+                        <>
+                          <Send className="w-4 h-4" />
+                          <span className="hidden sm:inline">Enviar</span>
+                        </>
+                      ) : (
+                        <>
+                          <PackageCheck className="w-4 h-4" />
+                          <span>Cifrar</span>
+                        </>
+                      )}
+                    </button>
+                  </form>
+                )}
+              </div>
+            </div>
+            );
+          })()}
+        </main>
+      </div>
+
+      {/* Mobile Bottom Tab Navigation (hidden inside active chat to keep thread + audio bar spacious) */}
+      {!showMobileChatOnly && (
+      <nav
+        className="md:hidden fixed bottom-0 left-0 right-0 z-40 h-16 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 grid grid-cols-4 items-center"
+        aria-label="Navegação móvel"
+      >
+        <button
+          type="button"
+          onClick={() => setActiveView('chats')}
+          className={`min-h-[44px] flex flex-col items-center justify-center gap-0.5 cursor-pointer ${
+            activeView === 'chats' ? 'text-teal-700 dark:text-teal-400' : 'text-slate-500 dark:text-slate-400'
+          }`}
+        >
+          <MessageSquareLock className="w-5 h-5" />
+          <span className="text-[11px] font-medium">Conversas</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveView('add-contact')}
+          className={`min-h-[44px] flex flex-col items-center justify-center gap-0.5 cursor-pointer ${
+            activeView === 'add-contact' ? 'text-teal-700 dark:text-teal-400' : 'text-slate-500 dark:text-slate-400'
+          }`}
+        >
+          <UserPlus className="w-5 h-5" />
+          <span className="text-[11px] font-medium">Adicionar</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveView('my-key')}
+          className={`min-h-[44px] flex flex-col items-center justify-center gap-0.5 cursor-pointer ${
+            activeView === 'my-key' ? 'text-teal-700 dark:text-teal-400' : 'text-slate-500 dark:text-slate-400'
+          }`}
+        >
+          <KeyRound className="w-5 h-5" />
+          <span className="text-[11px] font-medium">Minha Chave</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveView('decrypt')}
+          className={`min-h-[44px] flex flex-col items-center justify-center gap-0.5 cursor-pointer ${
+            activeView === 'decrypt' ? 'text-teal-700 dark:text-teal-400' : 'text-slate-500 dark:text-slate-400'
+          }`}
+        >
+          <LockOpen className="w-5 h-5" />
+          <span className="text-[11px] font-medium">Decifrar</span>
+        </button>
+      </nav>
+      )}
+
+      {/* Modals */}
+      {showSettingsModal && (
+        <SettingsModal
+          appearance={appearance}
+          onChangeAppearance={setAppearance}
+          pinConfig={pinConfig}
+          onPinConfigChange={setPinConfig}
+          onLockNow={() => setIsAppLocked(true)}
+          notifPermission={notifPermission}
+          blindPushEnabled={blindPushEnabled}
+          blindPushSupported={isBlindPushSupported()}
+          blindPushBusy={blindPushBusy}
+          blindPushError={blindPushError}
+          onToggleBlindPush={() => void handleToggleBlindPush()}
+          searchable={searchable}
+          onToggleSearchable={() => setSearchable((v) => !v)}
+          onOpenVault={() => setShowVaultModal(true)}
+          onClose={() => setShowSettingsModal(false)}
+        />
+      )}
+
+      {showVaultModal && (
+        <VaultModal
+          identity={identity}
+          contacts={contacts}
+          messages={messages}
+          pinConfig={pinConfig}
+          appearance={appearance}
+          searchable={searchable}
+          revokedPeers={revokedPeers}
+          onRestoreVault={handleRestoreVault}
+          onClose={() => setShowVaultModal(false)}
+        />
+      )}
+
+      {safetyModalContact && (
+        <SafetyVerifyModal
+          contact={safetyModalContact}
+          onToggleVerified={handleToggleVerified}
+          onResetRatchet={handleResetRatchet}
+          onRotateAlias={(pid) => void handleRotateContactAlias(pid)}
+          onManageContact={(pid) => setManageModalState({ peerId: pid, action: 'unlink' })}
+          onClose={() => setSafetyModalPeerId(null)}
+        />
+      )}
+
+      {manageModalContact && manageModalState && (
+        <ContactManageModal
+          contact={manageModalContact}
+          initialAction={manageModalState.action}
+          onClearMessages={handleClearContactMessages}
+          onDeleteContact={handleDeleteContact}
+          onSilentUnlink={handleSilentUnlinkContact}
+          onClose={() => setManageModalState(null)}
+        />
+      )}
+
+      {showSealedPhotoModal && activeContact && (
+        <SendSealedPhotoModal
+          recipientName={activeContact.displayName}
+          sending={sending}
+          onSendSealedPhoto={handleSendSealedPhoto}
+          defaultViewOnce={viewOnceDraft}
+          onClose={() => setShowSealedPhotoModal(false)}
+        />
+      )}
+
+      {packetExportData && (
+        <PacketExportModal
+          recipientName={packetExportData.recipientName}
+          packet={packetExportData.packet}
+          compactBytes={packetExportData.compactBytes}
+          messageId={packetExportData.messageId}
+          initialTab={packetExportData.initialTab}
+          onClose={() => setPacketExportData(null)}
+        />
+      )}
+
+      {showWipeConfirm && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4">
+          <div className="w-full max-w-sm rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 shadow-xl space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">Apagar todos os dados locais?</h3>
+              <button
+                type="button"
+                onClick={() => setShowWipeConfirm(false)}
+                className="min-h-[44px] min-w-[44px] -mr-2 -mt-2 flex items-center justify-center rounded-xl text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                aria-label="Fechar"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-sm text-slate-600 dark:text-slate-300">
+              Isso removerá permanentemente sua chave privada, seus contatos, o bloqueio por PIN e todo o histórico de mensagens deste dispositivo. Esta ação não pode ser desfeita.
+            </p>
+            <div className="flex items-center gap-2.5 pt-1">
+              <button
+                type="button"
+                onClick={handleWipeAll}
+                className="flex-1 min-h-[44px] rounded-xl bg-red-600 px-4 py-2 text-sm font-medium text-white hover:bg-red-700 cursor-pointer"
+              >
+                Apagar Tudo
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowWipeConfirm(false)}
+                className="min-h-[44px] rounded-xl border border-slate-200 dark:border-slate-700 px-4 py-2 text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                Cancelar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <OfflineIndicator />
+    </div>
+  );
+}

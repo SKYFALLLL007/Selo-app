@@ -1,0 +1,201 @@
+export interface PublicKeyJwk {
+  kty: string;
+  crv: string;
+  x: string;
+  y: string;
+  ext?: boolean;
+}
+
+export interface PrivateKeyJwk extends PublicKeyJwk {
+  d: string;
+}
+
+export interface UserIdentity {
+  peerId: string;
+  displayName: string;
+  publicKeyJwk: PublicKeyJwk;
+  privateKeyJwk: PrivateKeyJwk;
+  fingerprint: string;
+  createdAt: number;
+}
+
+export type ContactSource = 'key-code' | 'key-file' | 'local-network' | 'qr' | 'directory';
+
+export interface RatchetKeyPair {
+  privateKeyJwk: PrivateKeyJwk;
+  publicRawB64: string;
+}
+
+export interface RatchetState {
+  rootKeyB64: string;
+  dhPair: RatchetKeyPair | null;
+  theirDhPubB64: string | null;
+  sendChainKeyB64: string | null;
+  sendN: number;
+  prevSendN: number;
+  recvChainKeyB64: string | null;
+  recvN: number;
+  initialRootBackupB64: string | null;
+  skippedKeys: Record<string, string>;
+  totalRatchetSteps: number;
+}
+
+export type VoiceMaskPreset = 'off' | 'neutro' | 'grave' | 'agudo';
+
+export interface PendingAliasRecord {
+  peerId: string;
+  mailboxId: string;
+  displayName: string;
+  publicKeyJwk: PublicKeyJwk;
+  privateKeyJwk: PrivateKeyJwk;
+  fingerprint: string;
+  createdAt: number;
+}
+
+export interface Contact {
+  peerId: string;
+  displayName: string;
+  publicKeyJwk: PublicKeyJwk;
+  fingerprint: string;
+  safetyDigits: string;
+  safetySymbols: string[];
+  verified: boolean;
+  source: ContactSource;
+  addedAt: number;
+  lastMessageAt?: number;
+  ratchet?: RatchetState;
+  disappearAfterMs?: number;
+  myLocalIdentity?: UserIdentity;
+  myAliasId?: string;
+  theirAliasId?: string;
+}
+
+export type MessageTransport = 'local-network' | 'offline-packet' | 'stego-png' | 'acoustic';
+export type MessageDeliveryStatus =
+  | 'local-only'
+  | 'sending'
+  | 'queued'
+  | 'delivered'
+  | 'peer_offline'
+  | 'received';
+
+export interface MessageAttachmentMeta {
+  name: string;
+  mimeType: string;
+  size: number;
+  isStegoPng?: boolean;
+  revealedSecret?: string;
+  viewOnce?: boolean;
+  isViewed?: boolean;
+  viewedAt?: number;
+  metadataStripped?: boolean;
+}
+
+export interface YouTubeShareMeta {
+  videoId: string;
+  title?: string;
+}
+
+export interface ChatMessage {
+  id: string;
+  contactPeerId: string;
+  direction: 'outgoing' | 'incoming';
+  plaintext: string;
+  timestamp: number;
+  transport: MessageTransport;
+  status: MessageDeliveryStatus;
+  rawPacket?: string;
+  ratchetStep?: number;
+  attachment?: MessageAttachmentMeta;
+  youtubeShare?: YouTubeShareMeta;
+  expiresAt?: number;
+  viewOnce?: boolean;
+  isViewed?: boolean;
+}
+
+export type ControlSyncEvent =
+  | {
+      action: 'disappear-timer';
+      durationMs: number;
+      sentAt: number;
+    }
+  | {
+      action: 'media-viewed';
+      messageId: string;
+      sentAt: number;
+    }
+  | {
+      action: 'alias-sync';
+      mailboxId: string;
+      sentAt: number;
+    };
+
+export type CallSignalKind =
+  | 'call:offer'
+  | 'call:answer'
+  | 'call:ice'
+  | 'call:hangup'
+  | 'call:reject'
+  | 'call:busy'
+  | 'call:relay-fallback'
+  | 'call:audio';
+
+export interface IncomingCallSignal {
+  callId: string;
+  fromPeerId: string;
+  fromName: string;
+  signalType: CallSignalKind;
+  sdp?: string;
+  candidate?: {
+    candidate: string;
+    sdpMid: string | null;
+    sdpMLineIndex: number | null;
+  };
+  audioData?: string;
+  timestamp: number;
+}
+
+export type YouTubeSyncAction = 'load' | 'play' | 'pause' | 'seek' | 'close';
+
+export interface YouTubeSyncEvent {
+  action: YouTubeSyncAction;
+  videoId: string;
+  time: number;
+  sentAt: number;
+  title?: string;
+}
+
+export interface NearbyPeer {
+  peerId: string;
+  displayName: string;
+  publicKeyJwk: PublicKeyJwk;
+  connectedAt: number;
+}
+
+export interface DirectoryPeer {
+  peerId: string;
+  displayName: string;
+  publicKeyJwk: PublicKeyJwk;
+  online: boolean;
+  lastSeenAt: number;
+}
+
+export interface PendingConnectionRequest {
+  fromPeerId: string;
+  fromName: string;
+  fromPublicKeyJwk: PublicKeyJwk;
+  safetyDigits: string;
+  safetySymbols: string[];
+  timestamp: number;
+}
+
+export interface OfflineMessageEnvelope {
+  v: 1;
+  id: string;
+  fromPeerId: string;
+  fromName: string;
+  toPeerId: string;
+  ciphertext: string;
+  iv: string;
+  ts: number;
+}
