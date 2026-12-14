@@ -1,0 +1,159 @@
+const SERVER_URL_STORAGE_KEY = 'selo_server_url_v1';
+export const SERVER_ENDPOINT_CHANGED_EVENT = 'selo:server-url-changed';
+
+export function isNativeCapacitorRuntime(): boolean {
+  if (typeof window === 'undefined') return false;
+  const win = window as unknown as {
+    Capacitor?: { isNativePlatform?: () => boolean };
+  };
+  if (typeof win.Capacitor?.isNativePlatform === 'function') {
+    try {
+      if (win.Capacitor.isNativePlatform()) return true;
+    } catch {
+      // Fallback to origin heuristic below
+    }
+  }
+  const { protocol, hostname } = window.location;
+  if (protocol === 'capacitor:') return true;
+  // Capacitor Android serves local dist/ over https://localhost by default
+  if (protocol === 'https:' && hostname === 'localhost') return true;
+  return false;
+}
+
+export function normalizeServerUrl(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+
+  let candidate = trimmed;
+  if (!/^https?:\/\//i.test(candidate)) {
+    const isLocalHost =
+      /^localhost(?::|\/|$)/i.test(candidate) ||
+      /^127\.0\.0\.1(?::|\/|$)/.test(candidate) ||
+      /^192\.168\./.test(candidate) ||
+      /^10\./.test(candidate) ||
+      /^172\.(1[6-9]|2\d|3[01])\./.test(candidate);
+    candidate = `${isLocalHost ? 'http' : 'https'}://${candidate}`;
+  }
+
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return '';
+    }
+    return parsed.origin;
+  } catch {
+    return '';
+  }
+}
+
+export function loadCustomServerUrl(): string {
+  if (typeof localStorage === 'undefined') return '';
+  try {
+    const raw = localStorage.getItem(SERVER_URL_STORAGE_KEY) || '';
+    return normalizeServerUrl(raw);
+  } catch {
+    return '';
+  }
+}
+
+export function saveCustomServerUrl(raw: string): string {
+  const normalized = normalizeServerUrl(raw);
+  if (typeof localStorage !== 'undefined') {
+    if (normalized) {
+      localStorage.setItem(SERVER_URL_STORAGE_KEY, normalized);
+    } else {
+      localStorage.removeItem(SERVER_URL_STORAGE_KEY);
+    }
+  }
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(SERVER_ENDPOINT_CHANGED_EVENT, { detail: normalized }));
+  }
+  return normalized;
+}
+
+export function getConfiguredServerBaseUrl(): string {
+  const custom = loadCustomServerUrl();
+  if (custom) return custom;
+
+  const envUrl =
+    typeof import.meta !== 'undefined' &&
+    typeof import.meta.env?.VITE_SELO_SERVER_URL === 'string'
+      ? import.meta.env.VITE_SELO_SERVER_URL
+      : '';
+  return normalizeServerUrl(envUrl);
+}
+
+export function isRelayServerAvailable(): boolean {
+  if (!isNativeCapacitorRuntime()) return true;
+  return Boolean(getConfiguredServerBaseUrl());
+}
+
+export function buildApiUrl(path: string): string {
+  const normalizedPath = path.startsWith('/') ? path : `/${path}`;
+  const base = getConfiguredServerBaseUrl();
+  return base ? `${base}${normalizedPath}` : normalizedPath;
+}
+
+export function buildRelayWsUrl(): string {
+  const base = getConfiguredServerBaseUrl();
+  if (base) {
+    const parsed = new URL(base);
+    const wsProtocol = parsed.protocol === 'https:' ? 'wss:' : 'ws:';
+    return `${wsProtocol}//${parsed.host}/ws`;
+  }
+  const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  return `${protocol}//${window.location.host}/ws`;
+}
+
+export async function testSeloServerHealth(
+  rawUrl: string
+): Promise<{ ok: true; normalizedUrl: string } | { ok: false; error: string }> {
+  const normalized = normalizeServerUrl(rawUrl);
+  if (!normalized) {
+    return {
+      ok: false,
+      error: 'Endereço inválido. Digite algo como https://seu-servidor.run.app',
+    };
+  }
+
+  try {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 8000);
+    const res = await fetch(`${normalized}/api/health`, {
+      cache: 'no-store',
+      signal: controller.signal,
+    }).finally(() => window.clearTimeout(timer));
+
+    const contentType = res.headers.get('content-type') || '';
+    if (!contentType.includes('application/json')) {
+      return {
+        ok: false,
+        error:
+          'Este endereço retornou uma página HTML (pode estar privado ou exigir login) em vez do servidor Selo.',
+      };
+    }
+
+    const data = (await res.json()) as { ok?: boolean; mode?: string };
+    if (!res.ok || !data?.ok) {
+      return {
+        ok: false,
+        error: 'O servidor respondeu, mas não confirmou estar ativo para o Selo.',
+      };
+    }
+
+    return { ok: true, normalizedUrl: normalized };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '';
+    if (msg.toLowerCase().includes('abort')) {
+      return {
+        ok: false,
+        error: 'Tempo esgotado ao tentar conectar neste servidor.',
+      };
+    }
+    return {
+      ok: false,
+      error:
+        'Não foi possível conectar a este servidor. Verifique se ele está online e acessível publicamente.',
+    };
+  }
+}

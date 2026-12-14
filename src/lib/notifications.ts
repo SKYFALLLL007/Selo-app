@@ -1,5 +1,7 @@
 // Device notification helpers + Zero-Knowledge Blind Web Push (VAPID)
 
+import { buildApiUrl } from './serverEndpoint';
+
 const NOTIF_ENABLED_KEY = 'selo_notifications_enabled_v1';
 const BLIND_PUSH_ENABLED_KEY = 'selo_blind_push_enabled_v1';
 
@@ -179,7 +181,7 @@ async function getReadyServiceWorker(timeoutMs = 5000): Promise<ServiceWorkerReg
 }
 
 async function fetchVapidPublicKey(): Promise<string> {
-  const res = await fetch('/api/push/vapid-public-key', { cache: 'no-store' });
+  const res = await fetch(buildApiUrl('/api/push/vapid-public-key'), { cache: 'no-store' });
   if (!res.ok) {
     throw new Error('Não foi possível obter a chave pública Push do servidor.');
   }
@@ -240,7 +242,7 @@ export async function enableAndSyncBlindPush(
       });
     }
 
-    const res = await fetch('/api/push/subscribe', {
+    const res = await fetch(buildApiUrl('/api/push/subscribe'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -283,7 +285,7 @@ export async function syncBlindPushTargets(targets: string[]): Promise<void> {
       });
     }
 
-    await fetch('/api/push/subscribe', {
+    await fetch(buildApiUrl('/api/push/subscribe'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -305,7 +307,7 @@ export async function disableBlindPush(): Promise<void> {
     const sub = await reg.pushManager.getSubscription();
     if (!sub) return;
 
-    await fetch('/api/push/unsubscribe', {
+    await fetch(buildApiUrl('/api/push/unsubscribe'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ endpoint: sub.endpoint }),

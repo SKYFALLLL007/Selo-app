@@ -11,6 +11,7 @@ import {
   LockOpen,
   Moon,
   Search,
+  Server,
   ShieldAlert,
   Sun,
   Type,
@@ -36,6 +37,13 @@ import {
   isStandalonePwa,
   type SeloNotificationPermission,
 } from '../lib/notifications';
+import {
+  getConfiguredServerBaseUrl,
+  isNativeCapacitorRuntime,
+  loadCustomServerUrl,
+  saveCustomServerUrl,
+  testSeloServerHealth,
+} from '../lib/serverEndpoint';
 import { VOICE_MASK_OPTIONS } from '../lib/voiceMasking';
 
 interface SettingsModalProps {
@@ -84,12 +92,65 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [pinSuccess, setPinSuccess] = useState('');
   const [busy, setBusy] = useState(false);
 
+  const [savedServerUrl, setSavedServerUrl] = useState(() => loadCustomServerUrl());
+  const [serverUrlInput, setServerUrlInput] = useState(() => getConfiguredServerBaseUrl());
+  const [serverTestBusy, setServerTestBusy] = useState(false);
+  const [serverError, setServerError] = useState('');
+  const [serverSuccess, setServerSuccess] = useState('');
+  const isNativeApk = isNativeCapacitorRuntime();
+
   const setTheme = (theme: ThemeMode) => {
     onChangeAppearance({ ...appearance, theme });
   };
 
   const setFontScale = (fontScale: FontScale) => {
     onChangeAppearance({ ...appearance, fontScale });
+  };
+
+  const handleSaveServerUrl = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setServerError('');
+    setServerSuccess('');
+    if (serverTestBusy) return;
+
+    const trimmed = serverUrlInput.trim();
+    if (!trimmed) {
+      saveCustomServerUrl('');
+      setSavedServerUrl('');
+      setServerSuccess(
+        isNativeApk
+          ? 'Endereço removido. O APK voltou para o Modo Offline puro.'
+          : 'Restaurado para usar o próprio servidor deste site.'
+      );
+      return;
+    }
+
+    setServerTestBusy(true);
+    try {
+      const result = await testSeloServerHealth(trimmed);
+      if (!result.ok) {
+        setServerError(result.error);
+        return;
+      }
+      const saved = saveCustomServerUrl(result.normalizedUrl);
+      setSavedServerUrl(saved);
+      setServerUrlInput(saved);
+      setServerSuccess('Servidor Selo conectado com sucesso!');
+    } finally {
+      setServerTestBusy(false);
+    }
+  };
+
+  const handleClearServerUrl = () => {
+    saveCustomServerUrl('');
+    setSavedServerUrl('');
+    setServerUrlInput(getConfiguredServerBaseUrl());
+    setServerError('');
+    setServerSuccess(
+      isNativeApk
+        ? 'Endereço removido. O APK voltou para o Modo Offline puro.'
+        : 'Restaurado para o servidor padrão deste site.'
+    );
   };
 
   const handleSavePin = async (e: React.FormEvent) => {
@@ -514,6 +575,71 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </button>
           </div>
         )}
+
+        {/* Relay Server URL (APK & Custom Relays) */}
+        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-4 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <Server className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
+              <span className="text-sm font-semibold text-slate-900 dark:text-white truncate">
+                Servidor do Relé (Online e YouTube)
+              </span>
+            </div>
+            <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 shrink-0">
+              {savedServerUrl ? 'Personalizado' : isNativeApk ? 'Não configurado' : 'Padrão'}
+            </span>
+          </div>
+
+          <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+            {isNativeApk
+              ? 'O APK roda offline por padrão. Para ativar o chat pela internet, chamadas e busca de vídeos no YouTube, publique o servidor do Selo e cole o link público dele abaixo.'
+              : 'No navegador, o Selo já usa este próprio site. Opcionalmente, você pode apontar para outro servidor Selo público.'}
+          </p>
+
+          <form onSubmit={handleSaveServerUrl} className="space-y-2.5">
+            <input
+              type="url"
+              value={serverUrlInput}
+              onChange={(e) => {
+                setServerUrlInput(e.target.value);
+                setServerError('');
+                setServerSuccess('');
+              }}
+              placeholder="https://seu-servidor-selo.run.app"
+              className="w-full h-11 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-teal-600"
+            />
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="submit"
+                disabled={serverTestBusy}
+                className="flex-1 min-h-[40px] rounded-xl bg-teal-700 hover:bg-teal-800 px-3.5 py-2 text-xs sm:text-sm font-medium text-white cursor-pointer disabled:opacity-50"
+              >
+                {serverTestBusy ? 'Testando conexão...' : 'Testar e Salvar'}
+              </button>
+              {savedServerUrl && (
+                <button
+                  type="button"
+                  onClick={handleClearServerUrl}
+                  className="min-h-[40px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3.5 py-2 text-xs sm:text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 cursor-pointer"
+                >
+                  Limpar
+                </button>
+              )}
+            </div>
+          </form>
+
+          {serverSuccess && (
+            <p className="text-xs sm:text-sm font-medium text-teal-700 dark:text-teal-400 flex items-center gap-1.5">
+              <Check className="w-4 h-4 shrink-0" />
+              <span>{serverSuccess}</span>
+            </p>
+          )}
+          {serverError && (
+            <p className="text-xs sm:text-sm font-medium text-red-600 dark:text-red-400" role="alert">
+              {serverError}
+            </p>
+          )}
+        </div>
 
         {/* PIN Lock Section */}
         <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-4 space-y-3.5">

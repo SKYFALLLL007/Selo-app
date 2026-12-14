@@ -74,6 +74,7 @@ import {
   ratchetEnvelopeToCompactBytes,
 } from './lib/ratchet';
 import { sealMessageForRecipient, unsealMessageEnvelope } from './lib/sealedSender';
+import { isNativeCapacitorRuntime, isRelayServerAvailable } from './lib/serverEndpoint';
 import { embedPacketInPng, extractPacketFromPng } from './lib/steganography';
 import {
   loadContacts,
@@ -3429,22 +3430,36 @@ export default function App() {
                     ? discoverable
                       ? 'Visível na rede local'
                       : 'Rede local conectada'
+                    : isNativeCapacitorRuntime() && !isRelayServerAvailable()
+                    ? 'APK offline (sem servidor)'
                     : 'Modo offline puro'}
                 </span>
               </div>
-              <button
-                type="button"
-                onClick={() => setDiscoverable((v) => !v)}
-                disabled={connectionState !== 'connected'}
-                className={`min-h-[32px] inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-40 disabled:cursor-not-allowed ${
-                  discoverable
-                    ? 'bg-teal-700 text-white'
-                    : 'bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700'
-                }`}
-              >
-                {discoverable ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
-                <span>{discoverable ? 'Visível' : 'Oculto'}</span>
-              </button>
+              {connectionState !== 'connected' &&
+              isNativeCapacitorRuntime() &&
+              !isRelayServerAvailable() ? (
+                <button
+                  type="button"
+                  onClick={() => setShowSettingsModal(true)}
+                  className="min-h-[32px] inline-flex items-center gap-1 rounded-lg bg-amber-600 hover:bg-amber-700 px-2.5 py-1 text-xs font-medium text-white transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <span>Configurar</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setDiscoverable((v) => !v)}
+                  disabled={connectionState !== 'connected'}
+                  className={`min-h-[32px] inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-40 disabled:cursor-not-allowed ${
+                    discoverable
+                      ? 'bg-teal-700 text-white'
+                      : 'bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700'
+                  }`}
+                >
+                  {discoverable ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+                  <span>{discoverable ? 'Visível' : 'Oculto'}</span>
+                </button>
+              )}
             </div>
 
             {/* Search Input */}
@@ -4558,7 +4573,7 @@ export default function App() {
         </div>
       )}
 
-      <OfflineIndicator />
+      <OfflineIndicator onOpenSettings={() => setShowSettingsModal(true)} />
     </div>
   );
 }

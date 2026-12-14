@@ -10,6 +10,7 @@ import {
   Volume2,
   X,
 } from 'lucide-react';
+import { buildApiUrl, isRelayServerAvailable } from '../lib/serverEndpoint';
 import { extractYouTubeVideoId } from '../lib/wirePayload';
 import type { YouTubeSyncEvent } from '../types';
 
@@ -310,7 +311,18 @@ export const YouTubeWatchPanel: React.FC<YouTubeWatchPanelProps> = ({
 
     setSearching(true);
     try {
-      const resp = await fetch(`/api/youtube/search?q=${encodeURIComponent(q)}`);
+      if (!isRelayServerAvailable()) {
+        throw new Error(
+          'A busca por palavra precisa do Servidor do Relé em Ajustes (ou cole direto o link do vídeo do YouTube acima).'
+        );
+      }
+      const resp = await fetch(buildApiUrl(`/api/youtube/search?q=${encodeURIComponent(q)}`));
+      const contentType = resp.headers.get('content-type') || '';
+      if (!contentType.includes('application/json')) {
+        throw new Error(
+          'O servidor de busca não respondeu em JSON. Cole o link direto do vídeo acima ou verifique o Servidor do Relé em Ajustes.'
+        );
+      }
       const data = (await resp.json()) as { results?: YouTubeSearchResult[]; error?: string };
       if (!resp.ok) {
         throw new Error(data.error || 'Falha ao buscar vídeos no YouTube.');

@@ -1,4 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  buildRelayWsUrl,
+  isRelayServerAvailable,
+  SERVER_ENDPOINT_CHANGED_EVENT,
+} from '../lib/serverEndpoint';
 import type {
   CallSignalKind,
   DirectoryPeer,
@@ -98,6 +103,7 @@ export function useLocalRelay({
   // Anonymous unregistered WebSocket dedicated exclusively to sending Sealed Sender packets
   const connectAnonSender = useCallback(() => {
     if (!identityRef.current) return;
+    if (!isRelayServerAvailable()) return;
     if (typeof navigator !== 'undefined' && !navigator.onLine) return;
     if (
       anonWsRef.current &&
@@ -107,8 +113,7 @@ export function useLocalRelay({
       return;
     }
 
-    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const wsUrl = `${protocol}//${window.location.host}/ws`;
+    const wsUrl = buildRelayWsUrl();
 
     let anonSocket: WebSocket;
     try {
@@ -153,7 +158,7 @@ export function useLocalRelay({
   const connect = useCallback(() => {
     const id = identityRef.current;
     if (!id) return;
-    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    if (!isRelayServerAvailable() || (typeof navigator !== 'undefined' && !navigator.onLine)) {
       setConnectionState('disconnected');
       return;
     }
@@ -168,8 +173,7 @@ export function useLocalRelay({
       return;
     }
 
-    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const wsUrl = `${protocol}//${window.location.host}/ws`;
+    const wsUrl = buildRelayWsUrl();
 
     setConnectionState('connecting');
     let socket: WebSocket;
@@ -334,13 +338,26 @@ export function useLocalRelay({
       }
     }, 20_000);
 
+    const handleEndpointChanged = () => {
+      if (reconnectTimerRef.current) window.clearTimeout(reconnectTimerRef.current);
+      if (anonReconnectTimerRef.current) window.clearTimeout(anonReconnectTimerRef.current);
+      wsRef.current?.close();
+      wsRef.current = null;
+      anonWsRef.current?.close();
+      anonWsRef.current = null;
+      setConnectionState('disconnected');
+      connect();
+    };
+
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
+    window.addEventListener(SERVER_ENDPOINT_CHANGED_EVENT, handleEndpointChanged);
 
     return () => {
       window.clearInterval(pingInterval);
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
+      window.removeEventListener(SERVER_ENDPOINT_CHANGED_EVENT, handleEndpointChanged);
       if (reconnectTimerRef.current) window.clearTimeout(reconnectTimerRef.current);
       if (anonReconnectTimerRef.current) window.clearTimeout(anonReconnectTimerRef.current);
       wsRef.current?.close();
