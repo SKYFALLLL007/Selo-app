@@ -1,13 +1,46 @@
-// Device notification helpers + Zero-Knowledge Blind Web Push (VAPID)
+// Device notification helpers + Zero-Knowledge Blind Web Push (VAPID) + Native Android Bridge
 
-import { buildApiUrl } from './serverEndpoint';
+import { buildApiUrl, getConfiguredServerBaseUrl } from './serverEndpoint';
 
 const NOTIF_ENABLED_KEY = 'selo_notifications_enabled_v1';
 const BLIND_PUSH_ENABLED_KEY = 'selo_blind_push_enabled_v1';
 
 export type SeloNotificationPermission = NotificationPermission | 'unsupported';
 
+interface SeloAndroidNativeBridge {
+  isAvailable: () => boolean;
+  getNotificationPermission: () => string;
+  requestNotificationPermission: () => void;
+  showBlindNotification: (title: string, body: string) => void;
+  resetPendingBadge: () => void;
+  syncBlindConfig: (serverUrl: string, targetsJson: string, enabled: boolean) => void;
+}
+
+function getNativeAndroidBridge(): SeloAndroidNativeBridge | null {
+  if (typeof window === 'undefined') return null;
+  const candidate = (window as unknown as { SeloAndroid?: SeloAndroidNativeBridge }).SeloAndroid;
+  if (!candidate) return null;
+  try {
+    return typeof candidate.isAvailable === 'function' && candidate.isAvailable() ? candidate : null;
+  } catch {
+    return null;
+  }
+}
+
+export function hasNativeAndroidNotifications(): boolean {
+  return getNativeAndroidBridge() !== null;
+}
+
+export function resetNativePendingBadge(): void {
+  try {
+    getNativeAndroidBridge()?.resetPendingBadge();
+  } catch {
+    // Ignore native bridge error
+  }
+}
+
 export function isNotificationSupported(): boolean {
+  if (getNativeAndroidBridge()) return true;
   return typeof window !== 'undefined' && 'Notification' in window;
 }
 
@@ -39,6 +72,7 @@ export function isStandalonePwa(): boolean {
 
 export function isBlindPushSupported(): boolean {
   if (typeof window === 'undefined') return false;
+  if (getNativeAndroidBridge()) return true;
   if (!window.isSecureContext || isRunningInIframe()) return false;
   if (!isNotificationSupported() || !('serviceWorker' in navigator)) return false;
   return (
@@ -51,6 +85,9 @@ export function isBlindPushSupported(): boolean {
 export function getBlindPushDiagnosticHint(): string {
   if (typeof window === 'undefined') {
     return 'Indisponível neste ambiente.';
+  }
+  if (getNativeAndroidBridge()) {
+    return 'Toque em Ativar para permitir notificações do Selo no seu Android.';
   }
   if (isRunningInIframe()) {
     return 'Na janela de pré-visualização incorporada, o navegador bloqueia notificações Push. Abra o Selo em uma nova aba ou pelo app instalado.';
@@ -71,6 +108,18 @@ export function getBlindPushDiagnosticHint(): string {
 }
 
 export function getNotificationPermission(): SeloNotificationPermission {
+  const nativeBridge = getNativeAndroidBridge();
+  if (nativeBridge) {
+    try {
+      const status = nativeBridge.getNotificationPermission();
+      if (status === 'granted' || status === 'denied' || status === 'default') {
+        return status;
+      }
+      return 'default';
+    } catch {
+      return 'default';
+    }
+  }
   if (!isNotificationSupported()) return 'unsupported';
   return Notification.permission;
 }
@@ -108,6 +157,39 @@ export function saveBlindPushEnabled(enabled: boolean): void {
 }
 
 export async function requestSeloNotificationPermission(): Promise<SeloNotificationPermission> {
+  const nativeBridge = getNativeAndroidBridge();
+  if (nativeBridge) {
+    const current = getNotificationPermission();
+    if (current === 'granted') return 'granted';
+
+    return await new Promise<SeloNotificationPermission>((resolve) => {
+      let settled = false;
+      const finish = (status: SeloNotificationPermission) => {
+        if (settled) return;
+        settled = true;
+        window.removeEventListener('selo:native-notif-perm', onPermEvent as EventListener);
+        window.clearTimeout(timer);
+        resolve(status);
+      };
+
+      const onPermEvent = (ev: CustomEvent<string>) => {
+        const next = ev?.detail === 'granted' ? 'granted' : 'denied';
+        finish(next);
+      };
+
+      const timer = window.setTimeout(() => {
+        finish(getNotificationPermission());
+      }, 15_000);
+
+      window.addEventListener('selo:native-notif-perm', onPermEvent as EventListener);
+      try {
+        nativeBridge.requestNotificationPermission();
+      } catch {
+        finish('denied');
+      }
+    });
+  }
+
   if (!isNotificationSupported()) return 'unsupported';
   if (Notification.permission === 'granted') return 'granted';
   const result = await Notification.requestPermission();
@@ -119,6 +201,17 @@ export async function showSeloNotification(options: {
   body: string;
   tag?: string;
 }): Promise<boolean> {
+  const nativeBridge = getNativeAndroidBridge();
+  if (nativeBridge) {
+    if (getNotificationPermission() !== 'granted') return false;
+    try {
+      nativeBridge.showBlindNotification(options.title, options.body);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   if (!isNotificationSupported() || Notification.permission !== 'granted') {
     return false;
   }
@@ -195,6 +288,36 @@ async function fetchVapidPublicKey(): Promise<string> {
 export async function enableAndSyncBlindPush(
   targets: string[]
 ): Promise<{ ok: true } | { ok: false; reason: string }> {
+  const nativeBridge = getNativeAndroidBridge();
+  if (nativeBridge) {
+    if (targets.length === 0) {
+      return {
+        ok: false,
+        reason: 'Crie sua identidade local antes de ativar os alertas em segundo plano.',
+      };
+    }
+
+    const perm = await requestSeloNotificationPermission();
+    if (perm !== 'granted') {
+      return {
+        ok: false,
+        reason: 'Permissão de notificações não concedida no Android. Libere nas Configurações do aparelho.',
+      };
+    }
+
+    try {
+      const baseUrl = getConfiguredServerBaseUrl();
+      nativeBridge.syncBlindConfig(baseUrl, JSON.stringify(targets.slice(0, 200)), true);
+      saveBlindPushEnabled(true);
+      return { ok: true };
+    } catch {
+      return {
+        ok: false,
+        reason: 'Não foi possível iniciar o serviço de alertas do Selo no Android.',
+      };
+    }
+  }
+
   if (isIosDevice() && !isStandalonePwa()) {
     return {
       ok: false,
@@ -270,8 +393,24 @@ export async function enableAndSyncBlindPush(
 
 export async function syncBlindPushTargets(targets: string[]): Promise<void> {
   if (!loadBlindPushEnabled()) return;
-  if (!isBlindPushSupported() || Notification.permission !== 'granted') return;
   if (targets.length === 0) return;
+
+  const nativeBridge = getNativeAndroidBridge();
+  if (nativeBridge) {
+    if (getNotificationPermission() !== 'granted') return;
+    try {
+      nativeBridge.syncBlindConfig(
+        getConfiguredServerBaseUrl(),
+        JSON.stringify(targets.slice(0, 200)),
+        true
+      );
+    } catch {
+      // Ignore native bridge error
+    }
+    return;
+  }
+
+  if (!isBlindPushSupported() || Notification.permission !== 'granted') return;
 
   try {
     const reg = await getReadyServiceWorker(3000);
@@ -300,6 +439,17 @@ export async function syncBlindPushTargets(targets: string[]): Promise<void> {
 
 export async function disableBlindPush(): Promise<void> {
   saveBlindPushEnabled(false);
+
+  const nativeBridge = getNativeAndroidBridge();
+  if (nativeBridge) {
+    try {
+      nativeBridge.syncBlindConfig(getConfiguredServerBaseUrl(), '[]', false);
+    } catch {
+      // Ignore native bridge error
+    }
+    return;
+  }
+
   if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
   try {
     const reg = await navigator.serviceWorker.getRegistration();

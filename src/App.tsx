@@ -3,6 +3,7 @@ import {
   Archive,
   ArrowLeft,
   AudioWaveform,
+  Bell,
   ChevronRight,
   Eraser,
   Eye,
@@ -53,8 +54,10 @@ import {
   disableBlindPush,
   enableAndSyncBlindPush,
   getNotificationPermission,
+  hasNativeAndroidNotifications,
   isBlindPushSupported,
   loadBlindPushEnabled,
+  resetNativePendingBadge,
   showSeloNotification,
   syncBlindPushTargets,
   type SeloNotificationPermission,
@@ -74,7 +77,11 @@ import {
   ratchetEnvelopeToCompactBytes,
 } from './lib/ratchet';
 import { sealMessageForRecipient, unsealMessageEnvelope } from './lib/sealedSender';
-import { isNativeCapacitorRuntime, isRelayServerAvailable } from './lib/serverEndpoint';
+import {
+  isNativeCapacitorRuntime,
+  isRelayServerAvailable,
+  SERVER_ENDPOINT_CHANGED_EVENT,
+} from './lib/serverEndpoint';
 import { embedPacketInPng, extractPacketFromPng } from './lib/steganography';
 import {
   loadContacts,
@@ -1658,11 +1665,39 @@ export default function App() {
   }, [identity, mailboxIds]);
 
   useEffect(() => {
+    (window as unknown as { __seloActiveVoiceCall?: boolean }).__seloActiveVoiceCall = Boolean(callState);
+  }, [callState]);
+
+  useEffect(() => {
+    if (!hasNativeAndroidNotifications() || pushTargets.length === 0) return;
+    if (localStorage.getItem('selo_blind_push_enabled_v1') === null && getNotificationPermission() === 'granted') {
+      void enableAndSyncBlindPush(pushTargets).then((res) => {
+        setNotifPermission(getNotificationPermission());
+        if (res.ok) setBlindPushEnabled(true);
+      });
+    }
+  }, [pushTargets]);
+
+  useEffect(() => {
     if (!blindPushEnabled || pushTargets.length === 0) return;
     const timer = window.setTimeout(() => {
       void syncBlindPushTargets(pushTargets);
     }, 350);
-    return () => window.clearTimeout(timer);
+    const onEndpointChanged = () => {
+      void syncBlindPushTargets(pushTargets);
+    };
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        resetNativePendingBadge();
+      }
+    };
+    window.addEventListener(SERVER_ENDPOINT_CHANGED_EVENT, onEndpointChanged);
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener(SERVER_ENDPOINT_CHANGED_EVENT, onEndpointChanged);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
   }, [blindPushEnabled, pushTargets]);
 
   const {
@@ -3461,6 +3496,30 @@ export default function App() {
                 </button>
               )}
             </div>
+
+            {hasNativeAndroidNotifications() &&
+              (!blindPushEnabled || notifPermission !== 'granted') && (
+                <div className="flex items-center justify-between gap-2 rounded-xl bg-teal-50/80 dark:bg-teal-950/40 border border-teal-200/80 dark:border-teal-800/70 px-3 py-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Bell className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
+                    <span className="text-xs font-medium text-teal-900 dark:text-teal-200 truncate">
+                      {notifPermission === 'denied'
+                        ? 'Notificações bloqueadas no Android'
+                        : 'Receber alertas com APK fechado'}
+                    </span>
+                  </div>
+                  {notifPermission !== 'denied' && (
+                    <button
+                      type="button"
+                      onClick={() => void handleToggleBlindPush()}
+                      disabled={blindPushBusy}
+                      className="min-h-[30px] inline-flex items-center rounded-lg bg-teal-700 hover:bg-teal-800 px-2.5 py-1 text-xs font-medium text-white transition-colors cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-50"
+                    >
+                      {blindPushBusy ? 'Ativando...' : 'Ativar'}
+                    </button>
+                  )}
+                </div>
+              )}
 
             {/* Search Input */}
             <div className="relative">

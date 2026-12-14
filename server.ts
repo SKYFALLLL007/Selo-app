@@ -464,6 +464,35 @@ async function startServer() {
     res.json({ ok: true });
   });
 
+  app.post('/api/relay/pending-check', (req, res) => {
+    const body = req.body as { targets?: unknown } | undefined;
+    const rawTargets = Array.isArray(body?.targets) ? body.targets : [];
+    const targetSet = new Set<string>();
+    for (const item of rawTargets) {
+      if (isValidPeerId(item)) {
+        targetSet.add(item);
+        if (targetSet.size >= 200) break;
+      }
+    }
+    if (targetSet.size === 0) {
+      res.json({ ok: true, hasPending: false, count: 0 });
+      return;
+    }
+
+    pruneExpiredQueues();
+    let count = 0;
+    for (const targetId of targetSet) {
+      const sealed = pendingSealedMessages.get(targetId);
+      if (sealed && sealed.length > 0) count += sealed.length;
+      const direct = pendingMessages.get(targetId);
+      if (direct && direct.length > 0) count += direct.length;
+      const handshakes = pendingHandshakes.get(targetId);
+      if (handshakes && handshakes.length > 0) count += handshakes.length;
+    }
+
+    res.json({ ok: true, hasPending: count > 0, count });
+  });
+
   function foldSearchText(text: string): string {
     return text
       .normalize('NFD')
@@ -730,8 +759,29 @@ async function startServer() {
     }
   }
 
+  const aliveSockets = new WeakSet<WebSocket>();
+
+  const wsHeartbeatInterval = setInterval(() => {
+    for (const client of wss.clients) {
+      if (!aliveSockets.has(client)) {
+        client.terminate();
+        continue;
+      }
+      aliveSockets.delete(client);
+      if (client.readyState === WebSocket.OPEN) {
+        client.ping();
+      }
+    }
+  }, 25_000);
+  wsHeartbeatInterval.unref?.();
+
   wss.on('connection', (ws) => {
+    aliveSockets.add(ws);
+    ws.on('pong', () => {
+      aliveSockets.add(ws);
+    });
     ws.on('message', (rawData) => {
+      aliveSockets.add(ws);
       let msg: Record<string, unknown>;
       try {
         const text = typeof rawData === 'string' ? rawData : rawData.toString('utf8');

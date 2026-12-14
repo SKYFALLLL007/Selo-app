@@ -32,6 +32,7 @@ import {
 import type { AppearancePreferences, FontScale, ThemeMode } from '../lib/preferences';
 import {
   getBlindPushDiagnosticHint,
+  hasNativeAndroidNotifications,
   isIosDevice,
   isRunningInIframe,
   isStandalonePwa,
@@ -502,8 +503,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <p className="text-xs text-slate-500 dark:text-slate-400">
                     {!blindPushSupported
                       ? getBlindPushDiagnosticHint()
+                      : hasNativeAndroidNotifications() && notifPermission === 'denied'
+                      ? 'Permissão bloqueada no Android. Libere as notificações do Selo nas Configurações do aparelho.'
                       : blindPushEnabled && notifPermission === 'granted'
-                      ? 'Ativo · Avisa na tela sem enviar conteúdo, contatos ou remetente'
+                      ? hasNativeAndroidNotifications()
+                        ? 'Ativo · Escuta nativa no Android avisa com o app minimizado ou fechado (sem Google/Firebase)'
+                        : 'Ativo · Avisa na tela sem enviar conteúdo, contatos ou remetente'
+                      : hasNativeAndroidNotifications()
+                      ? 'Desligado · Ative para receber notificações no Android mesmo com o Selo fechado'
                       : 'Desligado (silêncio máximo sem passar por Apple/Google)'}
                   </p>
                 </div>
