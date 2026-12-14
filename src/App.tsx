@@ -319,8 +319,16 @@ export default function App() {
     startedAt: number | null;
     isMuted: boolean;
     transportMode?: 'p2p' | 'relay';
+    isDirectVoice?: boolean;
   } | null>(null);
   const [callDurationSec, setCallDurationSec] = useState(0);
+
+  const [directVoiceByPeerId, setDirectVoiceByPeerId] = useState<Record<string, boolean>>({});
+  const [peerDirectVoiceByPeerId, setPeerDirectVoiceByPeerId] = useState<Record<string, boolean>>({});
+  const directVoiceByPeerIdRef = useRef<Record<string, boolean>>({});
+  directVoiceByPeerIdRef.current = directVoiceByPeerId;
+  const peerDirectVoiceByPeerIdRef = useRef<Record<string, boolean>>({});
+  peerDirectVoiceByPeerIdRef.current = peerDirectVoiceByPeerId;
 
   const isOnline = useOnlineStatus();
   const threadEndRef = useRef<HTMLDivElement>(null);
@@ -352,7 +360,10 @@ export default function App() {
     peerName: string;
     status: VoiceCallStatus;
     remoteOfferSdp?: string;
+    isDirectVoice?: boolean;
   } | null>(null);
+  const handleStartVoiceCallRef = useRef<((isDirectVoice?: boolean) => Promise<void>) | null>(null);
+  const handleAcceptVoiceCallRef = useRef<((isDirectVoice?: boolean) => Promise<void>) | null>(null);
   const hiddenAtRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -1256,6 +1267,7 @@ export default function App() {
         sdpMLineIndex: number | null;
       };
       audioData?: string;
+      directVoiceActive?: boolean;
     }) => boolean
   >(() => false);
 
@@ -1592,6 +1604,31 @@ export default function App() {
       );
       if (!known) return;
 
+      if (sig.signalType === 'call:direct-voice-toggle') {
+        const isActive = Boolean(sig.directVoiceActive);
+        setPeerDirectVoiceByPeerId((prev) => ({
+          ...prev,
+          [known.peerId]: isActive,
+        }));
+
+        if (isActive) {
+          const ourActive = Boolean(directVoiceByPeerIdRef.current[known.peerId]);
+          if (ourActive && !activeCallRef.current) {
+            // Both contacts have Direct Voice active!
+            // Deterministic tie-breaker: smaller peerId initiates the call offer
+            if (identityRef.current && identityRef.current.peerId < known.peerId) {
+              void handleStartVoiceCallRef.current?.(true);
+            }
+          }
+        } else {
+          // Contact deactivated direct voice
+          if (activeCallRef.current?.isDirectVoice && activeCallRef.current.peerId === known.peerId) {
+            cleanupVoiceCall();
+          }
+        }
+        return;
+      }
+
       if (sig.signalType === 'call:offer') {
         if (!sig.sdp) return;
         if (activeCallRef.current) {
@@ -1604,6 +1641,10 @@ export default function App() {
           return;
         }
 
+        const bothDirectVoiceActive =
+          Boolean(directVoiceByPeerIdRef.current[known.peerId]) &&
+          Boolean(peerDirectVoiceByPeerIdRef.current[known.peerId]);
+
         pendingIceRef.current = [];
         callMutedRef.current = false;
         activeCallRef.current = {
@@ -1612,6 +1653,7 @@ export default function App() {
           peerName: known.displayName,
           status: 'incoming',
           remoteOfferSdp: sig.sdp,
+          isDirectVoice: bothDirectVoiceActive,
         };
         setCallState({
           callId: sig.callId,
@@ -1620,7 +1662,17 @@ export default function App() {
           status: 'incoming',
           startedAt: null,
           isMuted: false,
+          isDirectVoice: bothDirectVoiceActive,
         });
+
+        if (bothDirectVoiceActive) {
+          // Both contacts activated direct voice: auto-answer without ringing!
+          setTimeout(() => {
+            void handleAcceptVoiceCallRef.current?.(true);
+          }, 35);
+          return;
+        }
+
         notifyIfNeeded(
           known.displayName,
           known.peerId,
@@ -2973,7 +3025,7 @@ export default function App() {
     });
   };
 
-  const handleStartVoiceCall = async () => {
+  const handleStartVoiceCall = async (isDirectVoice = false) => {
     if (!identity || !activeContact || activeCallRef.current) return;
     if (connectionState !== 'connected') {
       setComposerError('Conecte-se à Rede Local para fazer ligação de voz criptografada.');
@@ -3023,6 +3075,7 @@ export default function App() {
         peerId: targetPeerId,
         peerName: targetName,
         status: 'outgoing',
+        isDirectVoice: Boolean(isDirectVoice),
       };
       setCallState({
         callId,
@@ -3031,6 +3084,7 @@ export default function App() {
         status: 'outgoing',
         startedAt: null,
         isMuted: false,
+        isDirectVoice: Boolean(isDirectVoice),
       });
 
       const pc = createVoicePeerConnection(callId, targetRoutingId, maskedStream, fromAlias);
@@ -3055,8 +3109,9 @@ export default function App() {
       setComposerError('Permita o uso do microfone para fazer ligações de voz.');
     }
   };
+  handleStartVoiceCallRef.current = handleStartVoiceCall;
 
-  const handleAcceptVoiceCall = async () => {
+  const handleAcceptVoiceCall = async (isDirectVoice = false) => {
     const active = activeCallRef.current;
     if (!active || active.status !== 'incoming' || !active.remoteOfferSdp) return;
     if (acceptingCallIdRef.current === active.callId) return;
@@ -3098,9 +3153,13 @@ export default function App() {
       voiceMaskPipelineRef.current = maskPipeline;
       const maskedStream = maskPipeline.maskedStream;
 
+      const directMode = isDirectVoice || Boolean(active.isDirectVoice);
       active.status = 'connecting';
+      active.isDirectVoice = directMode;
       setCallState((prev) =>
-        prev && prev.callId === active.callId ? { ...prev, status: 'connecting' } : prev
+        prev && prev.callId === active.callId
+          ? { ...prev, status: 'connecting', isDirectVoice: directMode }
+          : prev
       );
 
       const pc = createVoicePeerConnection(active.callId, targetRoutingId, maskedStream, fromAlias);
@@ -3144,6 +3203,7 @@ export default function App() {
       }
     }
   };
+  handleAcceptVoiceCallRef.current = handleAcceptVoiceCall;
 
   const handleRejectVoiceCall = () => {
     const active = activeCallRef.current;
@@ -3168,8 +3228,58 @@ export default function App() {
         fromAliasId: contact?.myLocalIdentity?.peerId || contact?.myAliasId,
         signalType: 'call:hangup',
       });
+      if (active.isDirectVoice) {
+        setDirectVoiceByPeerId((prev) => ({ ...prev, [active.peerId]: false }));
+        sendCallSignalRef.current({
+          callId: crypto.randomUUID(),
+          toPeerId: contact?.theirAliasId || active.peerId,
+          fromAliasId: contact?.myLocalIdentity?.peerId || contact?.myAliasId,
+          signalType: 'call:direct-voice-toggle',
+          directVoiceActive: false,
+        });
+      }
     }
     cleanupVoiceCall();
+  };
+
+  const handleToggleDirectVoice = (targetPeerId?: string) => {
+    const contact = targetPeerId
+      ? contactsRef.current.find((c) => c.peerId === targetPeerId)
+      : activeContact;
+    if (!contact) return;
+    const peerId = contact.peerId;
+
+    if (connectionState !== 'connected') {
+      setComposerError('Conecte-se à Rede Local para usar a Voz Direta.');
+      return;
+    }
+
+    const currentLocal = Boolean(directVoiceByPeerId[peerId]);
+    const nextLocal = !currentLocal;
+
+    setDirectVoiceByPeerId((prev) => ({ ...prev, [peerId]: nextLocal }));
+
+    const targetRoutingId = contact.theirAliasId || contact.peerId;
+    const fromAlias = contact.myLocalIdentity?.peerId || contact.myAliasId;
+
+    sendCallSignalRef.current({
+      callId: crypto.randomUUID(),
+      toPeerId: targetRoutingId,
+      fromAliasId: fromAlias,
+      signalType: 'call:direct-voice-toggle',
+      directVoiceActive: nextLocal,
+    });
+
+    if (!nextLocal) {
+      if (activeCallRef.current?.isDirectVoice && activeCallRef.current.peerId === peerId) {
+        handleHangupVoiceCall();
+      }
+    } else {
+      const peerIsActive = Boolean(peerDirectVoiceByPeerIdRef.current[peerId]);
+      if (peerIsActive && !activeCallRef.current) {
+        void handleStartVoiceCall(true);
+      }
+    }
   };
 
   const handleToggleCallMute = () => {
@@ -3743,7 +3853,8 @@ export default function App() {
           isMuted={callState.isMuted}
           transportMode={callState.transportMode}
           voiceMask={appearance.voiceMask ?? 'off'}
-          onAccept={() => void handleAcceptVoiceCall()}
+          isDirectVoice={Boolean(callState.isDirectVoice)}
+          onAccept={() => void handleAcceptVoiceCall(Boolean(callState.isDirectVoice))}
           onReject={handleRejectVoiceCall}
           onHangup={handleHangupVoiceCall}
           onToggleMute={handleToggleCallMute}
@@ -4172,6 +4283,13 @@ export default function App() {
               onlinePeers[activeContact.peerId] ||
                 (activeContact.theirAliasId && onlinePeers[activeContact.theirAliasId])
             );
+            const isLocalDirectVoiceOn = Boolean(directVoiceByPeerId[activeContact.peerId]);
+            const isPeerDirectVoiceOn = Boolean(peerDirectVoiceByPeerId[activeContact.peerId]);
+            const isDirectVoiceConnected = Boolean(
+              callState?.isDirectVoice &&
+                callState?.status === 'connected' &&
+                callState?.peerId === activeContact.peerId
+            );
             const activeVoiceMask = appearance.voiceMask ?? 'off';
             const activeMaskOption =
               VOICE_MASK_OPTIONS.find((opt) => opt.id === activeVoiceMask) ?? VOICE_MASK_OPTIONS[0];
@@ -4244,6 +4362,62 @@ export default function App() {
                   >
                     <Phone className="w-4 h-4 text-teal-700 dark:text-teal-400" />
                     <span className="hidden lg:inline">Ligar</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => handleToggleDirectVoice()}
+                    disabled={connectionState !== 'connected'}
+                    title={
+                      connectionState !== 'connected'
+                        ? 'Conecte-se à Rede Local para usar a Voz Direta'
+                        : isDirectVoiceConnected
+                        ? 'Voz Direta conectada em tempo real. Clique para desligar.'
+                        : isLocalDirectVoiceOn
+                        ? `Voz Direta ativada. Aguardando ${activeContact.displayName} também ativar...`
+                        : isPeerDirectVoiceOn
+                        ? `${activeContact.displayName} ativou a Voz Direta! Clique para abrir o áudio instantaneamente.`
+                        : 'Ative a Voz Direta. Quando ambos ativarem, o áudio conecta automaticamente.'
+                    }
+                    className={`min-h-[40px] inline-flex items-center gap-1.5 rounded-xl border px-2 sm:px-3 py-1.5 text-xs font-semibold transition-all cursor-pointer whitespace-nowrap ${
+                      isDirectVoiceConnected
+                        ? 'border-emerald-500 bg-emerald-600 text-white shadow-sm ring-2 ring-emerald-500/20'
+                        : isLocalDirectVoiceOn
+                        ? 'border-teal-500 bg-teal-50 text-teal-800 dark:bg-teal-950/60 dark:text-teal-200 animate-pulse'
+                        : isPeerDirectVoiceOn
+                        ? 'border-amber-400 bg-amber-50 text-amber-800 dark:bg-amber-950/60 dark:text-amber-200 shadow-sm'
+                        : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700'
+                    }`}
+                  >
+                    <Radio
+                      className={`w-4 h-4 ${
+                        isDirectVoiceConnected
+                          ? 'text-white'
+                          : isLocalDirectVoiceOn
+                          ? 'text-teal-600 dark:text-teal-400'
+                          : isPeerDirectVoiceOn
+                          ? 'text-amber-600 dark:text-amber-400'
+                          : 'text-slate-500 dark:text-slate-400'
+                      }`}
+                    />
+                    <span className="hidden sm:inline">
+                      {isDirectVoiceConnected
+                        ? 'Voz Direta Ativa'
+                        : isLocalDirectVoiceOn
+                        ? 'Voz Direta (Aguardando)'
+                        : isPeerDirectVoiceOn
+                        ? 'Conectar Voz Direta'
+                        : 'Voz Direta'}
+                    </span>
+                    <span className="sm:hidden">
+                      {isDirectVoiceConnected
+                        ? 'Voz'
+                        : isLocalDirectVoiceOn
+                        ? 'Voz...'
+                        : isPeerDirectVoiceOn
+                        ? 'Voz!'
+                        : 'Voz'}
+                    </span>
                   </button>
 
                   <div className="relative">
@@ -4387,6 +4561,42 @@ export default function App() {
                   </div>
                 </div>
               </div>
+
+              {isLocalDirectVoiceOn && !isDirectVoiceConnected && (
+                <div className="bg-teal-50 dark:bg-teal-950/40 border-b border-teal-200/60 dark:border-teal-800/40 px-3.5 py-2 flex items-center justify-between text-xs text-teal-900 dark:text-teal-200 shrink-0">
+                  <div className="flex items-center gap-2 truncate">
+                    <Radio className="w-4 h-4 text-teal-600 dark:text-teal-400 shrink-0 animate-pulse" />
+                    <span className="truncate">
+                      <strong>Voz Direta Ativada:</strong> Aguardando <strong>{activeContact.displayName}</strong> também ativar para abrir o microfone em tempo real.
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleToggleDirectVoice()}
+                    className="text-teal-700 dark:text-teal-300 hover:underline font-medium text-[11px] shrink-0 ml-2 cursor-pointer"
+                  >
+                    Desativar
+                  </button>
+                </div>
+              )}
+
+              {isPeerDirectVoiceOn && !isLocalDirectVoiceOn && (
+                <div className="bg-amber-50 dark:bg-amber-950/40 border-b border-amber-200/60 dark:border-amber-800/40 px-3.5 py-2 flex items-center justify-between text-xs text-amber-900 dark:text-amber-200 shrink-0">
+                  <div className="flex items-center gap-2 truncate">
+                    <Radio className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 animate-bounce" />
+                    <span className="truncate">
+                      <strong>{activeContact.displayName}</strong> ativou a Voz Direta! Ative para conversar instantaneamente.
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleToggleDirectVoice()}
+                    className="rounded-lg bg-amber-600 hover:bg-amber-700 text-white px-2.5 py-1 font-semibold text-[11px] shrink-0 ml-2 cursor-pointer transition-colors"
+                  >
+                    Ativar e Falar
+                  </button>
+                </div>
+              )}
 
               {isYoutubeOpen && (
                 <YouTubeWatchPanel

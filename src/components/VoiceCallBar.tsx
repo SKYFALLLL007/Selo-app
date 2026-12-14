@@ -17,6 +17,7 @@ interface VoiceCallBarProps {
   isMuted: boolean;
   transportMode?: 'p2p' | 'relay';
   voiceMask?: VoiceMaskPreset;
+  isDirectVoice?: boolean;
   onAccept: () => void;
   onReject: () => void;
   onHangup: () => void;
@@ -38,6 +39,7 @@ export const VoiceCallBar: React.FC<VoiceCallBarProps> = ({
   isMuted,
   transportMode = 'p2p',
   voiceMask = 'off',
+  isDirectVoice = false,
   onAccept,
   onReject,
   onHangup,
@@ -72,9 +74,11 @@ export const VoiceCallBar: React.FC<VoiceCallBarProps> = ({
               {status === 'incoming'
                 ? 'Chamada de voz cifrada recebida'
                 : status === 'outgoing'
-                ? 'Chamando...'
+                ? (isDirectVoice ? 'Conectando Voz Direta...' : 'Chamando...')
                 : status === 'connecting'
                 ? 'Conectando áudio...'
+                : isDirectVoice
+                ? `Voz Direta Ativa (Interfone) · ${formatCallDuration(durationSec)}`
                 : transportMode === 'relay'
                 ? `Em chamada (Relê) · ${formatCallDuration(durationSec)}`
                 : `Em chamada · ${formatCallDuration(durationSec)}`}
