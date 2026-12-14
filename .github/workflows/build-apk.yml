@@ -13,14 +13,18 @@ jobs:
       - name: Baixar Codigo
         uses: actions/checkout@v4
 
-      - name: Descompactar ZIP do Selo
+      - name: Descompactar ZIP do Selo (se existir)
         run: |
-          if [ -f "selo-codigo-fonte.zip" ]; then
-            unzip -o selo-codigo-fonte.zip
-          else
-            for z in *.zip; do
-              [ -f "$z" ] && unzip -o "$z"
-            done
+          if [ ! -f "package.json" ]; then
+            if [ -f "selo-codigo-fonte.zip" ]; then
+              unzip -o selo-codigo-fonte.zip
+            else
+              for z in *.zip; do
+                if [ -f "$z" ]; then
+                  unzip -o "$z"
+                fi
+              done
+            fi
           fi
 
       - name: Configurar Java 21
