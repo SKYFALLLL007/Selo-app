@@ -1,0 +1,56 @@
+name: Gerar Certificado do Selo
+
+on:
+  workflow_dispatch:
+    inputs:
+      password:
+        description: 'Crie uma senha para o certificado (minimo 6 caracteres)'
+        required: true
+        type: string
+
+jobs:
+  generate-keystore:
+    name: Criar Keystore Android do Selo
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Configurar Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'zulu'
+          java-version: '21'
+
+      - name: Gerar Certificado PKCS12 (.keystore)
+        env:
+          KS_PASS: ${{ inputs.password }}
+        run: |
+          if [ ${#KS_PASS} -lt 6 ]; then
+            echo "A senha do certificado precisa ter pelo menos 6 caracteres."
+            exit 1
+          fi
+
+          mkdir -p cert-out
+          keytool -genkeypair -v \
+            -keystore cert-out/selo-release.keystore \
+            -storetype PKCS12 \
+            -alias selo \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000 \
+            -storepass "$KS_PASS" \
+            -keypass "$KS_PASS" \
+            -dname "CN=Selo, OU=Seguranca, O=Selo Messenger, L=Brasil, C=BR"
+
+          base64 -w 0 cert-out/selo-release.keystore > cert-out/selo-keystore-base64.txt
+
+          keytool -list -v \
+            -keystore cert-out/selo-release.keystore \
+            -storepass "$KS_PASS" \
+            -alias selo | grep -E "Alias|Creation|Valid|SHA1:|SHA256:" > cert-out/assinatura-sha256.txt
+
+      - name: Salvar Certificado Privado (expira em 1 dia)
+        uses: actions/upload-artifact@v4
+        with:
+          name: Certificado-Privado-Selo
+          path: cert-out/
+          retention-days: 1

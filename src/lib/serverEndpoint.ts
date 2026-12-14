@@ -1,5 +1,6 @@
 const SERVER_URL_STORAGE_KEY = 'selo_server_url_v1';
 export const SERVER_ENDPOINT_CHANGED_EVENT = 'selo:server-url-changed';
+export const DEFAULT_PUBLIC_RELAY_URL = 'https://selo-studio-1.ai.studio';
 
 export function isNativeCapacitorRuntime(): boolean {
   if (typeof window === 'undefined') return false;
@@ -80,7 +81,13 @@ export function getConfiguredServerBaseUrl(): string {
     typeof import.meta.env?.VITE_SELO_SERVER_URL === 'string'
       ? import.meta.env.VITE_SELO_SERVER_URL
       : '';
-  return normalizeServerUrl(envUrl);
+  const normalizedEnv = normalizeServerUrl(envUrl);
+  if (normalizedEnv) return normalizedEnv;
+
+  if (isNativeCapacitorRuntime()) {
+    return DEFAULT_PUBLIC_RELAY_URL;
+  }
+  return '';
 }
 
 export function isRelayServerAvailable(): boolean {

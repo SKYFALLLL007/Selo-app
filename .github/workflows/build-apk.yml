@@ -48,13 +48,32 @@ jobs:
         run: npx cap sync android
 
       - name: Compilar APK
+        env:
+          KEYSTORE_B64: ${{ secrets.SELO_KEYSTORE_BASE64 }}
+          SELO_KEYSTORE_PASSWORD: ${{ secrets.SELO_KEYSTORE_PASSWORD }}
+          SELO_KEY_ALIAS: ${{ secrets.SELO_KEY_ALIAS }}
+          SELO_KEY_PASSWORD: ${{ secrets.SELO_KEY_PASSWORD }}
         run: |
           cd android
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
+          mkdir -p out
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$SELO_KEYSTORE_PASSWORD" ]; then
+            echo "Assinando versao Release com o certificado do Selo..."
+            echo "$KEYSTORE_B64" | tr -d '[:space:]' | base64 -d > app/selo-release.keystore
+            export SELO_KEYSTORE_PATH="$(pwd)/app/selo-release.keystore"
+            export SELO_KEY_ALIAS="${SELO_KEY_ALIAS:-selo}"
+            export SELO_KEY_PASSWORD="${SELO_KEY_PASSWORD:-$SELO_KEYSTORE_PASSWORD}"
+            ./gradlew assembleRelease --no-daemon
+            rm -f app/selo-release.keystore
+            cp app/build/outputs/apk/release/app-release.apk out/Selo.apk
+          else
+            echo "Gerando APK de teste (sem certificado nos Secrets)..."
+            ./gradlew assembleDebug --no-daemon
+            cp app/build/outputs/apk/debug/app-debug.apk out/Selo.apk
+          fi
 
       - name: Disponibilizar APK
         uses: actions/upload-artifact@v4
         with:
           name: Selo-Android-Instalador
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          path: android/out/Selo.apk

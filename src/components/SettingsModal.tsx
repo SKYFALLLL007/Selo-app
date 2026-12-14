@@ -38,6 +38,7 @@ import {
   type SeloNotificationPermission,
 } from '../lib/notifications';
 import {
+  DEFAULT_PUBLIC_RELAY_URL,
   getConfiguredServerBaseUrl,
   isNativeCapacitorRuntime,
   loadCustomServerUrl,
@@ -117,9 +118,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     if (!trimmed) {
       saveCustomServerUrl('');
       setSavedServerUrl('');
+      setServerUrlInput(getConfiguredServerBaseUrl());
       setServerSuccess(
         isNativeApk
-          ? 'Endereço removido. O APK voltou para o Modo Offline puro.'
+          ? `Restaurado para o servidor padrão do Selo (${DEFAULT_PUBLIC_RELAY_URL}).`
           : 'Restaurado para usar o próprio servidor deste site.'
       );
       return;
@@ -148,7 +150,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setServerError('');
     setServerSuccess(
       isNativeApk
-        ? 'Endereço removido. O APK voltou para o Modo Offline puro.'
+        ? `Restaurado para o servidor padrão do Selo (${DEFAULT_PUBLIC_RELAY_URL}).`
         : 'Restaurado para o servidor padrão deste site.'
     );
   };
@@ -586,13 +588,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </span>
             </div>
             <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 shrink-0">
-              {savedServerUrl ? 'Personalizado' : isNativeApk ? 'Não configurado' : 'Padrão'}
+              {savedServerUrl ? 'Personalizado' : isNativeApk ? 'Padrão Selo' : 'Padrão'}
             </span>
           </div>
 
           <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
             {isNativeApk
-              ? 'O APK roda offline por padrão. Para ativar o chat pela internet, chamadas e busca de vídeos no YouTube, publique o servidor do Selo e cole o link público dele abaixo.'
+              ? 'Este APK já vem conectado de fábrica ao servidor público do Selo. Opcionalmente, você pode informar outro servidor próprio abaixo.'
               : 'No navegador, o Selo já usa este próprio site. Opcionalmente, você pode apontar para outro servidor Selo público.'}
           </p>
 
@@ -605,7 +607,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 setServerError('');
                 setServerSuccess('');
               }}
-              placeholder="https://seu-servidor-selo.run.app"
+              placeholder={DEFAULT_PUBLIC_RELAY_URL}
               className="w-full h-11 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-teal-600"
             />
             <div className="flex flex-wrap gap-2">
