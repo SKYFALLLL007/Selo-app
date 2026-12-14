@@ -192,6 +192,8 @@ function loadOrCreateVapidKeys(): { publicKey: string; privateKey: string; subje
 async function startServer() {
   const app = express();
   const server = http.createServer(app);
+  server.keepAliveTimeout = 65_000;
+  server.headersTimeout = 66_000;
   const PORT = Number(process.env.PORT) || 3000;
 
   const vapidConfig = loadOrCreateVapidKeys();
@@ -775,7 +777,8 @@ async function startServer() {
   }, 25_000);
   wsHeartbeatInterval.unref?.();
 
-  wss.on('connection', (ws) => {
+  wss.on('connection', (ws, req) => {
+    req.socket?.setNoDelay?.(true);
     aliveSockets.add(ws);
     ws.on('pong', () => {
       aliveSockets.add(ws);

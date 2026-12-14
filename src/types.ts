@@ -77,7 +77,8 @@ export type MessageDeliveryStatus =
   | 'queued'
   | 'delivered'
   | 'peer_offline'
-  | 'received';
+  | 'received'
+  | 'read';
 
 export interface MessageAttachmentMeta {
   name: string;
@@ -127,6 +128,11 @@ export type ControlSyncEvent =
   | {
       action: 'alias-sync';
       mailboxId: string;
+      sentAt: number;
+    }
+  | {
+      action: 'messages-read';
+      messageIds: string[];
       sentAt: number;
     };
 

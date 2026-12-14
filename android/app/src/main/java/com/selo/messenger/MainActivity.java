@@ -16,7 +16,9 @@ public class MainActivity extends BridgeActivity {
             WindowManager.LayoutParams.FLAG_SECURE
         );
 
+        SeloNativeBridge.isForegroundActive = true;
         SeloNotificationHelper.ensureChannels(getApplicationContext());
+        SeloNotificationHelper.resetPendingBadge(getApplicationContext());
         if (this.bridge != null && this.bridge.getWebView() != null) {
             this.bridge.getWebView().addJavascriptInterface(
                 new SeloNativeBridge(this),

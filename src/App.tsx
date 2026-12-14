@@ -4,6 +4,8 @@ import {
   ArrowLeft,
   AudioWaveform,
   Bell,
+  Check,
+  CheckCheck,
   ChevronRight,
   Eraser,
   Eye,
@@ -383,6 +385,8 @@ export default function App() {
   const isOnlineRef = useRef(isOnline);
   const isRecordingAudioRef = useRef(isRecordingAudio);
   const connectionStateRef = useRef<'disconnected' | 'connecting' | 'connected'>('disconnected');
+  const lastResumeAtRef = useRef<number>(Date.now());
+  const sentReadIdsRef = useRef<Set<string>>(new Set());
   const sendRelayHandshakeRef = useRef<
     (type: 'relay:request' | 'relay:accept', toPeerId: string) => boolean
   >(() => false);
@@ -731,16 +735,24 @@ export default function App() {
 
   const notifyIfNeeded = useCallback((_senderName: string, peerId: string, _body: string) => {
     if (!blindPushEnabledRef.current) return;
-    const isBackground =
-      typeof document !== 'undefined' && (document.visibilityState !== 'visible' || !document.hasFocus());
-    const isDifferentChat = selectedPeerIdRef.current !== peerId;
-    if (isBackground || isDifferentChat) {
-      void showSeloNotification({
-        title: 'Selo',
-        body: 'Nova atividade criptografada aguardando.',
-        tag: 'selo-blind-activity',
-      });
+    if (typeof document === 'undefined') return;
+    const isHidden = document.visibilityState !== 'visible';
+    if (hasNativeAndroidNotifications()) {
+      // On Android APK, never pop an OS notification when the user is already inside the app
+      // or opening the app from a notification. Background alerts are handled by SeloBackgroundService.
+      if (!isHidden) return;
+    } else {
+      const recentlyResumed = Date.now() - lastResumeAtRef.current < 3000;
+      if (recentlyResumed) return;
+      const isBackground = isHidden || !document.hasFocus();
+      const isDifferentChat = selectedPeerIdRef.current !== peerId;
+      if (!isBackground && !isDifferentChat) return;
     }
+    void showSeloNotification({
+      title: 'Selo',
+      body: 'Nova atividade criptografada aguardando.',
+      tag: 'selo-blind-activity',
+    });
   }, []);
 
   const handleIncomingRelayMessage = useCallback(
@@ -876,6 +888,32 @@ export default function App() {
                     c.peerId === latestContact.peerId ? { ...c, theirAliasId: ev.mailboxId } : c
                   )
                 );
+                return;
+              }
+
+              if (ev.action === 'messages-read') {
+                const readSet = new Set(ev.messageIds);
+                if (readSet.size > 0) {
+                  setMessages((prev) => {
+                    let changed = false;
+                    const next = prev.map((m) => {
+                      if (
+                        m.contactPeerId === latestContact.peerId &&
+                        m.direction === 'outgoing' &&
+                        readSet.has(m.id) &&
+                        m.status !== 'read'
+                      ) {
+                        changed = true;
+                        return { ...m, status: 'read' as const };
+                      }
+                      return m;
+                    });
+                    if (changed) {
+                      saveMessages(next);
+                    }
+                    return changed ? next : prev;
+                  });
+                }
                 return;
               }
 
@@ -1173,7 +1211,7 @@ export default function App() {
       setMessages((prev) =>
         prev.map((m) => {
           if (m.id !== messageId) return m;
-          if (m.status === 'delivered') return m;
+          if (m.status === 'read' || m.status === 'delivered') return m;
           return { ...m, status };
         })
       );
@@ -1688,14 +1726,21 @@ export default function App() {
     };
     const onVisible = () => {
       if (document.visibilityState === 'visible') {
+        lastResumeAtRef.current = Date.now();
         resetNativePendingBadge();
       }
     };
+    const onFocus = () => {
+      lastResumeAtRef.current = Date.now();
+      resetNativePendingBadge();
+    };
     window.addEventListener(SERVER_ENDPOINT_CHANGED_EVENT, onEndpointChanged);
+    window.addEventListener('focus', onFocus);
     document.addEventListener('visibilitychange', onVisible);
     return () => {
       window.clearTimeout(timer);
       window.removeEventListener(SERVER_ENDPOINT_CHANGED_EVENT, onEndpointChanged);
+      window.removeEventListener('focus', onFocus);
       document.removeEventListener('visibilitychange', onVisible);
     };
   }, [blindPushEnabled, pushTargets]);
@@ -1935,6 +1980,85 @@ export default function App() {
     threadEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages.length, selectedPeerId, youtubeOpenByPeer]);
 
+  const [readVisibilityTick, setReadVisibilityTick] = useState(0);
+  useEffect(() => {
+    const bump = () => {
+      if (document.visibilityState === 'visible') {
+        lastResumeAtRef.current = Date.now();
+        setReadVisibilityTick((n) => n + 1);
+      }
+    };
+    document.addEventListener('visibilitychange', bump);
+    window.addEventListener('focus', bump);
+    return () => {
+      document.removeEventListener('visibilitychange', bump);
+      window.removeEventListener('focus', bump);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!identity || !selectedPeerId || isAppLocked) return;
+    if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+
+    const unreadIncoming = messages.filter(
+      (m) =>
+        m.contactPeerId === selectedPeerId &&
+        m.direction === 'incoming' &&
+        m.transport === 'local-network' &&
+        m.status === 'received' &&
+        !sentReadIdsRef.current.has(m.id)
+    );
+    if (unreadIncoming.length === 0) return;
+
+    const unreadIds = unreadIncoming.map((m) => m.id).slice(-50);
+    unreadIds.forEach((id) => sentReadIdsRef.current.add(id));
+    const idSet = new Set(unreadIds);
+
+    setMessages((prev) => {
+      let changed = false;
+      const next = prev.map((m) => {
+        if (m.direction === 'incoming' && idSet.has(m.id) && m.status !== 'read') {
+          changed = true;
+          return { ...m, status: 'read' as const };
+        }
+        return m;
+      });
+      if (changed) saveMessages(next);
+      return changed ? next : prev;
+    });
+
+    const targetPeerId = selectedPeerId;
+    const contact = contactsRef.current.find((c) => c.peerId === targetPeerId);
+    if (!contact) return;
+
+    void withPeerLock(targetPeerId, async () => {
+      const latest = contactsRef.current.find((c) => c.peerId === targetPeerId);
+      const myId = identityRef.current;
+      if (!latest || !myId) return;
+      const effId = latest.myLocalIdentity || myId;
+      const wireBytes = padWirePayload(
+        encodeControlWirePayload({
+          action: 'messages-read',
+          messageIds: unreadIds,
+          sentAt: Date.now(),
+        })
+      );
+      const res = await ratchetEncryptBytes(effId, latest, wireBytes);
+      updateContactRatchet(latest.peerId, res.nextRatchet);
+      await deliverRatchetPayload(latest, res.rawPacket, res.envelope.id, res.envelope.ts, false);
+    });
+  }, [
+    identity,
+    selectedPeerId,
+    isAppLocked,
+    messages,
+    readVisibilityTick,
+    connectionState,
+    withPeerLock,
+    updateContactRatchet,
+    deliverRatchetPayload,
+  ]);
+
   const activeContact = useMemo(
     () => contacts.find((c) => c.peerId === selectedPeerId) || null,
     [contacts, selectedPeerId]
@@ -1997,6 +2121,7 @@ export default function App() {
 
     setComposerError('');
     setSending(true);
+    setDraftText('');
     try {
       await withPeerLock(activeContact.peerId, async () => {
         const latestContact =
@@ -2011,13 +2136,6 @@ export default function App() {
         compactCacheRef.current.set(res.envelope.id, res.compactBytes);
 
         if (composerMode === 'local-network') {
-          const sent = await deliverRatchetPayload(
-            latestContact,
-            res.rawPacket,
-            res.envelope.id,
-            res.envelope.ts
-          );
-
           appendMessageIdempotent({
             id: res.envelope.id,
             contactPeerId: latestContact.peerId,
@@ -2025,10 +2143,27 @@ export default function App() {
             plaintext: text,
             timestamp: res.envelope.ts,
             transport: 'local-network',
-            status: sent ? 'sending' : 'queued',
+            status: 'sending',
             rawPacket: res.rawPacket,
             ratchetStep: res.stepNumber,
           });
+
+          const sent = await deliverRatchetPayload(
+            latestContact,
+            res.rawPacket,
+            res.envelope.id,
+            res.envelope.ts
+          );
+
+          if (!sent) {
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === res.envelope.id && m.status === 'sending'
+                  ? { ...m, status: 'queued' }
+                  : m
+              )
+            );
+          }
         } else {
           const transport: MessageTransport =
             composerMode === 'stego-png'
@@ -2064,10 +2199,9 @@ export default function App() {
             initialTab,
           });
         }
-
-        setDraftText('');
       });
     } catch (err) {
+      setDraftText(text);
       setComposerError(err instanceof Error ? err.message : 'Falha ao cifrar mensagem.');
     } finally {
       setSending(false);
@@ -4162,8 +4296,30 @@ export default function App() {
                           )}
                         </div>
 
-                        <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400 tabular-nums px-1">
+                        <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400 tabular-nums px-1">
                           <span>{formatTime(msg.timestamp)}</span>
+                          {msg.transport === 'local-network' && (
+                            <span
+                              className="inline-flex items-center"
+                              title={
+                                msg.status === 'read'
+                                  ? 'Visualizada'
+                                  : msg.status === 'delivered'
+                                  ? 'Entregue'
+                                  : msg.status === 'received'
+                                  ? 'Recebida'
+                                  : 'Enviando / Na fila'
+                              }
+                            >
+                              {msg.status === 'read' ? (
+                                <CheckCheck className="w-4 h-4 text-sky-500 dark:text-sky-400 shrink-0" />
+                              ) : msg.status === 'delivered' || msg.status === 'received' ? (
+                                <CheckCheck className="w-4 h-4 text-slate-400 dark:text-slate-500 shrink-0" />
+                              ) : (
+                                <Check className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500 shrink-0" />
+                              )}
+                            </span>
+                          )}
                           <span aria-hidden="true">·</span>
                           <span>
                             {msg.transport === 'stego-png'
@@ -4172,8 +4328,10 @@ export default function App() {
                               ? 'Modem acústico'
                               : msg.transport === 'offline-packet'
                               ? 'Pacote offline'
+                              : msg.status === 'read'
+                              ? 'Visualizada'
                               : msg.status === 'delivered'
-                              ? 'Rede local · Entregue'
+                              ? 'Entregue'
                               : msg.status === 'queued'
                               ? outbox.some((o) => o.id === msg.id)
                                 ? 'Aguardando sua conexão'
@@ -4181,7 +4339,7 @@ export default function App() {
                               : msg.status === 'peer_offline'
                               ? 'Destinatário offline na rede'
                               : msg.status === 'received'
-                              ? 'Rede local'
+                              ? 'Recebida'
                               : 'Enviando...'}
                           </span>
                           {msg.ratchetStep !== undefined && (

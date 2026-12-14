@@ -170,6 +170,7 @@ public final class SeloNotificationHelper {
     }
 
     public static void checkPendingFromServer(Context ctx) {
+        if (SeloNativeBridge.isForegroundActive) return;
         SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
         if (!prefs.getBoolean(KEY_ENABLED, false)) return;
         if (!hasNotificationPermission(ctx)) return;
@@ -195,8 +196,8 @@ public final class SeloNotificationHelper {
             URL url = new URL(baseUrl + "/api/relay/pending-check");
             conn = (HttpURLConnection) url.openConnection();
             conn.setRequestMethod("POST");
-            conn.setConnectTimeout(6500);
-            conn.setReadTimeout(6500);
+            conn.setConnectTimeout(5000);
+            conn.setReadTimeout(5000);
             conn.setDoOutput(true);
             conn.setRequestProperty("Content-Type", "application/json");
             conn.setRequestProperty("Accept", "application/json");
@@ -218,11 +219,13 @@ public final class SeloNotificationHelper {
                 }
             }
 
+            if (SeloNativeBridge.isForegroundActive) return;
+
             JSONObject resp = new JSONObject(sb.toString());
             int count = resp.optInt("count", 0);
             int lastCount = prefs.getInt(KEY_LAST_ALERT_COUNT, 0);
 
-            if (count > 0 && count > lastCount && !SeloNativeBridge.isForegroundActive) {
+            if (count > 0 && count > lastCount) {
                 prefs.edit().putInt(KEY_LAST_ALERT_COUNT, count).apply();
                 String msg = count == 1
                     ? "Nova mensagem criptografada aguardando no Selo."

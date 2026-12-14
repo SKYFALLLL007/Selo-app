@@ -158,7 +158,7 @@ export function useLocalRelay({
       if (!isNativeHiddenWithoutCall()) {
         anonReconnectTimerRef.current = window.setTimeout(() => {
           if (identityRef.current && !isNativeHiddenWithoutCall()) connectAnonSender();
-        }, 6000);
+        }, 1800);
       }
     };
 
@@ -328,7 +328,7 @@ export function useLocalRelay({
       if (!isNativeHiddenWithoutCall()) {
         reconnectTimerRef.current = window.setTimeout(() => {
           if (identityRef.current && !isNativeHiddenWithoutCall()) connect();
-        }, 4000);
+        }, 1200);
       }
     };
 

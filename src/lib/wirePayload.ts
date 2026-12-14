@@ -182,6 +182,18 @@ export function encodeControlWirePayload(event: ControlSyncEvent): Uint8Array {
       mailboxId: String(event.mailboxId || '').slice(0, 64),
       sentAt: Number.isFinite(event.sentAt) ? event.sentAt : Date.now(),
     };
+  } else if (event.action === 'messages-read') {
+    const cleanIds = Array.isArray(event.messageIds)
+      ? event.messageIds
+          .filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+          .map((id) => id.trim().slice(0, 80))
+          .slice(0, 50)
+      : [];
+    clean = {
+      action: 'messages-read',
+      messageIds: cleanIds,
+      sentAt: Number.isFinite(event.sentAt) ? event.sentAt : Date.now(),
+    };
   } else {
     clean = {
       action: 'media-viewed',
@@ -328,6 +340,18 @@ export function decodeWirePayload(bytes: Uint8Array): DecodedWirePayload {
       return {
         kind: 'control',
         event: { action: 'alias-sync', mailboxId, sentAt },
+      };
+    }
+
+    if (action === 'messages-read') {
+      const rawIds = Array.isArray(rawJson.messageIds) ? rawJson.messageIds : [];
+      const messageIds = rawIds
+        .filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+        .map((id) => id.trim().slice(0, 80))
+        .slice(0, 50);
+      return {
+        kind: 'control',
+        event: { action: 'messages-read', messageIds, sentAt },
       };
     }
 
