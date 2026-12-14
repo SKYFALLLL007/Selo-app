@@ -1,8 +1,10 @@
+import crypto from 'crypto';
 import express from 'express';
 import fs from 'fs';
 import http from 'http';
 import { createRequire } from 'module';
 import path from 'path';
+import { Readable } from 'stream';
 import { fileURLToPath } from 'url';
 import type webpushTypes from 'web-push';
 import { WebSocketServer, WebSocket } from 'ws';
@@ -219,6 +221,426 @@ async function startServer() {
 
   app.get('/api/push/vapid-public-key', (_req, res) => {
     res.json({ publicKey: vapidConfig.publicKey });
+  });
+
+  const GITHUB_REPO = process.env.SELO_GITHUB_REPO?.trim() || 'SKYFALLLL007/Selo-app';
+  const GITHUB_RELEASES_FALLBACK_URL = `https://github.com/${GITHUB_REPO}/releases/tag/latest-apk`;
+
+  function readLocalGradleApkVersion(): { versionCode: number; versionName: string } {
+    const gradlePath = path.resolve(__dirname, 'android/app/build.gradle');
+    try {
+      const content = fs.readFileSync(gradlePath, 'utf8');
+      const codeMatch = content.match(/\bversionCode\s+(\d+)/);
+      const nameMatch = content.match(/\bversionName\s+["']([^"']+)["']/);
+      return {
+        versionCode: codeMatch ? Number(codeMatch[1]) : 3,
+        versionName: nameMatch ? nameMatch[1] : '1.2',
+      };
+    } catch {
+      return { versionCode: 3, versionName: '1.2' };
+    }
+  }
+
+  interface OtaFileEntry {
+    path: string;
+    sha256: string;
+    size: number;
+    absPath: string;
+  }
+
+  interface OtaSnapshot {
+    builtAt: number;
+    indexMtimeMs: number;
+    indexSha256: string;
+    bundleHash: string;
+    totalBytes: number;
+    files: Array<{ path: string; sha256: string; size: number }>;
+    fileMap: Map<string, OtaFileEntry>;
+  }
+
+  let cachedOtaSnapshot: OtaSnapshot | null = null;
+
+  const ALLOWED_OTA_EXT = new Set([
+    '.html',
+    '.js',
+    '.css',
+    '.png',
+    '.svg',
+    '.ico',
+    '.webmanifest',
+    '.json',
+    '.woff',
+    '.woff2',
+  ]);
+
+  function getDistOtaSnapshot(): OtaSnapshot | null {
+    const distDir = path.resolve(__dirname, 'dist');
+    const indexPath = path.join(distDir, 'index.html');
+    if (!fs.existsSync(indexPath)) return null;
+
+    const indexStat = fs.statSync(indexPath);
+    const now = Date.now();
+    if (
+      cachedOtaSnapshot &&
+      cachedOtaSnapshot.indexMtimeMs === indexStat.mtimeMs &&
+      now - cachedOtaSnapshot.builtAt < 15_000
+    ) {
+      return cachedOtaSnapshot;
+    }
+
+    const entries: OtaFileEntry[] = [];
+    const walk = (dir: string, prefix: string) => {
+      const items = fs.readdirSync(dir, { withFileTypes: true });
+      for (const item of items) {
+        const rel = prefix ? `${prefix}/${item.name}` : item.name;
+        const abs = path.join(dir, item.name);
+        if (item.isDirectory()) {
+          if (rel === 'assets/aistudio' || rel.startsWith('assets/aistudio/')) continue;
+          walk(abs, rel);
+          continue;
+        }
+        if (
+          rel === 'selo-codigo-fonte.zip' ||
+          rel === 'sw.js' ||
+          rel === 'sw.mjs' ||
+          rel === 'registerSW.js' ||
+          rel.startsWith('workbox-')
+        ) {
+          continue;
+        }
+        const ext = path.extname(item.name).toLowerCase();
+        if (!ALLOWED_OTA_EXT.has(ext)) continue;
+
+        const buf = fs.readFileSync(abs);
+        const sha256 = crypto.createHash('sha256').update(buf).digest('hex');
+        entries.push({ path: rel, sha256, size: buf.length, absPath: abs });
+      }
+    };
+
+    walk(distDir, '');
+    entries.sort((a, b) => a.path.localeCompare(b.path));
+    const indexEntry = entries.find((e) => e.path === 'index.html');
+    if (!indexEntry) return null;
+
+    const bundleHasher = crypto.createHash('sha256');
+    let totalBytes = 0;
+    const fileMap = new Map<string, OtaFileEntry>();
+    for (const entry of entries) {
+      bundleHasher.update(`${entry.path}:${entry.sha256}:${entry.size}\n`);
+      totalBytes += entry.size;
+      fileMap.set(entry.path, entry);
+    }
+
+    cachedOtaSnapshot = {
+      builtAt: now,
+      indexMtimeMs: indexStat.mtimeMs,
+      indexSha256: indexEntry.sha256,
+      bundleHash: bundleHasher.digest('hex'),
+      totalBytes,
+      files: entries.map(({ path: p, sha256, size }) => ({ path: p, sha256, size })),
+      fileMap,
+    };
+    return cachedOtaSnapshot;
+  }
+
+  app.get('/api/ota/manifest', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const localVer = readLocalGradleApkVersion();
+    const snapshot = getDistOtaSnapshot();
+    if (!snapshot) {
+      res.json({
+        ok: true,
+        available: false,
+        versionCode: localVer.versionCode,
+        versionName: localVer.versionName,
+      });
+      return;
+    }
+
+    res.json({
+      ok: true,
+      available: true,
+      versionCode: localVer.versionCode,
+      versionName: localVer.versionName,
+      indexSha256: snapshot.indexSha256,
+      bundleHash: snapshot.bundleHash,
+      totalBytes: snapshot.totalBytes,
+      files: snapshot.files,
+    });
+  });
+
+  app.get('/api/ota/file', (req, res) => {
+    const relPath = typeof req.query.path === 'string' ? req.query.path.trim() : '';
+    const snapshot = getDistOtaSnapshot();
+    if (!snapshot || !relPath) {
+      res.status(404).json({ error: 'Arquivo de atualização não encontrado.' });
+      return;
+    }
+    const entry = snapshot.fileMap.get(relPath);
+    if (!entry || !fs.existsSync(entry.absPath)) {
+      res.status(404).json({ error: 'Arquivo não listado no manifesto.' });
+      return;
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    res.sendFile(entry.absPath);
+  });
+
+  interface ResolvedApkRelease {
+    versionCode: number;
+    versionName: string;
+    sizeBytes: number | null;
+    sha256: string | null;
+    builtAt: string | null;
+    directDownloadReady: boolean;
+    downloadUrl: string;
+    fallbackUrl: string;
+    needsRepoPublicOrToken: boolean;
+    sourceType: 'local' | 'custom-url' | 'github-asset' | 'none';
+    upstreamUrl?: string;
+    upstreamAuthToken?: string;
+    localFilePath?: string;
+  }
+
+  let cachedApkInfo: { fetchedAt: number; data: ResolvedApkRelease } | null = null;
+
+  async function resolveLatestApkRelease(): Promise<ResolvedApkRelease> {
+    const now = Date.now();
+    if (cachedApkInfo && now - cachedApkInfo.fetchedAt < 60_000) {
+      return cachedApkInfo.data;
+    }
+
+    const localVer = readLocalGradleApkVersion();
+    const localApkPath = path.resolve(__dirname, 'public/downloads/Selo.apk');
+    if (fs.existsSync(localApkPath)) {
+      const stat = fs.statSync(localApkPath);
+      const buf = fs.readFileSync(localApkPath);
+      const sha256 = crypto.createHash('sha256').update(buf).digest('hex');
+      const result: ResolvedApkRelease = {
+        versionCode: localVer.versionCode,
+        versionName: localVer.versionName,
+        sizeBytes: stat.size,
+        sha256,
+        builtAt: stat.mtime.toISOString(),
+        directDownloadReady: true,
+        downloadUrl: '/api/apk/download',
+        fallbackUrl: GITHUB_RELEASES_FALLBACK_URL,
+        needsRepoPublicOrToken: false,
+        sourceType: 'local',
+        localFilePath: localApkPath,
+      };
+      cachedApkInfo = { fetchedAt: now, data: result };
+      return result;
+    }
+
+    const customUrl = process.env.SELO_APK_DOWNLOAD_URL?.trim();
+    if (customUrl && /^https?:\/\//i.test(customUrl)) {
+      const result: ResolvedApkRelease = {
+        versionCode: localVer.versionCode,
+        versionName: localVer.versionName,
+        sizeBytes: null,
+        sha256: null,
+        builtAt: null,
+        directDownloadReady: true,
+        downloadUrl: '/api/apk/download',
+        fallbackUrl: customUrl,
+        needsRepoPublicOrToken: false,
+        sourceType: 'custom-url',
+        upstreamUrl: customUrl,
+      };
+      cachedApkInfo = { fetchedAt: now, data: result };
+      return result;
+    }
+
+    const ghToken = (process.env.GITHUB_APK_TOKEN || process.env.GITHUB_TOKEN || '').trim();
+    const ghHeaders: Record<string, string> = {
+      Accept: 'application/vnd.github+json',
+      'User-Agent': 'Selo-Relay-Server',
+    };
+    if (ghToken) {
+      ghHeaders.Authorization = `Bearer ${ghToken}`;
+    }
+
+    let needsRepoPublicOrToken = false;
+    try {
+      const releaseRes = await fetch(
+        `https://api.github.com/repos/${GITHUB_REPO}/releases/tags/latest-apk`,
+        { headers: ghHeaders, signal: AbortSignal.timeout(5500) }
+      );
+
+      if (releaseRes.ok) {
+        const releaseJson = (await releaseRes.json()) as {
+          published_at?: string;
+          assets?: Array<{
+            id: number;
+            name: string;
+            size: number;
+            url: string;
+            browser_download_url: string;
+          }>;
+        };
+        const assets = Array.isArray(releaseJson.assets) ? releaseJson.assets : [];
+        const apkAsset = assets.find((a) => a.name.toLowerCase() === 'selo.apk');
+        const manifestAsset = assets.find((a) => a.name.toLowerCase() === 'apk-manifest.json');
+
+        let remoteCode = localVer.versionCode;
+        let remoteName = localVer.versionName;
+        let remoteSha256: string | null = null;
+        let remoteBuiltAt: string | null = releaseJson.published_at || null;
+
+        if (manifestAsset) {
+          try {
+            const manRes = await fetch(
+              ghToken ? manifestAsset.url : manifestAsset.browser_download_url,
+              {
+                headers: ghToken
+                  ? {
+                      Accept: 'application/octet-stream',
+                      Authorization: `Bearer ${ghToken}`,
+                      'User-Agent': 'Selo-Relay-Server',
+                    }
+                  : { 'User-Agent': 'Selo-Relay-Server' },
+                signal: AbortSignal.timeout(4000),
+              }
+            );
+            if (manRes.ok) {
+              const manData = (await manRes.json()) as {
+                versionCode?: number;
+                versionName?: string;
+                sha256?: string;
+                builtAt?: string;
+              };
+              if (typeof manData.versionCode === 'number') remoteCode = manData.versionCode;
+              if (typeof manData.versionName === 'string' && manData.versionName) {
+                remoteName = manData.versionName;
+              }
+              if (typeof manData.sha256 === 'string' && /^[a-f0-9]{64}$/i.test(manData.sha256)) {
+                remoteSha256 = manData.sha256.toLowerCase();
+              }
+              if (typeof manData.builtAt === 'string') remoteBuiltAt = manData.builtAt;
+            }
+          } catch {
+            // Optional manifest asset
+          }
+        }
+
+        if (apkAsset) {
+          const result: ResolvedApkRelease = {
+            versionCode: remoteCode,
+            versionName: remoteName,
+            sizeBytes: typeof apkAsset.size === 'number' ? apkAsset.size : null,
+            sha256: remoteSha256,
+            builtAt: remoteBuiltAt,
+            directDownloadReady: true,
+            downloadUrl: '/api/apk/download',
+            fallbackUrl: apkAsset.browser_download_url || GITHUB_RELEASES_FALLBACK_URL,
+            needsRepoPublicOrToken: false,
+            sourceType: 'github-asset',
+            upstreamUrl: ghToken ? apkAsset.url : apkAsset.browser_download_url,
+            ...(ghToken ? { upstreamAuthToken: ghToken } : {}),
+          };
+          cachedApkInfo = { fetchedAt: now, data: result };
+          return result;
+        }
+      } else if (releaseRes.status === 404 || releaseRes.status === 401 || releaseRes.status === 403) {
+        needsRepoPublicOrToken = !ghToken;
+      }
+    } catch {
+      // GitHub unreachable or timeout; return fallback info
+    }
+
+    const fallback: ResolvedApkRelease = {
+      versionCode: localVer.versionCode,
+      versionName: localVer.versionName,
+      sizeBytes: null,
+      sha256: null,
+      builtAt: null,
+      directDownloadReady: false,
+      downloadUrl: '',
+      fallbackUrl: GITHUB_RELEASES_FALLBACK_URL,
+      needsRepoPublicOrToken,
+      sourceType: 'none',
+    };
+    cachedApkInfo = { fetchedAt: now, data: fallback };
+    return fallback;
+  }
+
+  app.get('/api/apk/latest', async (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const info = await resolveLatestApkRelease();
+    res.json({
+      ok: true,
+      versionCode: info.versionCode,
+      versionName: info.versionName,
+      sizeBytes: info.sizeBytes,
+      sha256: info.sha256,
+      builtAt: info.builtAt,
+      directDownloadReady: info.directDownloadReady,
+      downloadUrl: info.downloadUrl,
+      fallbackUrl: info.fallbackUrl,
+      needsRepoPublicOrToken: info.needsRepoPublicOrToken,
+    });
+  });
+
+  app.get('/api/apk/download', async (_req, res) => {
+    const info = await resolveLatestApkRelease();
+    if (!info.directDownloadReady) {
+      res.status(404).json({
+        error: 'Arquivo Selo.apk ainda não disponível diretamente no servidor.',
+        fallbackUrl: info.fallbackUrl,
+      });
+      return;
+    }
+
+    if (info.sourceType === 'local' && info.localFilePath && fs.existsSync(info.localFilePath)) {
+      res.setHeader('Content-Type', 'application/vnd.android.package-archive');
+      res.download(info.localFilePath, 'Selo.apk');
+      return;
+    }
+
+    if (!info.upstreamUrl) {
+      res.status(404).json({ error: 'Origem do APK não configurada.' });
+      return;
+    }
+
+    try {
+      const headers: Record<string, string> = {
+        Accept: 'application/octet-stream',
+        'User-Agent': 'Selo-Relay-Server',
+      };
+      if (info.upstreamAuthToken) {
+        headers.Authorization = `Bearer ${info.upstreamAuthToken}`;
+      }
+      const upstream = await fetch(info.upstreamUrl, {
+        headers,
+        redirect: 'follow',
+        signal: AbortSignal.timeout(60_000),
+      });
+      if (!upstream.ok || !upstream.body) {
+        res.status(502).json({ error: 'Falha ao obter o arquivo Selo.apk no momento.' });
+        return;
+      }
+
+      res.setHeader('Content-Type', 'application/vnd.android.package-archive');
+      res.setHeader('Content-Disposition', 'attachment; filename="Selo.apk"');
+      res.setHeader('Cache-Control', 'no-store');
+      const contentLen = upstream.headers.get('content-length');
+      if (contentLen) {
+        res.setHeader('Content-Length', contentLen);
+      }
+
+      const nodeStream = Readable.fromWeb(
+        upstream.body as unknown as import('stream/web').ReadableStream<Uint8Array>
+      );
+      nodeStream.on('error', () => {
+        if (!res.headersSent) res.status(502).end();
+        else res.end();
+      });
+      nodeStream.pipe(res);
+    } catch {
+      if (!res.headersSent) {
+        res.status(502).json({ error: 'Tempo esgotado ao baixar Selo.apk.' });
+      }
+    }
   });
 
   app.get('/api/youtube/search', async (req, res) => {

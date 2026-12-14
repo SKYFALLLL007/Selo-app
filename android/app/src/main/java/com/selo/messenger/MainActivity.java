@@ -9,6 +9,7 @@ import com.getcapacitor.BridgeActivity;
 public class MainActivity extends BridgeActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        SeloOtaManager.validateSavedPathBeforeLaunch(getApplicationContext());
         super.onCreate(savedInstanceState);
         // Bloqueio nativo de capturas de tela e prévia na troca de aplicativos
         getWindow().setFlags(
@@ -19,6 +20,7 @@ public class MainActivity extends BridgeActivity {
         SeloNativeBridge.isForegroundActive = true;
         SeloNotificationHelper.ensureChannels(getApplicationContext());
         SeloNotificationHelper.resetPendingBadge(getApplicationContext());
+        SeloApkUpdater.cleanupOldCachedApk(getApplicationContext());
         if (this.bridge != null && this.bridge.getWebView() != null) {
             this.bridge.getWebView().addJavascriptInterface(
                 new SeloNativeBridge(this),
@@ -61,5 +63,14 @@ public class MainActivity extends BridgeActivity {
                 null
             )
         );
+    }
+
+    public void dispatchCustomEvent(String eventName, String detailJson) {
+        if (this.bridge == null) return;
+        WebView webView = this.bridge.getWebView();
+        if (webView == null) return;
+        String safeJson = (detailJson == null || detailJson.trim().isEmpty()) ? "{}" : detailJson;
+        String js = "window.dispatchEvent(new CustomEvent('" + eventName + "', { detail: " + safeJson + " }));";
+        webView.post(() -> webView.evaluateJavascript(js, null));
     }
 }

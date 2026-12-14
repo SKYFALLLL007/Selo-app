@@ -10,6 +10,7 @@ import android.webkit.JavascriptInterface;
 import androidx.core.app.ActivityCompat;
 import androidx.core.app.NotificationManagerCompat;
 import androidx.core.content.ContextCompat;
+import org.json.JSONObject;
 
 public class SeloNativeBridge {
     public static final int REQ_POST_NOTIFICATIONS = 9042;
@@ -82,6 +83,42 @@ public class SeloNativeBridge {
     @JavascriptInterface
     public void resetPendingBadge() {
         SeloNotificationHelper.resetPendingBadge(activity.getApplicationContext());
+    }
+
+    @JavascriptInterface
+    public String getAppVersionJson() {
+        Context ctx = activity.getApplicationContext();
+        try {
+            JSONObject obj = new JSONObject();
+            obj.put("versionCode", SeloApkUpdater.getVersionCode(ctx));
+            obj.put("versionName", SeloApkUpdater.getVersionName(ctx));
+            obj.put("otaIndexSha256", SeloOtaManager.getCurrentIndexSha256(ctx));
+            obj.put("otaActive", !SeloOtaManager.getActiveServerPath(ctx).isEmpty());
+            obj.put("canInstallPackages", SeloApkUpdater.canInstallPackages(ctx));
+            return obj.toString();
+        } catch (Exception ignored) {
+            return "{\"versionCode\":3,\"versionName\":\"1.2\"}";
+        }
+    }
+
+    @JavascriptInterface
+    public void checkOtaUpdate(String serverUrl) {
+        SeloOtaManager.checkAndDownload(activity, serverUrl);
+    }
+
+    @JavascriptInterface
+    public void applyOtaUpdateNow() {
+        SeloOtaManager.applyReadyOtaNow(activity);
+    }
+
+    @JavascriptInterface
+    public void downloadAndInstallApk(String downloadUrl, String expectedSha256) {
+        SeloApkUpdater.downloadAndInstall(activity, downloadUrl, expectedSha256);
+    }
+
+    @JavascriptInterface
+    public boolean canInstallApkPackages() {
+        return SeloApkUpdater.canInstallPackages(activity.getApplicationContext());
     }
 
     @JavascriptInterface

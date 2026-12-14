@@ -10,9 +10,11 @@ import {
   Lock,
   LockOpen,
   Moon,
+  RefreshCw,
   Search,
   Server,
   ShieldAlert,
+  Smartphone,
   Sun,
   Type,
   UserX,
@@ -47,6 +49,18 @@ import {
   testSeloServerHealth,
 } from '../lib/serverEndpoint';
 import { VOICE_MASK_OPTIONS } from '../lib/voiceMasking';
+import { SELO_APP_VERSION } from '../lib/appVersion';
+import {
+  applyReadyOtaUpdateNow,
+  formatApkSize,
+  getApkDownloadHref,
+  getInstalledApkInfo,
+  triggerNativeApkInstall,
+  type ApkLatestInfo,
+  type ApkUpdateStatusDetail,
+  type InstalledApkInfo,
+  type OtaStatusDetail,
+} from '../lib/appUpdater';
 
 interface SettingsModalProps {
   appearance: AppearancePreferences;
@@ -63,6 +77,12 @@ interface SettingsModalProps {
   searchable?: boolean;
   onToggleSearchable?: () => void;
   onOpenVault?: () => void;
+  apkLatestInfo?: ApkLatestInfo | null;
+  installedApkInfo?: InstalledApkInfo;
+  otaStatus?: OtaStatusDetail | null;
+  apkUpdateStatus?: ApkUpdateStatusDetail | null;
+  checkingUpdates?: boolean;
+  onCheckUpdates?: () => void;
   onClose: () => void;
 }
 
@@ -81,6 +101,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   searchable = true,
   onToggleSearchable,
   onOpenVault,
+  apkLatestInfo = null,
+  installedApkInfo,
+  otaStatus = null,
+  apkUpdateStatus = null,
+  checkingUpdates = false,
+  onCheckUpdates,
   onClose,
 }) => {
   const [pinMode, setPinMode] = useState<'idle' | 'setup' | 'disable' | 'duress-setup' | 'duress-disable'>('idle');
@@ -1015,6 +1041,105 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </button>
           </div>
         )}
+
+        {/* Android APK & Auto-Updater */}
+        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-4 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <Smartphone className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
+              <span className="text-sm font-semibold text-slate-900 dark:text-white truncate">
+                {isNativeApk ? 'Atualizações do Selo (Android)' : 'Aplicativo Android (APK)'}
+              </span>
+            </div>
+            <span className="text-xs font-mono text-slate-500 dark:text-slate-400 tabular-nums shrink-0">
+              v{isNativeApk ? (installedApkInfo || getInstalledApkInfo()).versionName : apkLatestInfo?.versionName || SELO_APP_VERSION}
+            </span>
+          </div>
+
+          {isNativeApk ? (
+            <div className="space-y-2.5">
+              <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+                O Selo baixa melhorias de interface silenciosamente e permite atualizar o APK por aqui sem perder suas conversas.
+              </p>
+
+              {otaStatus?.status === 'ready' && (
+                <button
+                  type="button"
+                  onClick={() => applyReadyOtaUpdateNow()}
+                  className="w-full min-h-[42px] inline-flex items-center justify-center gap-2 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-sm font-semibold px-4 py-2 cursor-pointer transition-colors"
+                >
+                  <RefreshCw className="w-4 h-4" />
+                  <span>Aplicar atualização rápida agora</span>
+                </button>
+              )}
+
+              {apkLatestInfo &&
+                apkLatestInfo.versionCode > (installedApkInfo || getInstalledApkInfo()).versionCode &&
+                apkLatestInfo.directDownloadReady && (
+                  <button
+                    type="button"
+                    disabled={apkUpdateStatus?.status === 'downloading'}
+                    onClick={() =>
+                      triggerNativeApkInstall(apkLatestInfo.downloadUrl, apkLatestInfo.sha256)
+                    }
+                    className="w-full min-h-[42px] inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 text-white text-sm font-semibold px-4 py-2 cursor-pointer transition-colors"
+                  >
+                    <Download className="w-4 h-4" />
+                    <span>
+                      {apkUpdateStatus?.status === 'downloading'
+                        ? `Baixando v${apkLatestInfo.versionName}... ${apkUpdateStatus.percent ?? 0}%`
+                        : `Atualizar APK para v${apkLatestInfo.versionName}`}
+                    </span>
+                  </button>
+                )}
+
+              {onCheckUpdates && (
+                <button
+                  type="button"
+                  disabled={checkingUpdates || otaStatus?.status === 'checking' || otaStatus?.status === 'downloading'}
+                  onClick={onCheckUpdates}
+                  className="w-full min-h-[42px] inline-flex items-center justify-center gap-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 text-sm font-medium px-4 py-2 cursor-pointer disabled:opacity-50 transition-colors"
+                >
+                  <RefreshCw className={`w-4 h-4 ${checkingUpdates ? 'animate-spin' : ''}`} />
+                  <span>{checkingUpdates ? 'Verificando...' : 'Verificar Atualizações Agora'}</span>
+                </button>
+              )}
+
+              {otaStatus?.status === 'up_to_date' &&
+                (!apkLatestInfo ||
+                  apkLatestInfo.versionCode <= (installedApkInfo || getInstalledApkInfo()).versionCode) && (
+                  <p className="text-xs font-medium text-teal-700 dark:text-teal-400 flex items-center gap-1.5">
+                    <Check className="w-4 h-4 shrink-0" />
+                    <span>Você já está usando a versão mais recente.</span>
+                  </p>
+                )}
+
+              {(otaStatus?.status === 'error' || apkUpdateStatus?.status === 'error' || apkUpdateStatus?.status === 'permission_needed') && (
+                <p className="text-xs font-medium text-amber-700 dark:text-amber-300 leading-relaxed">
+                  {apkUpdateStatus?.error || otaStatus?.error}
+                </p>
+              )}
+            </div>
+          ) : (
+            <div className="space-y-2.5">
+              <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+                {apkLatestInfo?.sizeBytes
+                  ? `Instalador direto para Android · Versão ${apkLatestInfo.versionName} · ${formatApkSize(apkLatestInfo.sizeBytes)}`
+                  : `Instalador para Android · Versão ${apkLatestInfo?.versionName || SELO_APP_VERSION}`}
+              </p>
+              <a
+                href={getApkDownloadHref(apkLatestInfo)}
+                {...(apkLatestInfo?.directDownloadReady
+                  ? { download: 'Selo.apk' }
+                  : { target: '_blank', rel: 'noopener noreferrer' })}
+                className="w-full min-h-[42px] inline-flex items-center justify-center gap-2 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-sm font-semibold px-4 py-2 transition-colors"
+              >
+                <Download className="w-4 h-4" />
+                <span>Baixar Selo para Android (.apk)</span>
+              </a>
+            </div>
+          )}
+        </div>
 
         {/* Source Code Export for GitHub (.zip) */}
         <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-4 space-y-3">

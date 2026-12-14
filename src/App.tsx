@@ -7,6 +7,7 @@ import {
   Check,
   CheckCheck,
   ChevronRight,
+  Download,
   Eraser,
   Eye,
   EyeOff,
@@ -24,11 +25,13 @@ import {
   Phone,
   Play,
   Radio,
+  RefreshCw,
   Search,
   Send,
   ShieldAlert,
   ShieldCheck,
   SlidersHorizontal,
+  Smartphone,
   Square,
   Timer,
   Trash2,
@@ -38,6 +41,20 @@ import {
   WifiOff,
   X,
 } from 'lucide-react';
+import { SELO_APP_VERSION } from './lib/appVersion';
+import {
+  applyReadyOtaUpdateNow,
+  fetchLatestApkInfo,
+  formatApkSize,
+  getApkDownloadHref,
+  getInstalledApkInfo,
+  triggerNativeApkInstall,
+  triggerNativeOtaCheck,
+  type ApkLatestInfo,
+  type ApkUpdateStatusDetail,
+  type InstalledApkInfo,
+  type OtaStatusDetail,
+} from './lib/appUpdater';
 import {
   computeSafetyVerification,
   decryptCompactBinaryPacket,
@@ -286,6 +303,13 @@ export default function App() {
 
   const [isRecordingAudio, setIsRecordingAudio] = useState(false);
   const [recordingSeconds, setRecordingSeconds] = useState(0);
+
+  const [apkLatestInfo, setApkLatestInfo] = useState<ApkLatestInfo | null>(null);
+  const [installedApkInfo] = useState<InstalledApkInfo>(() => getInstalledApkInfo());
+  const [otaStatus, setOtaStatus] = useState<OtaStatusDetail | null>(null);
+  const [apkUpdateStatus, setApkUpdateStatus] = useState<ApkUpdateStatusDetail | null>(null);
+  const [checkingUpdates, setCheckingUpdates] = useState(false);
+  const [updateBannerDismissed, setUpdateBannerDismissed] = useState(false);
 
   const [callState, setCallState] = useState<{
     callId: string;
@@ -1976,6 +2000,68 @@ export default function App() {
     }
   }, [connectionState, isOnline, sendEncryptedMessage, sendSealedMessage]);
 
+  const handleCheckUpdates = useCallback(async () => {
+    setCheckingUpdates(true);
+    try {
+      const latest = await fetchLatestApkInfo();
+      if (latest) {
+        setApkLatestInfo(latest);
+      }
+      if (isNativeCapacitorRuntime()) {
+        triggerNativeOtaCheck();
+      }
+      setUpdateBannerDismissed(false);
+    } finally {
+      setCheckingUpdates(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    const loadApkMeta = async () => {
+      const info = await fetchLatestApkInfo();
+      if (active && info) {
+        setApkLatestInfo(info);
+      }
+    };
+    void loadApkMeta();
+
+    const onServerChanged = () => {
+      void loadApkMeta();
+    };
+    const onOtaStatus = (ev: Event) => {
+      const detail = (ev as CustomEvent<OtaStatusDetail>).detail;
+      if (detail && typeof detail.status === 'string') {
+        setOtaStatus(detail);
+      }
+    };
+    const onApkStatus = (ev: Event) => {
+      const detail = (ev as CustomEvent<ApkUpdateStatusDetail>).detail;
+      if (detail && typeof detail.status === 'string') {
+        setApkUpdateStatus(detail);
+      }
+    };
+
+    window.addEventListener(SERVER_ENDPOINT_CHANGED_EVENT, onServerChanged);
+    window.addEventListener('selo:ota-status', onOtaStatus as EventListener);
+    window.addEventListener('selo:apk-update-status', onApkStatus as EventListener);
+
+    let otaTimer: number | undefined;
+    if (isNativeCapacitorRuntime() && isOnline) {
+      otaTimer = window.setTimeout(() => {
+        triggerNativeOtaCheck();
+      }, 2200);
+    }
+
+    return () => {
+      active = false;
+      if (otaTimer !== undefined) window.clearTimeout(otaTimer);
+      window.removeEventListener(SERVER_ENDPOINT_CHANGED_EVENT, onServerChanged);
+      window.removeEventListener('selo:ota-status', onOtaStatus as EventListener);
+      window.removeEventListener('selo:apk-update-status', onApkStatus as EventListener);
+    };
+  }, [isOnline]);
+
   useEffect(() => {
     threadEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages.length, selectedPeerId, youtubeOpenByPeer]);
@@ -3427,6 +3513,42 @@ export default function App() {
           </div>
 
           <PWAInstallButton />
+
+          {!isNativeCapacitorRuntime() && (
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/70 p-3.5 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Smartphone className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
+                  <span className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+                    App para Android (APK)
+                  </span>
+                </div>
+                <span className="text-xs font-mono text-slate-500 dark:text-slate-400 tabular-nums shrink-0">
+                  v{apkLatestInfo?.versionName || SELO_APP_VERSION}
+                </span>
+              </div>
+              <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                {apkLatestInfo?.sizeBytes
+                  ? `Instalador oficial · Versão ${apkLatestInfo.versionName} · ${formatApkSize(apkLatestInfo.sizeBytes)}`
+                  : `Versão ${apkLatestInfo?.versionName || SELO_APP_VERSION} · Baixe e instale diretamente no seu celular Android.`}
+              </p>
+              <a
+                href={getApkDownloadHref(apkLatestInfo)}
+                {...(apkLatestInfo?.directDownloadReady
+                  ? { download: 'Selo.apk' }
+                  : { target: '_blank', rel: 'noopener noreferrer' })}
+                className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl border border-teal-700/25 bg-teal-700 hover:bg-teal-800 text-white text-sm font-semibold px-4 py-2 transition-colors"
+              >
+                <Download className="w-4 h-4 shrink-0" />
+                <span>Baixar Selo v{apkLatestInfo?.versionName || SELO_APP_VERSION} (.apk)</span>
+              </a>
+              {apkLatestInfo && !apkLatestInfo.directDownloadReady && apkLatestInfo.needsRepoPublicOrToken && (
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                  O download direto abrirá os Lançamentos do GitHub enquanto o repositório estiver privado sem token configurado.
+                </p>
+              )}
+            </div>
+          )}
         </div>
 
         {showSettingsModal && (
@@ -3445,6 +3567,12 @@ export default function App() {
             searchable={searchable}
             onToggleSearchable={() => setSearchable((v) => !v)}
             onOpenVault={() => setShowVaultModal(true)}
+            apkLatestInfo={apkLatestInfo}
+            installedApkInfo={installedApkInfo}
+            otaStatus={otaStatus}
+            apkUpdateStatus={apkUpdateStatus}
+            checkingUpdates={checkingUpdates}
+            onCheckUpdates={() => void handleCheckUpdates()}
             onClose={() => setShowSettingsModal(false)}
           />
         )}
@@ -3547,6 +3675,65 @@ export default function App() {
           </button>
         </nav>
       </header>
+
+      {isNativeCapacitorRuntime() &&
+        !updateBannerDismissed &&
+        (otaStatus?.status === 'ready' ||
+          apkUpdateStatus?.status === 'downloading' ||
+          apkUpdateStatus?.status === 'permission_needed' ||
+          apkUpdateStatus?.status === 'error' ||
+          (apkLatestInfo &&
+            apkLatestInfo.directDownloadReady &&
+            apkLatestInfo.versionCode > installedApkInfo.versionCode)) && (
+          <div className="shrink-0 border-b border-teal-200 dark:border-teal-900/60 bg-teal-50 dark:bg-teal-950/60 px-3 sm:px-4 py-2 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0 flex-1">
+              <RefreshCw className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
+              <p className="text-xs sm:text-sm font-medium text-teal-900 dark:text-teal-100 truncate">
+                {apkUpdateStatus?.status === 'downloading'
+                  ? `Baixando nova versão v${apkLatestInfo?.versionName || ''}... ${apkUpdateStatus.percent ?? 0}%`
+                  : apkUpdateStatus?.status === 'permission_needed' || apkUpdateStatus?.status === 'error'
+                  ? apkUpdateStatus.error
+                  : apkLatestInfo &&
+                    apkLatestInfo.directDownloadReady &&
+                    apkLatestInfo.versionCode > installedApkInfo.versionCode
+                  ? `Nova versão do Selo disponível (v${apkLatestInfo.versionName})`
+                  : 'Atualização rápida pronta para aplicar'}
+              </p>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              {apkLatestInfo &&
+              apkLatestInfo.directDownloadReady &&
+              apkLatestInfo.versionCode > installedApkInfo.versionCode ? (
+                <button
+                  type="button"
+                  disabled={apkUpdateStatus?.status === 'downloading'}
+                  onClick={() =>
+                    triggerNativeApkInstall(apkLatestInfo.downloadUrl, apkLatestInfo.sha256)
+                  }
+                  className="min-h-[34px] rounded-lg bg-teal-700 hover:bg-teal-800 disabled:opacity-60 px-3 py-1 text-xs font-semibold text-white cursor-pointer whitespace-nowrap"
+                >
+                  {apkUpdateStatus?.status === 'downloading' ? 'Baixando...' : 'Atualizar APK'}
+                </button>
+              ) : otaStatus?.status === 'ready' ? (
+                <button
+                  type="button"
+                  onClick={() => applyReadyOtaUpdateNow()}
+                  className="min-h-[34px] rounded-lg bg-teal-700 hover:bg-teal-800 px-3 py-1 text-xs font-semibold text-white cursor-pointer whitespace-nowrap"
+                >
+                  Aplicar agora
+                </button>
+              ) : null}
+              <button
+                type="button"
+                onClick={() => setUpdateBannerDismissed(true)}
+                className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-lg text-teal-700 dark:text-teal-300 hover:bg-teal-100 dark:hover:bg-teal-900/50 cursor-pointer"
+                aria-label="Dispensar aviso de atualização"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        )}
 
       {callState && (
         <VoiceCallBar
@@ -4692,6 +4879,12 @@ export default function App() {
           searchable={searchable}
           onToggleSearchable={() => setSearchable((v) => !v)}
           onOpenVault={() => setShowVaultModal(true)}
+          apkLatestInfo={apkLatestInfo}
+          installedApkInfo={installedApkInfo}
+          otaStatus={otaStatus}
+          apkUpdateStatus={apkUpdateStatus}
+          checkingUpdates={checkingUpdates}
+          onCheckUpdates={() => void handleCheckUpdates()}
           onClose={() => setShowSettingsModal(false)}
         />
       )}
