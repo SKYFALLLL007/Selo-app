@@ -39,10 +39,10 @@ jobs:
           node-version: 22
 
       - name: Instalar Dependencias
-        run: npm install
+        run: npm install --legacy-peer-deps
 
       - name: Compilar Web (Vite)
-        run: npm run build && rm -f dist/selo-codigo-fonte.zip
+        run: npm run build && rm -rf dist/selo-codigo-fonte.zip dist/assets/aistudio
 
       - name: Sincronizar Android (Capacitor)
         run: npx cap sync android
