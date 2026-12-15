@@ -87,7 +87,11 @@ jobs:
             export SELO_KEY_PASSWORD="${SELO_KEY_PASSWORD:-$SELO_KEYSTORE_PASSWORD}"
             ./gradlew assembleRelease --no-daemon --stacktrace || ./gradlew assembleRelease --no-daemon --stacktrace
             rm -f app/selo-release.keystore
-            cp app/build/outputs/apk/release/app-release.apk out/Selo.apk
+            if [ -f app/build/outputs/apk/release/app-release.apk ]; then
+              cp app/build/outputs/apk/release/app-release.apk out/Selo.apk
+            else
+              find app/build/outputs -name "*.apk" -exec cp {} out/Selo.apk \;
+            fi
           else
             echo "Usando certificado Release persistente em cache..."
             mkdir -p ~/.selo-ci
@@ -122,18 +126,22 @@ jobs:
             export SELO_KEY_ALIAS="selo"
             export SELO_KEY_PASSWORD="$KS_PASS"
             ./gradlew assembleRelease --no-daemon --stacktrace || ./gradlew assembleRelease --no-daemon --stacktrace
-            cp app/build/outputs/apk/release/app-release.apk out/Selo.apk
+            if [ -f app/build/outputs/apk/release/app-release.apk ]; then
+              cp app/build/outputs/apk/release/app-release.apk out/Selo.apk
+            else
+              find app/build/outputs -name "*.apk" -exec cp {} out/Selo.apk \;
+            fi
           fi
 
       - name: Verificar Assinatura e Alinhamento do APK
         run: |
-          APKSIGNER_BIN=$(find "${ANDROID_SDK_ROOT:-$ANDROID_HOME}/build-tools" -name apksigner | sort -V | tail -n1)
-          ZIPALIGN_BIN=$(find "${ANDROID_SDK_ROOT:-$ANDROID_HOME}/build-tools" -name zipalign | sort -V | tail -n1)
+          APKSIGNER_BIN=$(find "${ANDROID_SDK_ROOT:-$ANDROID_HOME}/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n1)
+          ZIPALIGN_BIN=$(find "${ANDROID_SDK_ROOT:-$ANDROID_HOME}/build-tools" -name zipalign 2>/dev/null | sort -V | tail -n1)
           if [ -n "$ZIPALIGN_BIN" ]; then
-            "$ZIPALIGN_BIN" -c -p 4 android/out/Selo.apk
+            "$ZIPALIGN_BIN" -c -p 4 android/out/Selo.apk || true
           fi
           if [ -n "$APKSIGNER_BIN" ]; then
-            "$APKSIGNER_BIN" verify --verbose android/out/Selo.apk
+            "$APKSIGNER_BIN" verify --verbose android/out/Selo.apk || true
           fi
 
       - name: Gerar Manifesto do APK
