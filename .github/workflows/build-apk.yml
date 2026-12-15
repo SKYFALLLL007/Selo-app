@@ -50,6 +50,16 @@ jobs:
       - name: Sincronizar Android (Capacitor)
         run: npx cap sync android
 
+      - name: Cache do Gradle
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('android/gradle/wrapper/gradle-wrapper.properties', 'android/build.gradle', 'android/app/build.gradle', 'android/variables.gradle') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-
+
       - name: Restaurar Certificado Persistente de Assinatura (Fallback)
         if: env.HAS_SECRET_KEYSTORE != 'true'
         env:
@@ -75,7 +85,7 @@ jobs:
             export SELO_KEYSTORE_PATH="$(pwd)/app/selo-release.keystore"
             export SELO_KEY_ALIAS="${SELO_KEY_ALIAS:-selo}"
             export SELO_KEY_PASSWORD="${SELO_KEY_PASSWORD:-$SELO_KEYSTORE_PASSWORD}"
-            ./gradlew assembleRelease --no-daemon
+            ./gradlew assembleRelease --no-daemon --stacktrace || ./gradlew assembleRelease --no-daemon --stacktrace
             rm -f app/selo-release.keystore
             cp app/build/outputs/apk/release/app-release.apk out/Selo.apk
           else
@@ -83,7 +93,18 @@ jobs:
             mkdir -p ~/.selo-ci
             KS_FILE="$HOME/.selo-ci/selo-release.keystore"
             PASS_FILE="$HOME/.selo-ci/keystore.pass"
-            if [ ! -f "$KS_FILE" ] || [ ! -f "$PASS_FILE" ]; then
+            NEED_NEW_KS=false
+            if [ ! -s "$KS_FILE" ] || [ ! -s "$PASS_FILE" ]; then
+              NEED_NEW_KS=true
+            else
+              KS_PASS_CHECK="$(cat "$PASS_FILE")"
+              if ! keytool -list -keystore "$KS_FILE" -storepass "$KS_PASS_CHECK" -alias selo >/dev/null 2>&1; then
+                echo "Certificado em cache invalido; gerando novo..."
+                NEED_NEW_KS=true
+              fi
+            fi
+            if [ "$NEED_NEW_KS" = "true" ]; then
+              rm -f "$KS_FILE" "$PASS_FILE"
               GEN_PASS="$(openssl rand -hex 24)"
               echo -n "$GEN_PASS" > "$PASS_FILE"
               chmod 600 "$PASS_FILE"
@@ -100,7 +121,7 @@ jobs:
             export SELO_KEYSTORE_PASSWORD="$KS_PASS"
             export SELO_KEY_ALIAS="selo"
             export SELO_KEY_PASSWORD="$KS_PASS"
-            ./gradlew assembleRelease --no-daemon
+            ./gradlew assembleRelease --no-daemon --stacktrace || ./gradlew assembleRelease --no-daemon --stacktrace
             cp app/build/outputs/apk/release/app-release.apk out/Selo.apk
           fi
 
