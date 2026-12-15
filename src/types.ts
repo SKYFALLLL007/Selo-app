@@ -144,8 +144,7 @@ export type CallSignalKind =
   | 'call:reject'
   | 'call:busy'
   | 'call:relay-fallback'
-  | 'call:audio'
-  | 'call:direct-voice-toggle';
+  | 'call:audio';
 
 export interface IncomingCallSignal {
   callId: string;
@@ -159,7 +158,6 @@ export interface IncomingCallSignal {
     sdpMLineIndex: number | null;
   };
   audioData?: string;
-  directVoiceActive?: boolean;
   timestamp: number;
 }
 

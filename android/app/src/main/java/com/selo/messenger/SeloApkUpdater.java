@@ -3,6 +3,8 @@ package com.selo.messenger;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
+import android.content.pm.Signature;
 import android.net.Uri;
 import android.os.Build;
 import android.provider.Settings;
@@ -10,11 +12,13 @@ import androidx.core.content.FileProvider;
 import androidx.core.content.pm.PackageInfoCompat;
 import java.io.BufferedInputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.security.MessageDigest;
+import java.util.Arrays;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -24,6 +28,11 @@ import org.json.JSONObject;
 public final class SeloApkUpdater {
     private static final ExecutorService EXECUTOR = Executors.newSingleThreadExecutor();
     private static final AtomicBoolean RUNNING = new AtomicBoolean(false);
+    private static final long STALE_APK_AGE_MS = 2L * 60L * 60L * 1000L;
+
+    private static volatile MainActivity pendingActivity = null;
+    private static volatile String pendingDownloadUrl = null;
+    private static volatile String pendingExpectedSha256 = null;
 
     private SeloApkUpdater() {}
 
@@ -54,14 +63,39 @@ public final class SeloApkUpdater {
 
     public static void cleanupOldCachedApk(Context ctx) {
         try {
-            File updatesDir = new File(ctx.getCacheDir(), "updates");
+            File legacyCacheDir = new File(ctx.getCacheDir(), "updates");
+            if (legacyCacheDir.isDirectory()) {
+                File[] legacyFiles = legacyCacheDir.listFiles();
+                if (legacyFiles != null) {
+                    for (File f : legacyFiles) {
+                        f.delete();
+                    }
+                }
+            }
+
+            File updatesDir = new File(ctx.getFilesDir(), "updates");
             if (!updatesDir.isDirectory()) return;
             File[] files = updatesDir.listFiles();
             if (files == null) return;
+            long cutoff = System.currentTimeMillis() - STALE_APK_AGE_MS;
             for (File f : files) {
-                f.delete();
+                if (f.lastModified() < cutoff) {
+                    f.delete();
+                }
             }
         } catch (Exception ignored) {
+        }
+    }
+
+    public static void resumePendingInstallIfPermitted(MainActivity activity) {
+        if (activity == null) return;
+        String url = pendingDownloadUrl;
+        String sha = pendingExpectedSha256;
+        if (url != null && canInstallPackages(activity.getApplicationContext())) {
+            pendingActivity = null;
+            pendingDownloadUrl = null;
+            pendingExpectedSha256 = null;
+            downloadAndInstall(activity, url, sha);
         }
     }
 
@@ -74,6 +108,9 @@ public final class SeloApkUpdater {
         final Context ctx = activity.getApplicationContext();
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !canInstallPackages(ctx)) {
+            pendingActivity = activity;
+            pendingDownloadUrl = downloadUrl;
+            pendingExpectedSha256 = expectedSha256;
             dispatchApkStatus(
                 activity,
                 "permission_needed",
@@ -107,7 +144,7 @@ public final class SeloApkUpdater {
             HttpURLConnection conn = null;
             try {
                 dispatchApkStatus(activity, "downloading", 0, "");
-                File updatesDir = new File(ctx.getCacheDir(), "updates");
+                File updatesDir = new File(ctx.getFilesDir(), "updates");
                 if (!updatesDir.exists()) {
                     updatesDir.mkdirs();
                 }
@@ -149,6 +186,7 @@ public final class SeloApkUpdater {
                             dispatchApkStatus(activity, "downloading", pct, "");
                         }
                     }
+                    fos.getFD().sync();
                 }
 
                 String actualSha = toHex(md.digest());
@@ -166,9 +204,21 @@ public final class SeloApkUpdater {
                     return;
                 }
 
-                if (!apkFile.isFile() || apkFile.length() < 100_000L) {
+                if (!apkFile.isFile() || apkFile.length() < 100_000L || !hasZipMagicHeader(apkFile)) {
                     apkFile.delete();
-                    dispatchApkStatus(activity, "error", 0, "Arquivo Selo.apk baixado está incompleto.");
+                    dispatchApkStatus(
+                        activity,
+                        "error",
+                        0,
+                        "Arquivo Selo.apk baixado está corrompido ou incompleto."
+                    );
+                    return;
+                }
+
+                String validationError = validateInstallableApk(ctx, apkFile);
+                if (validationError != null) {
+                    apkFile.delete();
+                    dispatchApkStatus(activity, "error", 0, validationError);
                     return;
                 }
 
@@ -182,8 +232,11 @@ public final class SeloApkUpdater {
                 Intent installIntent = new Intent(Intent.ACTION_VIEW);
                 installIntent.setDataAndType(apkUri, "application/vnd.android.package-archive");
                 installIntent.addFlags(
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION |
+                    Intent.FLAG_ACTIVITY_NEW_TASK |
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP
                 );
+                installIntent.putExtra(Intent.EXTRA_NOT_UNKNOWN_SOURCE, true);
                 activity.runOnUiThread(() -> {
                     try {
                         activity.startActivity(installIntent);
@@ -209,6 +262,83 @@ public final class SeloApkUpdater {
                 RUNNING.set(false);
             }
         });
+    }
+
+    private static boolean hasZipMagicHeader(File file) {
+        try (FileInputStream fis = new FileInputStream(file)) {
+            byte[] header = new byte[4];
+            if (fis.read(header) != 4) return false;
+            return (
+                header[0] == 0x50 &&
+                header[1] == 0x4B &&
+                header[2] == 0x03 &&
+                header[3] == 0x04
+            );
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private static String validateInstallableApk(Context ctx, File apkFile) {
+        try {
+            PackageManager pm = ctx.getPackageManager();
+            int flags = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                ? PackageManager.GET_SIGNING_CERTIFICATES
+                : PackageManager.GET_SIGNATURES;
+
+            PackageInfo archiveInfo = pm.getPackageArchiveInfo(apkFile.getAbsolutePath(), flags);
+            if (archiveInfo == null) {
+                return "O arquivo Selo.apk baixado não pôde ser lido pelo sistema Android.";
+            }
+            if (!ctx.getPackageName().equals(archiveInfo.packageName)) {
+                return "O pacote baixado não pertence ao Selo (" + archiveInfo.packageName + ").";
+            }
+
+            long archiveCode = PackageInfoCompat.getLongVersionCode(archiveInfo);
+            long installedCode = getVersionCode(ctx);
+            if (archiveCode < installedCode) {
+                return "O APK baixado é mais antigo (v" + archiveCode + ") que o instalado.";
+            }
+
+            PackageInfo installedInfo = pm.getPackageInfo(ctx.getPackageName(), flags);
+            if (!hasMatchingSigningCertificate(installedInfo, archiveInfo)) {
+                return "A assinatura deste APK difere da versão instalada. Exporte seu cofre (.selo), desinstale o Selo antigo e instale o novo APK.";
+            }
+            return null;
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private static boolean hasMatchingSigningCertificate(PackageInfo installed, PackageInfo archive) {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                if (installed.signingInfo == null || archive.signingInfo == null) return true;
+                Signature[] instSigs = installed.signingInfo.getApkContentsSigners();
+                Signature[] archSigs = archive.signingInfo.getApkContentsSigners();
+                if (instSigs == null || archSigs == null || instSigs.length == 0 || archSigs.length == 0) {
+                    return true;
+                }
+                for (Signature a : archSigs) {
+                    for (Signature b : instSigs) {
+                        if (Arrays.equals(a.toByteArray(), b.toByteArray())) return true;
+                    }
+                }
+                return false;
+            } else {
+                if (installed.signatures == null || archive.signatures == null) return true;
+                for (Signature a : archive.signatures) {
+                    for (Signature b : installed.signatures) {
+                        if (Arrays.equals(a.toByteArray(), b.toByteArray())) return true;
+                    }
+                }
+                return installed.signatures.length == 0 || archive.signatures.length == 0;
+            }
+        } catch (Exception ignored) {
+            return true;
+        }
     }
 
     private static HttpURLConnection openFollowingRedirects(String rawUrl, int maxRedirects)

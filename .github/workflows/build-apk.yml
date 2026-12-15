@@ -50,7 +50,16 @@ jobs:
       - name: Sincronizar Android (Capacitor)
         run: npx cap sync android
 
-      - name: Compilar APK
+      - name: Restaurar Certificado Persistente de Assinatura (Fallback)
+        if: env.HAS_SECRET_KEYSTORE != 'true'
+        env:
+          HAS_SECRET_KEYSTORE: ${{ secrets.SELO_KEYSTORE_BASE64 != '' }}
+        uses: actions/cache@v4
+        with:
+          path: ~/.selo-ci
+          key: selo-release-keystore-v1
+
+      - name: Compilar e Assinar APK Release
         env:
           KEYSTORE_B64: ${{ secrets.SELO_KEYSTORE_BASE64 }}
           SELO_KEYSTORE_PASSWORD: ${{ secrets.SELO_KEYSTORE_PASSWORD }}
@@ -61,7 +70,7 @@ jobs:
           chmod +x gradlew
           mkdir -p out
           if [ -n "$KEYSTORE_B64" ] && [ -n "$SELO_KEYSTORE_PASSWORD" ]; then
-            echo "Assinando versao Release com o certificado do Selo..."
+            echo "Assinando versao Release com o certificado dos Secrets..."
             echo "$KEYSTORE_B64" | tr -d '[:space:]' | base64 -d > app/selo-release.keystore
             export SELO_KEYSTORE_PATH="$(pwd)/app/selo-release.keystore"
             export SELO_KEY_ALIAS="${SELO_KEY_ALIAS:-selo}"
@@ -70,9 +79,40 @@ jobs:
             rm -f app/selo-release.keystore
             cp app/build/outputs/apk/release/app-release.apk out/Selo.apk
           else
-            echo "Gerando APK de teste (sem certificado nos Secrets)..."
-            ./gradlew assembleDebug --no-daemon
-            cp app/build/outputs/apk/debug/app-debug.apk out/Selo.apk
+            echo "Usando certificado Release persistente em cache..."
+            mkdir -p ~/.selo-ci
+            KS_FILE="$HOME/.selo-ci/selo-release.keystore"
+            PASS_FILE="$HOME/.selo-ci/keystore.pass"
+            if [ ! -f "$KS_FILE" ] || [ ! -f "$PASS_FILE" ]; then
+              GEN_PASS="$(openssl rand -hex 24)"
+              echo -n "$GEN_PASS" > "$PASS_FILE"
+              chmod 600 "$PASS_FILE"
+              keytool -genkeypair -v \
+                -keystore "$KS_FILE" \
+                -alias selo \
+                -keyalg RSA -keysize 2048 -validity 10000 \
+                -storepass "$GEN_PASS" \
+                -keypass "$GEN_PASS" \
+                -dname "CN=Selo, O=Selo, C=BR"
+            fi
+            KS_PASS="$(cat "$PASS_FILE")"
+            export SELO_KEYSTORE_PATH="$KS_FILE"
+            export SELO_KEYSTORE_PASSWORD="$KS_PASS"
+            export SELO_KEY_ALIAS="selo"
+            export SELO_KEY_PASSWORD="$KS_PASS"
+            ./gradlew assembleRelease --no-daemon
+            cp app/build/outputs/apk/release/app-release.apk out/Selo.apk
+          fi
+
+      - name: Verificar Assinatura e Alinhamento do APK
+        run: |
+          APKSIGNER_BIN=$(find "${ANDROID_SDK_ROOT:-$ANDROID_HOME}/build-tools" -name apksigner | sort -V | tail -n1)
+          ZIPALIGN_BIN=$(find "${ANDROID_SDK_ROOT:-$ANDROID_HOME}/build-tools" -name zipalign | sort -V | tail -n1)
+          if [ -n "$ZIPALIGN_BIN" ]; then
+            "$ZIPALIGN_BIN" -c -p 4 android/out/Selo.apk
+          fi
+          if [ -n "$APKSIGNER_BIN" ]; then
+            "$APKSIGNER_BIN" verify --verbose android/out/Selo.apk
           fi
 
       - name: Gerar Manifesto do APK
@@ -84,8 +124,8 @@ jobs:
           BUILT_AT=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
           cat <<EOF > android/out/apk-manifest.json
           {
-            "versionCode": ${V_CODE:-3},
-            "versionName": "${V_NAME:-1.2}",
+            "versionCode": ${V_CODE:-4},
+            "versionName": "${V_NAME:-1.3}",
             "sha256": "${SHA256}",
             "sizeBytes": ${SIZE},
             "fileName": "Selo.apk",
@@ -106,7 +146,7 @@ jobs:
           V_NAME=$(grep -m1 'versionName' android/app/build.gradle | sed -E 's/.*["'\'']([^"'\'']+)["'\''].*/\1/' | tr -d '\r')
           if gh release view latest-apk >/dev/null 2>&1; then
             gh release upload latest-apk android/out/Selo.apk android/out/apk-manifest.json --clobber
-            gh release edit latest-apk --title "Selo Android v${V_NAME:-1.2}" --notes "Instalador oficial do Selo para Android (v${V_NAME:-1.2})."
+            gh release edit latest-apk --title "Selo Android v${V_NAME:-1.3}" --notes "Instalador oficial do Selo para Android (v${V_NAME:-1.3})."
           else
-            gh release create latest-apk android/out/Selo.apk android/out/apk-manifest.json --title "Selo Android v${V_NAME:-1.2}" --notes "Instalador oficial do Selo para Android (v${V_NAME:-1.2})."
+            gh release create latest-apk android/out/Selo.apk android/out/apk-manifest.json --title "Selo Android v${V_NAME:-1.3}" --notes "Instalador oficial do Selo para Android (v${V_NAME:-1.3})."
           fi

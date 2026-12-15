@@ -1,7 +1,7 @@
 import type { VoiceMaskPreset } from '../types';
 
 export type ThemeMode = 'light' | 'dark';
-export type FontScale = 'normal' | 'large' | 'xlarge';
+export type FontScale = 'normal' | 'large';
 
 export interface AppearancePreferences {
   theme: ThemeMode;
@@ -27,7 +27,9 @@ export function loadAppearancePreferences(): AppearancePreferences {
   try {
     const raw = localStorage.getItem(PREFS_KEY);
     if (!raw) return DEFAULT_PREFS;
-    const parsed = JSON.parse(raw) as Partial<AppearancePreferences>;
+    const parsed = JSON.parse(raw) as Omit<Partial<AppearancePreferences>, 'fontScale'> & {
+      fontScale?: string;
+    };
     const validVoiceMask =
       parsed.voiceMask === 'neutro' ||
       parsed.voiceMask === 'grave' ||
@@ -38,7 +40,7 @@ export function loadAppearancePreferences(): AppearancePreferences {
       theme: parsed.theme === 'dark' ? 'dark' : 'light',
       fontScale:
         parsed.fontScale === 'large' || parsed.fontScale === 'xlarge'
-          ? parsed.fontScale
+          ? 'large'
           : 'normal',
       antiScreenshot: parsed.antiScreenshot !== false,
       stripMetadata: parsed.stripMetadata !== false,
@@ -73,6 +75,6 @@ export function applyAppearancePreferences(prefs: AppearancePreferences): void {
     root.classList.remove('selo-anti-screenshot');
   }
 
-  const rootPx = prefs.fontScale === 'xlarge' ? '20px' : prefs.fontScale === 'large' ? '18px' : '16px';
+  const rootPx = prefs.fontScale === 'large' ? '20px' : '16px';
   root.style.fontSize = rootPx;
 }

@@ -1,7 +1,6 @@
 import React, { useState } from 'react';
 import {
   Archive,
-  AudioWaveform,
   Bell,
   Check,
   Download,
@@ -48,7 +47,6 @@ import {
   saveCustomServerUrl,
   testSeloServerHealth,
 } from '../lib/serverEndpoint';
-import { VOICE_MASK_OPTIONS } from '../lib/voiceMasking';
 import { SELO_APP_VERSION } from '../lib/appVersion';
 import {
   applyReadyOtaUpdateNow,
@@ -366,12 +364,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <Type className="w-4 h-4 text-teal-700 dark:text-teal-400" />
             <span>Tamanho da Letra</span>
           </span>
-          <div className="grid grid-cols-3 gap-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 p-1">
+          <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 p-1">
             {(
               [
                 { id: 'normal', label: 'Padrão' },
                 { id: 'large', label: 'Grande' },
-                { id: 'xlarge', label: 'Extra Grande' },
               ] as const
             ).map((opt) => (
               <button
@@ -481,39 +478,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           >
             {appearance.sealedSender !== false ? 'Ativo' : 'Desativado'}
           </button>
-        </div>
-
-        {/* Local Voice Masking */}
-        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-3.5 space-y-2.5">
-          <div className="flex items-center gap-2">
-            <AudioWaveform className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
-            <div className="min-w-0">
-              <p className="text-sm font-semibold text-slate-900 dark:text-white">Camuflagem de Voz Local</p>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                Altera timbre e formantes no próprio aparelho antes de cifrar áudios e chamadas
-              </p>
-            </div>
-          </div>
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
-            {VOICE_MASK_OPTIONS.map((opt) => {
-              const active = (appearance.voiceMask ?? 'off') === opt.id;
-              return (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() => onChangeAppearance({ ...appearance, voiceMask: opt.id })}
-                  title={opt.description}
-                  className={`min-h-[38px] rounded-lg border px-2 text-xs font-medium cursor-pointer transition-colors ${
-                    active
-                      ? 'border-teal-700 bg-teal-700 text-white'
-                      : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200'
-                  }`}
-                >
-                  {opt.shortLabel}
-                </button>
-              );
-            })}
-          </div>
         </div>
 
         {/* Blind Push (App Closed / Background) */}
@@ -1139,27 +1103,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </a>
             </div>
           )}
-        </div>
-
-        {/* Source Code Export for GitHub (.zip) */}
-        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-4 space-y-3">
-          <div className="flex items-center gap-2">
-            <Download className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
-            <span className="text-sm font-semibold text-slate-900 dark:text-white">
-              Código-Fonte do Aplicativo (.zip)
-            </span>
-          </div>
-          <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-            Baixe o pacote ZIP completo com todo o código do Selo (React + TypeScript + Vite + Servidor) pronto para enviar ao seu GitHub ou guardar no seu celular.
-          </p>
-          <a
-            href="/selo-codigo-fonte.zip"
-            download="selo-codigo-fonte.zip"
-            className="w-full min-h-[42px] inline-flex items-center justify-center gap-2 rounded-xl bg-slate-900 dark:bg-slate-800 hover:bg-slate-800 dark:hover:bg-slate-700 text-white text-sm font-medium px-4 py-2 transition-colors"
-          >
-            <Download className="w-4 h-4" />
-            <span>Baixar Projeto Completo (.zip)</span>
-          </a>
         </div>
       </div>
     </div>

@@ -22,7 +22,6 @@ import {
   MoreVertical,
   PackageCheck,
   Paperclip,
-  Phone,
   Play,
   Radio,
   RefreshCw,
@@ -168,6 +167,7 @@ import { PinLockScreen } from './components/PinLockScreen';
 import { ProtectionSeal } from './components/ProtectionSeal';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { SafetyVerifyModal } from './components/SafetyVerifyModal';
+import { SeloVoiceIcon, SeloVoiceOffIcon } from './components/SeloVoiceIcons';
 import { SendSealedPhotoModal } from './components/SendSealedPhotoModal';
 import { SettingsModal } from './components/SettingsModal';
 import { VaultModal } from './components/VaultModal';
@@ -319,16 +319,8 @@ export default function App() {
     startedAt: number | null;
     isMuted: boolean;
     transportMode?: 'p2p' | 'relay';
-    isDirectVoice?: boolean;
   } | null>(null);
   const [callDurationSec, setCallDurationSec] = useState(0);
-
-  const [directVoiceByPeerId, setDirectVoiceByPeerId] = useState<Record<string, boolean>>({});
-  const [peerDirectVoiceByPeerId, setPeerDirectVoiceByPeerId] = useState<Record<string, boolean>>({});
-  const directVoiceByPeerIdRef = useRef<Record<string, boolean>>({});
-  directVoiceByPeerIdRef.current = directVoiceByPeerId;
-  const peerDirectVoiceByPeerIdRef = useRef<Record<string, boolean>>({});
-  peerDirectVoiceByPeerIdRef.current = peerDirectVoiceByPeerId;
 
   const isOnline = useOnlineStatus();
   const threadEndRef = useRef<HTMLDivElement>(null);
@@ -360,10 +352,7 @@ export default function App() {
     peerName: string;
     status: VoiceCallStatus;
     remoteOfferSdp?: string;
-    isDirectVoice?: boolean;
   } | null>(null);
-  const handleStartVoiceCallRef = useRef<((isDirectVoice?: boolean) => Promise<void>) | null>(null);
-  const handleAcceptVoiceCallRef = useRef<((isDirectVoice?: boolean) => Promise<void>) | null>(null);
   const hiddenAtRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -518,7 +507,7 @@ export default function App() {
   }, []);
 
   const upsertContact = useCallback(
-    (contact: Contact) => {
+    (contact: Contact, switchToChat = true) => {
       unrevokePeerIds([contact.peerId, contact.theirAliasId]);
       setContacts((prev) => {
         const idx = prev.findIndex((c) => c.peerId === contact.peerId);
@@ -534,18 +523,20 @@ export default function App() {
                       fingerprint: contact.fingerprint,
                       safetyDigits: contact.safetyDigits,
                       safetySymbols: contact.safetySymbols,
-                      source: contact.source,
-                      myLocalIdentity: contact.myLocalIdentity || item.myLocalIdentity,
-                      myAliasId: contact.myAliasId || item.myAliasId,
-                      theirAliasId: contact.theirAliasId || item.theirAliasId,
+                      source: item.source || contact.source,
+                      myLocalIdentity: item.myLocalIdentity || contact.myLocalIdentity,
+                      myAliasId: item.myAliasId || contact.myAliasId,
+                      theirAliasId: item.theirAliasId || contact.theirAliasId,
                     }
                   : item
               );
         contactsRef.current = next;
         return next;
       });
-      setSelectedPeerId(contact.peerId);
-      setActiveView('chats');
+      if (switchToChat) {
+        setSelectedPeerId(contact.peerId);
+        setActiveView('chats');
+      }
     },
     [unrevokePeerIds]
   );
@@ -1199,18 +1190,22 @@ export default function App() {
     const safety = await computeSafetyVerification(myId.publicKeyJwk, req.fromPublicKeyJwk);
 
     if (req.type === 'relay:accept') {
-      upsertContact({
-        peerId: derived.peerId,
-        displayName: req.fromName,
-        publicKeyJwk: req.fromPublicKeyJwk,
-        fingerprint: derived.fingerprint,
-        safetyDigits: safety.digits,
-        safetySymbols: safety.symbols,
-        verified: false,
-        source: 'local-network',
-        addedAt: Date.now(),
-        myAliasId: generateDisposableMailboxId(),
-      });
+      const existing = contactsRef.current.find((c) => c.peerId === derived.peerId);
+      upsertContact(
+        {
+          peerId: derived.peerId,
+          displayName: req.fromName,
+          publicKeyJwk: req.fromPublicKeyJwk,
+          fingerprint: derived.fingerprint,
+          safetyDigits: safety.digits,
+          safetySymbols: safety.symbols,
+          verified: existing?.verified ?? false,
+          source: 'local-network',
+          addedAt: existing?.addedAt ?? Date.now(),
+          myAliasId: existing?.myAliasId || generateDisposableMailboxId(),
+        },
+        !existing
+      );
       return;
     }
 
@@ -1267,7 +1262,6 @@ export default function App() {
         sdpMLineIndex: number | null;
       };
       audioData?: string;
-      directVoiceActive?: boolean;
     }) => boolean
   >(() => false);
 
@@ -1604,31 +1598,6 @@ export default function App() {
       );
       if (!known) return;
 
-      if (sig.signalType === 'call:direct-voice-toggle') {
-        const isActive = Boolean(sig.directVoiceActive);
-        setPeerDirectVoiceByPeerId((prev) => ({
-          ...prev,
-          [known.peerId]: isActive,
-        }));
-
-        if (isActive) {
-          const ourActive = Boolean(directVoiceByPeerIdRef.current[known.peerId]);
-          if (ourActive && !activeCallRef.current) {
-            // Both contacts have Direct Voice active!
-            // Deterministic tie-breaker: smaller peerId initiates the call offer
-            if (identityRef.current && identityRef.current.peerId < known.peerId) {
-              void handleStartVoiceCallRef.current?.(true);
-            }
-          }
-        } else {
-          // Contact deactivated direct voice
-          if (activeCallRef.current?.isDirectVoice && activeCallRef.current.peerId === known.peerId) {
-            cleanupVoiceCall();
-          }
-        }
-        return;
-      }
-
       if (sig.signalType === 'call:offer') {
         if (!sig.sdp) return;
         if (activeCallRef.current) {
@@ -1641,10 +1610,6 @@ export default function App() {
           return;
         }
 
-        const bothDirectVoiceActive =
-          Boolean(directVoiceByPeerIdRef.current[known.peerId]) &&
-          Boolean(peerDirectVoiceByPeerIdRef.current[known.peerId]);
-
         pendingIceRef.current = [];
         callMutedRef.current = false;
         activeCallRef.current = {
@@ -1653,7 +1618,6 @@ export default function App() {
           peerName: known.displayName,
           status: 'incoming',
           remoteOfferSdp: sig.sdp,
-          isDirectVoice: bothDirectVoiceActive,
         };
         setCallState({
           callId: sig.callId,
@@ -1662,16 +1626,7 @@ export default function App() {
           status: 'incoming',
           startedAt: null,
           isMuted: false,
-          isDirectVoice: bothDirectVoiceActive,
         });
-
-        if (bothDirectVoiceActive) {
-          // Both contacts activated direct voice: auto-answer without ringing!
-          setTimeout(() => {
-            void handleAcceptVoiceCallRef.current?.(true);
-          }, 35);
-          return;
-        }
 
         notifyIfNeeded(
           known.displayName,
@@ -1996,6 +1951,7 @@ export default function App() {
 
   useEffect(() => {
     setShowDisappearMenu(false);
+    setShowChatManageMenu(false);
   }, [selectedPeerId]);
 
   useEffect(() => {
@@ -2978,6 +2934,7 @@ export default function App() {
   const handleSetDisappearTimer = async (durationMs: number) => {
     if (!identity || !activeContact) return;
     setShowDisappearMenu(false);
+    setShowChatManageMenu(false);
     const peerId = activeContact.peerId;
     contactsRef.current = contactsRef.current.map((c) =>
       c.peerId === peerId ? { ...c, disappearAfterMs: durationMs } : c
@@ -3025,7 +2982,7 @@ export default function App() {
     });
   };
 
-  const handleStartVoiceCall = async (isDirectVoice = false) => {
+  const handleStartVoiceCall = async () => {
     if (!identity || !activeContact || activeCallRef.current) return;
     if (connectionState !== 'connected') {
       setComposerError('Conecte-se à Rede Local para fazer ligação de voz criptografada.');
@@ -3075,7 +3032,6 @@ export default function App() {
         peerId: targetPeerId,
         peerName: targetName,
         status: 'outgoing',
-        isDirectVoice: Boolean(isDirectVoice),
       };
       setCallState({
         callId,
@@ -3084,7 +3040,6 @@ export default function App() {
         status: 'outgoing',
         startedAt: null,
         isMuted: false,
-        isDirectVoice: Boolean(isDirectVoice),
       });
 
       const pc = createVoicePeerConnection(callId, targetRoutingId, maskedStream, fromAlias);
@@ -3109,9 +3064,8 @@ export default function App() {
       setComposerError('Permita o uso do microfone para fazer ligações de voz.');
     }
   };
-  handleStartVoiceCallRef.current = handleStartVoiceCall;
 
-  const handleAcceptVoiceCall = async (isDirectVoice = false) => {
+  const handleAcceptVoiceCall = async () => {
     const active = activeCallRef.current;
     if (!active || active.status !== 'incoming' || !active.remoteOfferSdp) return;
     if (acceptingCallIdRef.current === active.callId) return;
@@ -3153,13 +3107,9 @@ export default function App() {
       voiceMaskPipelineRef.current = maskPipeline;
       const maskedStream = maskPipeline.maskedStream;
 
-      const directMode = isDirectVoice || Boolean(active.isDirectVoice);
       active.status = 'connecting';
-      active.isDirectVoice = directMode;
       setCallState((prev) =>
-        prev && prev.callId === active.callId
-          ? { ...prev, status: 'connecting', isDirectVoice: directMode }
-          : prev
+        prev && prev.callId === active.callId ? { ...prev, status: 'connecting' } : prev
       );
 
       const pc = createVoicePeerConnection(active.callId, targetRoutingId, maskedStream, fromAlias);
@@ -3203,7 +3153,6 @@ export default function App() {
       }
     }
   };
-  handleAcceptVoiceCallRef.current = handleAcceptVoiceCall;
 
   const handleRejectVoiceCall = () => {
     const active = activeCallRef.current;
@@ -3228,58 +3177,8 @@ export default function App() {
         fromAliasId: contact?.myLocalIdentity?.peerId || contact?.myAliasId,
         signalType: 'call:hangup',
       });
-      if (active.isDirectVoice) {
-        setDirectVoiceByPeerId((prev) => ({ ...prev, [active.peerId]: false }));
-        sendCallSignalRef.current({
-          callId: crypto.randomUUID(),
-          toPeerId: contact?.theirAliasId || active.peerId,
-          fromAliasId: contact?.myLocalIdentity?.peerId || contact?.myAliasId,
-          signalType: 'call:direct-voice-toggle',
-          directVoiceActive: false,
-        });
-      }
     }
     cleanupVoiceCall();
-  };
-
-  const handleToggleDirectVoice = (targetPeerId?: string) => {
-    const contact = targetPeerId
-      ? contactsRef.current.find((c) => c.peerId === targetPeerId)
-      : activeContact;
-    if (!contact) return;
-    const peerId = contact.peerId;
-
-    if (connectionState !== 'connected') {
-      setComposerError('Conecte-se à Rede Local para usar a Voz Direta.');
-      return;
-    }
-
-    const currentLocal = Boolean(directVoiceByPeerId[peerId]);
-    const nextLocal = !currentLocal;
-
-    setDirectVoiceByPeerId((prev) => ({ ...prev, [peerId]: nextLocal }));
-
-    const targetRoutingId = contact.theirAliasId || contact.peerId;
-    const fromAlias = contact.myLocalIdentity?.peerId || contact.myAliasId;
-
-    sendCallSignalRef.current({
-      callId: crypto.randomUUID(),
-      toPeerId: targetRoutingId,
-      fromAliasId: fromAlias,
-      signalType: 'call:direct-voice-toggle',
-      directVoiceActive: nextLocal,
-    });
-
-    if (!nextLocal) {
-      if (activeCallRef.current?.isDirectVoice && activeCallRef.current.peerId === peerId) {
-        handleHangupVoiceCall();
-      }
-    } else {
-      const peerIsActive = Boolean(peerDirectVoiceByPeerIdRef.current[peerId]);
-      if (peerIsActive && !activeCallRef.current) {
-        void handleStartVoiceCall(true);
-      }
-    }
   };
 
   const handleToggleCallMute = () => {
@@ -3852,13 +3751,10 @@ export default function App() {
           durationSec={callDurationSec}
           isMuted={callState.isMuted}
           transportMode={callState.transportMode}
-          voiceMask={appearance.voiceMask ?? 'off'}
-          isDirectVoice={Boolean(callState.isDirectVoice)}
-          onAccept={() => void handleAcceptVoiceCall(Boolean(callState.isDirectVoice))}
+          onAccept={() => void handleAcceptVoiceCall()}
           onReject={handleRejectVoiceCall}
           onHangup={handleHangupVoiceCall}
           onToggleMute={handleToggleCallMute}
-          onCycleVoiceMask={handleCycleVoiceMask}
         />
       )}
 
@@ -4283,13 +4179,6 @@ export default function App() {
               onlinePeers[activeContact.peerId] ||
                 (activeContact.theirAliasId && onlinePeers[activeContact.theirAliasId])
             );
-            const isLocalDirectVoiceOn = Boolean(directVoiceByPeerId[activeContact.peerId]);
-            const isPeerDirectVoiceOn = Boolean(peerDirectVoiceByPeerId[activeContact.peerId]);
-            const isDirectVoiceConnected = Boolean(
-              callState?.isDirectVoice &&
-                callState?.status === 'connected' &&
-                callState?.peerId === activeContact.peerId
-            );
             const activeVoiceMask = appearance.voiceMask ?? 'off';
             const activeMaskOption =
               VOICE_MASK_OPTIONS.find((opt) => opt.id === activeVoiceMask) ?? VOICE_MASK_OPTIONS[0];
@@ -4348,144 +4237,42 @@ export default function App() {
                   </div>
                 </div>
 
-                <div className="flex items-center gap-1 sm:gap-2 shrink-0">
+                <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
                   <button
                     type="button"
-                    onClick={() => void handleStartVoiceCall()}
-                    disabled={connectionState !== 'connected' || Boolean(callState)}
+                    onClick={() => {
+                      if (callState) {
+                        if (callState.status === 'incoming') {
+                          handleRejectVoiceCall();
+                        } else {
+                          handleHangupVoiceCall();
+                        }
+                      } else {
+                        void handleStartVoiceCall();
+                      }
+                    }}
+                    disabled={!callState && connectionState !== 'connected'}
+                    aria-label={callState ? 'Encerrar ligação de voz' : 'Iniciar ligação de voz'}
                     title={
-                      connectionState !== 'connected'
+                      callState
+                        ? 'Encerrar chamada de voz'
+                        : connectionState !== 'connected'
                         ? 'Conecte-se à Rede Local para ligar por voz'
-                        : 'Ligação de voz criptografada ponto a ponto'
+                        : 'Chamada de voz criptografada Selo'
                     }
-                    className="min-h-[40px] inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-2 sm:px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer whitespace-nowrap"
-                  >
-                    <Phone className="w-4 h-4 text-teal-700 dark:text-teal-400" />
-                    <span className="hidden lg:inline">Ligar</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => handleToggleDirectVoice()}
-                    disabled={connectionState !== 'connected'}
-                    title={
-                      connectionState !== 'connected'
-                        ? 'Conecte-se à Rede Local para usar a Voz Direta'
-                        : isDirectVoiceConnected
-                        ? 'Voz Direta conectada em tempo real. Clique para desligar.'
-                        : isLocalDirectVoiceOn
-                        ? `Voz Direta ativada. Aguardando ${activeContact.displayName} também ativar...`
-                        : isPeerDirectVoiceOn
-                        ? `${activeContact.displayName} ativou a Voz Direta! Clique para abrir o áudio instantaneamente.`
-                        : 'Ative a Voz Direta. Quando ambos ativarem, o áudio conecta automaticamente.'
-                    }
-                    className={`min-h-[40px] inline-flex items-center gap-1.5 rounded-xl border px-2 sm:px-3 py-1.5 text-xs font-semibold transition-all cursor-pointer whitespace-nowrap ${
-                      isDirectVoiceConnected
-                        ? 'border-emerald-500 bg-emerald-600 text-white shadow-sm ring-2 ring-emerald-500/20'
-                        : isLocalDirectVoiceOn
-                        ? 'border-teal-500 bg-teal-50 text-teal-800 dark:bg-teal-950/60 dark:text-teal-200 animate-pulse'
-                        : isPeerDirectVoiceOn
-                        ? 'border-amber-400 bg-amber-50 text-amber-800 dark:bg-amber-950/60 dark:text-amber-200 shadow-sm'
-                        : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700'
+                    className={`min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-xl border px-2.5 py-1.5 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                      callState
+                        ? 'border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-950/50 text-slate-800 dark:text-slate-100 hover:bg-red-100 dark:hover:bg-red-900/50'
+                        : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-teal-700 dark:text-teal-400 hover:bg-slate-50 dark:hover:bg-slate-700'
                     }`}
                   >
-                    <Radio
-                      className={`w-4 h-4 ${
-                        isDirectVoiceConnected
-                          ? 'text-white'
-                          : isLocalDirectVoiceOn
-                          ? 'text-teal-600 dark:text-teal-400'
-                          : isPeerDirectVoiceOn
-                          ? 'text-amber-600 dark:text-amber-400'
-                          : 'text-slate-500 dark:text-slate-400'
-                      }`}
-                    />
-                    <span className="hidden sm:inline">
-                      {isDirectVoiceConnected
-                        ? 'Voz Direta Ativa'
-                        : isLocalDirectVoiceOn
-                        ? 'Voz Direta (Aguardando)'
-                        : isPeerDirectVoiceOn
-                        ? 'Conectar Voz Direta'
-                        : 'Voz Direta'}
-                    </span>
-                    <span className="sm:hidden">
-                      {isDirectVoiceConnected
-                        ? 'Voz'
-                        : isLocalDirectVoiceOn
-                        ? 'Voz...'
-                        : isPeerDirectVoiceOn
-                        ? 'Voz!'
-                        : 'Voz'}
-                    </span>
-                  </button>
-
-                  <div className="relative">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setShowChatManageMenu(false);
-                        setShowDisappearMenu((v) => !v);
-                      }}
-                      title="Mensagens temporárias (autodestruição)"
-                      className={`min-h-[40px] inline-flex items-center gap-1.5 rounded-xl border px-2.5 sm:px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
-                        timerShort
-                          ? 'border-teal-700 bg-teal-50 dark:bg-teal-950/60 text-teal-800 dark:text-teal-300'
-                          : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700'
-                      }`}
-                    >
-                      <Timer className="w-4 h-4" />
-                      {timerShort ? (
-                        <span className="tabular-nums">{timerShort}</span>
-                      ) : (
-                        <span className="hidden lg:inline">Temporário</span>
-                      )}
-                    </button>
-
-                    {showDisappearMenu && (
-                      <div className="absolute right-0 mt-1.5 w-52 rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl p-2 z-40 space-y-1">
-                        <p className="px-2.5 py-1 text-xs font-semibold text-slate-500 dark:text-slate-400">
-                          Apagar mensagens após:
-                        </p>
-                        {DISAPPEAR_OPTIONS.map((opt) => {
-                          const isSelectedTimer = (activeContact.disappearAfterMs ?? 0) === opt.ms;
-                          return (
-                            <button
-                              key={opt.ms}
-                              type="button"
-                              onClick={() => void handleSetDisappearTimer(opt.ms)}
-                              className={`w-full min-h-[38px] flex items-center justify-between rounded-xl px-2.5 py-1.5 text-sm font-medium transition-colors cursor-pointer ${
-                                isSelectedTimer
-                                  ? 'bg-teal-700 text-white'
-                                  : 'text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
-                              }`}
-                            >
-                              <span>{opt.label}</span>
-                              {isSelectedTimer && <span className="text-xs">Ativo</span>}
-                            </button>
-                          );
-                        })}
-                      </div>
+                    {callState ? (
+                      <SeloVoiceOffIcon className="w-4 h-4" />
+                    ) : (
+                      <SeloVoiceIcon className="w-4 h-4" />
                     )}
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setYoutubeOpenByPeer((prev) => ({
-                        ...prev,
-                        [activeContact.peerId]: !prev[activeContact.peerId],
-                      }))
-                    }
-                    className={`min-h-[40px] inline-flex items-center gap-1.5 rounded-xl border px-2.5 sm:px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
-                      isYoutubeOpen
-                        ? 'border-teal-700 bg-teal-50 dark:bg-teal-950/60 text-teal-800 dark:text-teal-300'
-                        : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700'
-                    }`}
-                  >
-                    <Tv className="w-4 h-4" />
-                    <span className="hidden sm:inline">YouTube</span>
                   </button>
+
                   <button
                     type="button"
                     onClick={() => setSafetyModalPeerId(activeContact.peerId)}
@@ -4498,23 +4285,17 @@ export default function App() {
                     )}
                     <span className="hidden xl:inline">Verificar Código</span>
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => setActiveView('decrypt')}
-                    className="min-h-[40px] inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 sm:px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors cursor-pointer whitespace-nowrap"
-                  >
-                    <LockOpen className="w-4 h-4 text-slate-600 dark:text-slate-300" />
-                    <span className="hidden xl:inline">Decifrar .msg</span>
-                  </button>
 
                   <div className="relative">
                     <button
                       type="button"
                       onClick={() => {
-                        setShowDisappearMenu(false);
-                        setShowChatManageMenu((v) => !v);
+                        setShowChatManageMenu((v) => {
+                          if (v) setShowDisappearMenu(false);
+                          return !v;
+                        });
                       }}
-                      title="Gerenciar, apagar ou desvincular contato"
+                      title="YouTube, mensagens temporárias e opções do contato"
                       aria-label="Opções do contato"
                       className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-2 py-1.5 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors cursor-pointer"
                     >
@@ -4522,11 +4303,85 @@ export default function App() {
                     </button>
 
                     {showChatManageMenu && (
-                      <div className="absolute right-0 mt-1.5 w-60 rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl p-1.5 z-40 space-y-1">
+                      <div className="absolute right-0 mt-1.5 w-64 rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl p-1.5 z-40 space-y-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setYoutubeOpenByPeer((prev) => ({
+                              ...prev,
+                              [activeContact.peerId]: !prev[activeContact.peerId],
+                            }));
+                            setShowChatManageMenu(false);
+                            setShowDisappearMenu(false);
+                          }}
+                          className={`w-full min-h-[38px] flex items-center justify-between gap-2.5 rounded-xl px-3 py-2 text-xs sm:text-sm font-medium transition-colors cursor-pointer text-left ${
+                            isYoutubeOpen
+                              ? 'bg-teal-50 dark:bg-teal-950/60 text-teal-800 dark:text-teal-300'
+                              : 'text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                          }`}
+                        >
+                          <span className="flex items-center gap-2.5 min-w-0">
+                            <Tv className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
+                            <span className="truncate">Assistir YouTube juntos</span>
+                          </span>
+                          {isYoutubeOpen && (
+                            <span className="text-[11px] font-semibold text-teal-700 dark:text-teal-400 shrink-0">
+                              Aberto
+                            </span>
+                          )}
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => setShowDisappearMenu((v) => !v)}
+                          className={`w-full min-h-[38px] flex items-center justify-between gap-2.5 rounded-xl px-3 py-2 text-xs sm:text-sm font-medium transition-colors cursor-pointer text-left ${
+                            timerShort
+                              ? 'bg-teal-50 dark:bg-teal-950/60 text-teal-800 dark:text-teal-300'
+                              : 'text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                          }`}
+                        >
+                          <span className="flex items-center gap-2.5 min-w-0">
+                            <Timer className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
+                            <span className="truncate">Mensagens temporárias</span>
+                          </span>
+                          <span className="text-[11px] font-semibold tabular-nums text-slate-500 dark:text-slate-400 shrink-0">
+                            {timerShort || 'Off'}
+                          </span>
+                        </button>
+
+                        {showDisappearMenu && (
+                          <div className="mx-1 my-1 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950/70 p-1.5 space-y-1">
+                            <p className="px-2 py-0.5 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                              Apagar mensagens após:
+                            </p>
+                            {DISAPPEAR_OPTIONS.map((opt) => {
+                              const isSelectedTimer = (activeContact.disappearAfterMs ?? 0) === opt.ms;
+                              return (
+                                <button
+                                  key={opt.ms}
+                                  type="button"
+                                  onClick={() => void handleSetDisappearTimer(opt.ms)}
+                                  className={`w-full min-h-[34px] flex items-center justify-between rounded-lg px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer ${
+                                    isSelectedTimer
+                                      ? 'bg-teal-700 text-white'
+                                      : 'text-slate-800 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-800'
+                                  }`}
+                                >
+                                  <span>{opt.label}</span>
+                                  {isSelectedTimer && <span className="text-[11px]">Ativo</span>}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+
+                        <div className="my-1 border-t border-slate-200 dark:border-slate-800" />
+
                         <button
                           type="button"
                           onClick={() => {
                             setShowChatManageMenu(false);
+                            setShowDisappearMenu(false);
                             setManageModalState({ peerId: activeContact.peerId, action: 'clear' });
                           }}
                           className="w-full min-h-[38px] flex items-center gap-2.5 rounded-xl px-3 py-2 text-xs sm:text-sm font-medium text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer text-left"
@@ -4538,6 +4393,7 @@ export default function App() {
                           type="button"
                           onClick={() => {
                             setShowChatManageMenu(false);
+                            setShowDisappearMenu(false);
                             setManageModalState({ peerId: activeContact.peerId, action: 'delete' });
                           }}
                           className="w-full min-h-[38px] flex items-center gap-2.5 rounded-xl px-3 py-2 text-xs sm:text-sm font-medium text-amber-700 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/30 transition-colors cursor-pointer text-left"
@@ -4549,6 +4405,7 @@ export default function App() {
                           type="button"
                           onClick={() => {
                             setShowChatManageMenu(false);
+                            setShowDisappearMenu(false);
                             setManageModalState({ peerId: activeContact.peerId, action: 'unlink' });
                           }}
                           className="w-full min-h-[38px] flex items-center gap-2.5 rounded-xl px-3 py-2 text-xs sm:text-sm font-medium text-red-700 dark:text-red-300 hover:bg-red-50 dark:hover:bg-red-950/30 transition-colors cursor-pointer text-left"
@@ -4561,42 +4418,6 @@ export default function App() {
                   </div>
                 </div>
               </div>
-
-              {isLocalDirectVoiceOn && !isDirectVoiceConnected && (
-                <div className="bg-teal-50 dark:bg-teal-950/40 border-b border-teal-200/60 dark:border-teal-800/40 px-3.5 py-2 flex items-center justify-between text-xs text-teal-900 dark:text-teal-200 shrink-0">
-                  <div className="flex items-center gap-2 truncate">
-                    <Radio className="w-4 h-4 text-teal-600 dark:text-teal-400 shrink-0 animate-pulse" />
-                    <span className="truncate">
-                      <strong>Voz Direta Ativada:</strong> Aguardando <strong>{activeContact.displayName}</strong> também ativar para abrir o microfone em tempo real.
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => handleToggleDirectVoice()}
-                    className="text-teal-700 dark:text-teal-300 hover:underline font-medium text-[11px] shrink-0 ml-2 cursor-pointer"
-                  >
-                    Desativar
-                  </button>
-                </div>
-              )}
-
-              {isPeerDirectVoiceOn && !isLocalDirectVoiceOn && (
-                <div className="bg-amber-50 dark:bg-amber-950/40 border-b border-amber-200/60 dark:border-amber-800/40 px-3.5 py-2 flex items-center justify-between text-xs text-amber-900 dark:text-amber-200 shrink-0">
-                  <div className="flex items-center gap-2 truncate">
-                    <Radio className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 animate-bounce" />
-                    <span className="truncate">
-                      <strong>{activeContact.displayName}</strong> ativou a Voz Direta! Ative para conversar instantaneamente.
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => handleToggleDirectVoice()}
-                    className="rounded-lg bg-amber-600 hover:bg-amber-700 text-white px-2.5 py-1 font-semibold text-[11px] shrink-0 ml-2 cursor-pointer transition-colors"
-                  >
-                    Ativar e Falar
-                  </button>
-                </div>
-              )}
 
               {isYoutubeOpen && (
                 <YouTubeWatchPanel

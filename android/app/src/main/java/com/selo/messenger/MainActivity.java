@@ -34,6 +34,7 @@ public class MainActivity extends BridgeActivity {
         super.onResume();
         SeloNativeBridge.isForegroundActive = true;
         SeloNotificationHelper.resetPendingBadge(getApplicationContext());
+        SeloApkUpdater.resumePendingInstallIfPermitted(this);
     }
 
     @Override

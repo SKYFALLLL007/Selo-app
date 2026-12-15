@@ -852,13 +852,154 @@ async function startServer() {
   const pushSubscriptionsByTarget = new Map<string, Map<string, StoredPushSubscription>>();
   const pushLastSentByEndpoint = new Map<string, number>();
 
+  const STATE_FILE_PRIMARY = path.resolve(__dirname, '.selo-relay-state.json');
+  const STATE_FILE_FALLBACK = '/tmp/.selo-relay-state.json';
+  let activeStateFile = STATE_FILE_PRIMARY;
+  let persistTimer: NodeJS.Timeout | null = null;
+
+  interface PersistedRelayState {
+    v: 1;
+    directory: Array<[string, DirectoryEntry]>;
+    pendingMessages: Array<[string, QueuedRelayMessage[]]>;
+    pendingSealedMessages: Array<[string, QueuedSealedMessage[]]>;
+    pendingHandshakes: Array<[string, QueuedHandshake[]]>;
+    pendingAcks: Array<[string, QueuedAck[]]>;
+    pushSubscriptions: Array<[string, Array<[string, StoredPushSubscription]>]>;
+  }
+
+  function writeRelayStateSync() {
+    if (persistTimer) {
+      clearTimeout(persistTimer);
+      persistTimer = null;
+    }
+    const payload: PersistedRelayState = {
+      v: 1,
+      directory: Array.from(directory.entries()),
+      pendingMessages: Array.from(pendingMessages.entries()),
+      pendingSealedMessages: Array.from(pendingSealedMessages.entries()),
+      pendingHandshakes: Array.from(pendingHandshakes.entries()),
+      pendingAcks: Array.from(pendingAcks.entries()),
+      pushSubscriptions: Array.from(pushSubscriptionsByTarget.entries()).map(([k, map]) => [
+        k,
+        Array.from(map.entries()),
+      ]),
+    };
+    const json = JSON.stringify(payload);
+    for (const candidate of [activeStateFile, STATE_FILE_FALLBACK]) {
+      try {
+        const tmpFile = `${candidate}.tmp`;
+        fs.writeFileSync(tmpFile, json, { encoding: 'utf8', mode: 0o600 });
+        fs.renameSync(tmpFile, candidate);
+        activeStateFile = candidate;
+        return;
+      } catch {
+        // Try fallback path
+      }
+    }
+  }
+
+  function schedulePersistState() {
+    if (persistTimer) return;
+    persistTimer = setTimeout(() => {
+      persistTimer = null;
+      writeRelayStateSync();
+    }, 350);
+    persistTimer.unref();
+  }
+
+  function loadRelayStateSync() {
+    const candidates = [STATE_FILE_PRIMARY, STATE_FILE_FALLBACK];
+    for (const candidate of candidates) {
+      try {
+        if (!fs.existsSync(candidate)) continue;
+        const raw = fs.readFileSync(candidate, 'utf8');
+        const parsed = JSON.parse(raw) as Partial<PersistedRelayState>;
+        if (!parsed || parsed.v !== 1) continue;
+        activeStateFile = candidate;
+        const now = Date.now();
+        if (Array.isArray(parsed.directory)) {
+          for (const [k, v] of parsed.directory) {
+            if (isValidPeerId(k) && v && isValidPublicKeyJwk(v.publicKeyJwk)) {
+              directory.set(k, v);
+            }
+          }
+        }
+        if (Array.isArray(parsed.pendingMessages)) {
+          for (const [k, list] of parsed.pendingMessages) {
+            if (isValidPeerId(k) && Array.isArray(list)) {
+              const valid = list.filter((m) => m && m.expiresAt > now);
+              if (valid.length > 0) {
+                pendingMessages.set(k, valid);
+                for (const m of valid) totalPendingBytes += m.byteSize || 0;
+              }
+            }
+          }
+        }
+        if (Array.isArray(parsed.pendingSealedMessages)) {
+          for (const [k, list] of parsed.pendingSealedMessages) {
+            if (isValidPeerId(k) && Array.isArray(list)) {
+              const valid = list.filter((m) => m && m.expiresAt > now);
+              if (valid.length > 0) {
+                pendingSealedMessages.set(k, valid);
+                for (const m of valid) totalPendingBytes += m.byteSize || 0;
+              }
+            }
+          }
+        }
+        if (Array.isArray(parsed.pendingHandshakes)) {
+          for (const [k, list] of parsed.pendingHandshakes) {
+            if (isValidPeerId(k) && Array.isArray(list)) {
+              const valid = list.filter((h) => h && h.expiresAt > now);
+              if (valid.length > 0) pendingHandshakes.set(k, valid);
+            }
+          }
+        }
+        if (Array.isArray(parsed.pendingAcks)) {
+          for (const [k, list] of parsed.pendingAcks) {
+            if (isValidPeerId(k) && Array.isArray(list)) {
+              const valid = list.filter((a) => a && a.expiresAt > now);
+              if (valid.length > 0) pendingAcks.set(k, valid);
+            }
+          }
+        }
+        if (Array.isArray(parsed.pushSubscriptions)) {
+          for (const [targetId, entries] of parsed.pushSubscriptions) {
+            if (!isValidPeerId(targetId) || !Array.isArray(entries)) continue;
+            const subMap = new Map<string, StoredPushSubscription>();
+            for (const [ep, stored] of entries) {
+              if (
+                typeof ep === 'string' &&
+                stored &&
+                stored.updatedAt + PUSH_SUB_TTL_MS > now &&
+                parseValidPushSubscription(stored.subscription)
+              ) {
+                subMap.set(ep, stored);
+              }
+            }
+            if (subMap.size > 0) pushSubscriptionsByTarget.set(targetId, subMap);
+          }
+        }
+        break;
+      } catch {
+        // Ignore corrupt/unreadable state file
+      }
+    }
+  }
+
+  loadRelayStateSync();
+
   function removePushEndpointEverywhere(endpoint: string) {
+    let changed = false;
     for (const [targetId, subs] of pushSubscriptionsByTarget.entries()) {
-      if (subs.delete(endpoint) && subs.size === 0) {
-        pushSubscriptionsByTarget.delete(targetId);
+      if (subs.delete(endpoint)) {
+        changed = true;
+        if (subs.size === 0) {
+          pushSubscriptionsByTarget.delete(targetId);
+        }
       }
     }
     pushLastSentByEndpoint.delete(endpoint);
+    if (changed) schedulePersistState();
   }
 
   app.post('/api/push/subscribe', (req, res) => {
@@ -903,6 +1044,7 @@ async function startServer() {
       subs.set(validSub.endpoint, { subscription: validSub, updatedAt: now });
     }
 
+    schedulePersistState();
     res.json({ ok: true, count: targetSet.size });
   });
 
@@ -960,6 +1102,7 @@ async function startServer() {
       publicKeyJwk: peer.publicKeyJwk,
       lastSeenAt: Date.now(),
     });
+    schedulePersistState();
   }
 
   function pruneExpiredQueues(now = Date.now()) {
@@ -1103,6 +1246,7 @@ async function startServer() {
         timestamp: item.timestamp,
       });
     }
+    schedulePersistState();
   }
 
   function notifyPresence(peerId: string, online: boolean) {
@@ -1134,15 +1278,18 @@ async function startServer() {
       list.shift();
     }
     pendingAcks.set(senderPeerId, list);
+    schedulePersistState();
   }
 
   function flushQueuedForPeer(peer: ConnectedPeer) {
     const now = Date.now();
     pruneExpiredQueues(now);
+    let dirty = false;
 
     const handshakes = pendingHandshakes.get(peer.peerId);
     if (handshakes && handshakes.length > 0) {
       pendingHandshakes.delete(peer.peerId);
+      dirty = true;
       for (const h of handshakes) {
         sendJson(peer.ws, {
           type: h.type,
@@ -1157,6 +1304,7 @@ async function startServer() {
     const queuedMsgs = pendingMessages.get(peer.peerId);
     if (queuedMsgs && queuedMsgs.length > 0) {
       pendingMessages.delete(peer.peerId);
+      dirty = true;
       for (const item of queuedMsgs) {
         totalPendingBytes = Math.max(0, totalPendingBytes - item.byteSize);
         sendJson(peer.ws, {
@@ -1176,6 +1324,7 @@ async function startServer() {
     const acks = pendingAcks.get(peer.peerId);
     if (acks && acks.length > 0) {
       pendingAcks.delete(peer.peerId);
+      dirty = true;
       for (const ack of acks) {
         sendJson(peer.ws, {
           type: 'relay:ack',
@@ -1185,6 +1334,7 @@ async function startServer() {
       }
     }
 
+    if (dirty) schedulePersistState();
     flushSealedForTarget(peer.ws, peer.peerId);
   }
 
@@ -1289,6 +1439,7 @@ async function startServer() {
           });
           pendingSealedMessages.set(msg.toTargetId, list);
           totalPendingBytes += byteSize;
+          schedulePersistState();
           triggerBlindPush(msg.toTargetId);
 
           sendJson(ws, {
@@ -1508,6 +1659,7 @@ async function startServer() {
               expiresAt: Date.now() + QUEUE_TTL_MS,
             });
             pendingHandshakes.set(msg.toPeerId, filtered);
+            schedulePersistState();
           }
           triggerBlindPush(msg.toPeerId);
           if (typeof msg.requestId === 'string') {
@@ -1593,6 +1745,7 @@ async function startServer() {
           });
           pendingMessages.set(msg.toPeerId, list);
           totalPendingBytes += byteSize;
+          schedulePersistState();
           triggerBlindPush(msg.toPeerId);
 
           sendJson(ws, {
@@ -1632,7 +1785,6 @@ async function startServer() {
           'call:busy',
           'call:relay-fallback',
           'call:audio',
-          'call:direct-voice-toggle',
         ]);
         const signalType = msg.signalType;
         if (
@@ -1713,9 +1865,6 @@ async function startServer() {
           ...(safeSdp ? { sdp: safeSdp } : {}),
           ...(safeCandidate ? { candidate: safeCandidate } : {}),
           ...(safeAudioData ? { audioData: safeAudioData } : {}),
-          ...(typeof msg.directVoiceActive === 'boolean'
-            ? { directVoiceActive: msg.directVoiceActive }
-            : {}),
           timestamp: Date.now(),
         });
       }
@@ -1782,6 +1931,12 @@ async function startServer() {
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`Selo local relay listening on http://0.0.0.0:${PORT}`);
   });
+
+  const handleShutdown = () => {
+    writeRelayStateSync();
+  };
+  process.once('SIGTERM', handleShutdown);
+  process.once('SIGINT', handleShutdown);
 }
 
 startServer().catch((err) => {
