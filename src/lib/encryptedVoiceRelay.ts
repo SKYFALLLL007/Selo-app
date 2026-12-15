@@ -86,38 +86,23 @@ function preprocessAndDownsampleToInt16(
     return out;
   }
 
-  // Anti-aliased bucket averaging across each output interval
+  // Exact anti-aliased bucket averaging across non-overlapping intervals
   const ratio = inputSampleRate / TARGET_SAMPLE_RATE;
   const outputLength = Math.max(1, Math.floor(filtered.length / ratio));
   const out = new Int16Array(outputLength);
 
-  let sumSq = 0;
-  const temp = new Float32Array(outputLength);
-
   for (let i = 0; i < outputLength; i++) {
-    const start = i * ratio;
-    const end = Math.min(filtered.length, (i + 1) * ratio);
-    const startIdx = Math.floor(start);
-    const endIdx = Math.min(filtered.length - 1, Math.floor(end));
+    const startIdx = Math.floor(i * ratio);
+    const endIdx = Math.min(filtered.length, Math.floor((i + 1) * ratio));
 
     let acc = 0;
     let count = 0;
-    for (let j = startIdx; j <= endIdx; j++) {
+    for (let j = startIdx; j < endIdx; j++) {
       acc += filtered[j];
       count++;
     }
     const avg = count > 0 ? acc / count : filtered[startIdx];
-    const limited = softLimit(avg);
-    temp[i] = limited;
-    sumSq += limited * limited;
-  }
-
-  // Gentle noise-floor attenuation for pure idle mic hiss (< -58 dBFS)
-  const rms = Math.sqrt(sumSq / outputLength);
-  const attenuation = rms < 0.0012 ? 0.18 : 1;
-
-  for (let i = 0; i < outputLength; i++) {
-    const s = temp[i] * attenuation;
+    const s = softLimit(avg);
     out[i] = s < 0 ? Math.round(s * 0x8000) : Math.round(s * 0x7fff);
   }
   return out;

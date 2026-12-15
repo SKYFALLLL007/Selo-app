@@ -2922,6 +2922,21 @@ export default function App() {
     });
   };
 
+  const optimizeAudioSdp = (sdp?: string): string => {
+    if (!sdp) return '';
+    return sdp.replace(/(a=fmtp:\d+ .*)/g, (match) => {
+      if (match.toLowerCase().includes('opus')) {
+        let res = match;
+        if (!res.includes('useinbandfec=')) res += ';useinbandfec=1';
+        if (!res.includes('usedtx=')) res += ';usedtx=1';
+        if (!res.includes('stereo=')) res += ';stereo=0;sprop-stereo=0';
+        if (!res.includes('maxaveragebitrate=')) res += ';maxaveragebitrate=32000';
+        return res;
+      }
+      return match;
+    });
+  };
+
   const handleStartVoiceCall = async () => {
     if (!identity || !activeContact || activeCallRef.current) return;
     if (connectionState !== 'connected') {
@@ -2934,7 +2949,6 @@ export default function App() {
     }
 
     setComposerError('');
-    const audioCtx = ensureUnlockedAudioContext();
     void remoteAudioRef.current?.play().catch(() => {});
 
     try {
@@ -2943,6 +2957,7 @@ export default function App() {
           echoCancellation: true,
           noiseSuppression: true,
           autoGainControl: true,
+          channelCount: 1,
         },
       });
       if (activeCallRef.current) {
@@ -3004,7 +3019,8 @@ export default function App() {
       );
       const offer = await pc.createOffer();
       if (activeCallRef.current?.callId !== callId) return;
-      await pc.setLocalDescription(offer);
+      const optimizedOfferSdp = optimizeAudioSdp(offer.sdp);
+      await pc.setLocalDescription({ type: 'offer', sdp: optimizedOfferSdp });
       if (activeCallRef.current?.callId !== callId) return;
 
       const ok = sendCallSignalRef.current({
@@ -3013,7 +3029,7 @@ export default function App() {
         fallbackToPeerId: fallbackRoutingId,
         fromAliasId: fromAlias,
         signalType: 'call:offer',
-        sdp: offer.sdp,
+        sdp: optimizedOfferSdp,
       });
       if (!ok) {
         cleanupVoiceCall();
@@ -3042,7 +3058,6 @@ export default function App() {
 
     acceptingCallIdRef.current = active.callId;
     setComposerError('');
-    const audioCtx = ensureUnlockedAudioContext();
     void remoteAudioRef.current?.play().catch(() => {});
 
     try {
@@ -3051,6 +3066,7 @@ export default function App() {
           echoCancellation: true,
           noiseSuppression: true,
           autoGainControl: true,
+          channelCount: 1,
         },
       });
       if (activeCallRef.current?.callId !== active.callId) {
@@ -3103,7 +3119,8 @@ export default function App() {
 
       const answer = await pc.createAnswer();
       if (activeCallRef.current?.callId !== active.callId) return;
-      await pc.setLocalDescription(answer);
+      const optimizedAnswerSdp = optimizeAudioSdp(answer.sdp);
+      await pc.setLocalDescription({ type: 'answer', sdp: optimizedAnswerSdp });
       if (activeCallRef.current?.callId !== active.callId) return;
 
       sendCallSignalRef.current({
@@ -3112,7 +3129,7 @@ export default function App() {
         fallbackToPeerId: fallbackRoutingId,
         fromAliasId: fromAlias,
         signalType: 'call:answer',
-        sdp: answer.sdp,
+        sdp: optimizedAnswerSdp,
       });
 
       scheduleP2pFallback(active.callId);

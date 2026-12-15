@@ -204,10 +204,12 @@ export function createVoiceMaskPipeline(
       try {
         processor.onaudioprocess = null;
         source.disconnect();
+        preHighPass.disconnect();
         processor.disconnect();
         lowShelf.disconnect();
         midPeak.disconnect();
         highShelf.disconnect();
+        compressor.disconnect();
         destination.disconnect();
       } catch {
         // Ignore cleanup errors

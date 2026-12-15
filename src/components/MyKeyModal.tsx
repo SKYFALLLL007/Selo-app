@@ -100,7 +100,7 @@ export const MyKeyPanel: React.FC<MyKeyModalProps> = ({
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    window.setTimeout(() => URL.revokeObjectURL(url), 10000);
   };
 
   const handleSaveName = async (e: React.FormEvent) => {

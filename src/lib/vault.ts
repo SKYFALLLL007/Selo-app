@@ -219,16 +219,22 @@ export async function downloadVaultFile(
   }
 
   try {
-    if (typeof window !== 'undefined' && 'showSaveFilePicker' in window) {
+    if (
+      typeof window !== 'undefined' &&
+      'showSaveFilePicker' in window &&
+      window.self === window.top
+    ) {
       try {
-        const handle = await (window as unknown as { showSaveFilePicker: (opts: unknown) => Promise<FileSystemFileHandle> }).showSaveFilePicker({
+        const handle = await (
+          window as unknown as { showSaveFilePicker: (opts: unknown) => Promise<FileSystemFileHandle> }
+        ).showSaveFilePicker({
           suggestedName: filename,
           types: [{ description: 'Cofre do Selo (.selo)', accept: { 'application/octet-stream': ['.selo'] } }],
         });
         const writable = await handle.createWritable();
         await writable.write(blob);
         await writable.close();
-        return { ok: true, location: 'Pasta Downloads (Selecionada)' };
+        return { ok: true, location: 'Pasta Downloads / Documentos' };
       } catch (err) {
         if (err instanceof Error && err.name === 'AbortError') {
           return { ok: false, error: 'Exportação cancelada.' };
@@ -240,6 +246,30 @@ export async function downloadVaultFile(
   }
 
   try {
+    const b64 = await blobToBase64(blob);
+    const serverRes = await fetch('/api/vault/download', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ filename, base64: b64 }),
+    }).catch(() => null);
+
+    if (serverRes && serverRes.ok) {
+      const serverBlob = await serverRes.blob();
+      const url = URL.createObjectURL(serverBlob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      window.setTimeout(() => URL.revokeObjectURL(url), 10000);
+      return { ok: true, location: 'Pasta Downloads do Aparelho' };
+    }
+  } catch {
+    // Fallback to client-side blob below
+  }
+
+  try {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
@@ -247,8 +277,8 @@ export async function downloadVaultFile(
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
-    window.setTimeout(() => URL.revokeObjectURL(url), 5000);
-    return { ok: true, location: 'Pasta Downloads do Navegador' };
+    window.setTimeout(() => URL.revokeObjectURL(url), 10000);
+    return { ok: true, location: 'Pasta Downloads do Aparelho' };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : 'Erro ao baixar arquivo.' };
   }

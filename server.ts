@@ -320,6 +320,26 @@ async function startServer() {
     }
   });
 
+  app.post('/api/vault/download', (req, res) => {
+    try {
+      const { filename, base64 } = (req.body || {}) as { filename?: string; base64?: string };
+      if (!base64 || typeof base64 !== 'string') {
+        res.status(400).send('Dados ausentes');
+        return;
+      }
+      const safeName = typeof filename === 'string' && filename.trim()
+        ? filename.replace(/[^\w.-]/g, '_')
+        : 'selo-backup.selo';
+      const buffer = Buffer.from(base64, 'base64');
+      res.setHeader('Content-Type', 'application/octet-stream');
+      res.setHeader('Content-Disposition', `attachment; filename="${safeName}"`);
+      res.setHeader('Content-Length', buffer.length);
+      res.send(buffer);
+    } catch {
+      res.status(500).send('Erro no download');
+    }
+  });
+
   const GITHUB_REPO = process.env.SELO_GITHUB_REPO?.trim() || 'SKYFALLLL007/Selo-app';
   const GITHUB_RELEASES_FALLBACK_URL = `https://github.com/${GITHUB_REPO}/releases/tag/latest-apk`;
 

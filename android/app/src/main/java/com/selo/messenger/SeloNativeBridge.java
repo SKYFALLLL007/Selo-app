@@ -200,40 +200,55 @@ public class SeloNativeBridge {
         try {
             byte[] bytes = android.util.Base64.decode(base64Data, android.util.Base64.DEFAULT);
             String safeName = (filename == null || filename.trim().isEmpty()) ? "selo-backup.selo" : filename.trim();
+            String safeMime = (mimeType != null && !mimeType.trim().isEmpty()) ? mimeType : "application/octet-stream";
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                android.content.ContentValues values = new android.content.ContentValues();
-                values.put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, safeName);
-                values.put(android.provider.MediaStore.MediaColumns.MIME_TYPE, mimeType != null ? mimeType : "application/octet-stream");
-                values.put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, android.os.Environment.DIRECTORY_DOWNLOADS + "/Selo");
+                try {
+                    android.content.ContentValues values = new android.content.ContentValues();
+                    values.put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, safeName);
+                    values.put(android.provider.MediaStore.MediaColumns.MIME_TYPE, safeMime);
+                    values.put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, android.os.Environment.DIRECTORY_DOWNLOADS);
 
-                android.content.ContentResolver resolver = activity.getContentResolver();
-                android.net.Uri uri = resolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
-                if (uri != null) {
-                    try (java.io.OutputStream os = resolver.openOutputStream(uri)) {
-                        if (os != null) {
-                            os.write(bytes);
-                            os.flush();
+                    android.content.ContentResolver resolver = activity.getContentResolver();
+                    android.net.Uri uri = null;
+                    try {
+                        uri = resolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+                    } catch (Throwable t) {
+                        values.remove(android.provider.MediaStore.MediaColumns.RELATIVE_PATH);
+                        uri = resolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+                    }
+
+                    if (uri != null) {
+                        try (java.io.OutputStream os = resolver.openOutputStream(uri)) {
+                            if (os != null) {
+                                os.write(bytes);
+                                os.flush();
+                                return "{\"status\":\"saved\",\"location\":\"Downloads/" + safeName + "\"}";
+                            }
                         }
                     }
-                    values.clear();
-                    values.put(android.provider.MediaStore.MediaColumns.IS_PENDING, 0);
-                    resolver.update(uri, values, null, null);
-                    return "{\"status\":\"saved\",\"location\":\"Downloads/Selo/" + safeName + "\"}";
+                } catch (Throwable ignored) {
                 }
-            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT) {
+            }
+
+            try {
                 File downloadsDir = android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS);
                 if (downloadsDir != null) {
                     if (!downloadsDir.exists()) downloadsDir.mkdirs();
-                    File seloDir = new File(downloadsDir, "Selo");
-                    if (!seloDir.exists()) seloDir.mkdirs();
-                    File outFile = new File(seloDir, safeName);
+                    File outFile = new File(downloadsDir, safeName);
                     try (FileOutputStream fos = new FileOutputStream(outFile)) {
                         fos.write(bytes);
                         fos.flush();
                     }
-                    return "{\"status\":\"saved\",\"location\":\"" + outFile.getAbsolutePath() + "\"}";
+                    android.media.MediaScannerConnection.scanFile(
+                        activity,
+                        new String[] { outFile.getAbsolutePath() },
+                        new String[] { safeMime },
+                        null
+                    );
+                    return "{\"status\":\"saved\",\"location\":\"Downloads/" + safeName + "\"}";
                 }
+            } catch (Throwable ignored) {
             }
 
             activity.runOnUiThread(() -> activity.startCreateDocument(safeName, bytes));

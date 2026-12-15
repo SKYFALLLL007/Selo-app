@@ -165,15 +165,14 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           V_NAME=$(grep -m1 'versionName' android/app/build.gradle | sed -E 's/.*["'\'']([^"'\'']+)["'\''].*/\1/' | tr -d '\r')
-          git config --global user.name "Selo CI"
-          git config --global user.email "ci@selo.messenger"
-          if gh release view latest-apk >/dev/null 2>&1; then
-            gh release upload latest-apk android/out/Selo.apk android/out/apk-manifest.json --clobber
-            gh release edit latest-apk --title "Selo Android v${V_NAME:-1.5}" --notes "Instalador oficial do Selo para Android (v${V_NAME:-1.5})."
+          echo "Publicando release do Selo v${V_NAME:-1.5}..."
+          if gh release upload latest-apk android/out/Selo.apk android/out/apk-manifest.json --clobber 2>/dev/null; then
+            gh release edit latest-apk --title "Selo Android v${V_NAME:-1.5}" --notes "Instalador oficial do Selo para Android (v${V_NAME:-1.5})." 2>/dev/null || true
+            echo "Release 'latest-apk' atualizada com sucesso no GitHub!"
           else
-            gh release delete latest-apk --yes --cleanup-tag 2>/dev/null || true
-            git push --delete origin latest-apk 2>/dev/null || true
-            git tag -d latest-apk 2>/dev/null || true
-            gh release create latest-apk android/out/Selo.apk android/out/apk-manifest.json --title "Selo Android v${V_NAME:-1.5}" --notes "Instalador oficial do Selo para Android (v${V_NAME:-1.5})." || \
-            gh release upload latest-apk android/out/Selo.apk android/out/apk-manifest.json --clobber
+            gh release create latest-apk android/out/Selo.apk android/out/apk-manifest.json \
+              --target "$GITHUB_SHA" \
+              --title "Selo Android v${V_NAME:-1.5}" \
+              --notes "Instalador oficial do Selo para Android (v${V_NAME:-1.5})." || \
+            echo "Aviso: O APK foi compilado e assinado com sucesso e está disponível nos Artefatos desta execução. Para publicar automaticamente na aba Releases, vá em Settings > Actions > General > Workflow Permissions no GitHub e selecione 'Read and write permissions'."
           fi
