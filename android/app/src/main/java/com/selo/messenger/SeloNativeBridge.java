@@ -22,6 +22,36 @@ public class SeloNativeBridge {
         this.activity = activity;
     }
 
+    public static void ensureBackgroundWorkersIfEnabled(Context ctx) {
+        if (ctx == null) return;
+        try {
+            SharedPreferences prefs = ctx.getSharedPreferences(
+                SeloNotificationHelper.PREFS_NAME,
+                Context.MODE_PRIVATE
+            );
+            boolean enabled = prefs.getBoolean(SeloNotificationHelper.KEY_ENABLED, false);
+            Intent serviceIntent = new Intent(ctx, SeloBackgroundService.class);
+            if (enabled && SeloNotificationHelper.hasNotificationPermission(ctx)) {
+                SeloNotificationHelper.ensureChannels(ctx);
+                if (isForegroundActive) {
+                    try {
+                        ContextCompat.startForegroundService(ctx, serviceIntent);
+                    } catch (Throwable ignored) {
+                        // Fallback to periodic JobScheduler when OEM blocks FGS
+                    }
+                }
+                SeloNotificationHelper.schedulePeriodicJob(ctx);
+            } else {
+                try {
+                    ctx.stopService(serviceIntent);
+                } catch (Throwable ignored) {
+                }
+                SeloNotificationHelper.cancelPeriodicJob(ctx);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
     @JavascriptInterface
     public boolean isAvailable() {
         return true;
@@ -29,60 +59,80 @@ public class SeloNativeBridge {
 
     @JavascriptInterface
     public String getNotificationPermission() {
-        if (Build.VERSION.SDK_INT >= 33) {
-            int state = ContextCompat.checkSelfPermission(activity, Manifest.permission.POST_NOTIFICATIONS);
-            if (state == PackageManager.PERMISSION_GRANTED) {
-                return NotificationManagerCompat.from(activity).areNotificationsEnabled() ? "granted" : "denied";
-            }
-            if (ActivityCompat.shouldShowRequestPermissionRationale(activity, Manifest.permission.POST_NOTIFICATIONS)) {
-                return "default";
-            }
-            SharedPreferences prefs = activity.getSharedPreferences(
-                SeloNotificationHelper.PREFS_NAME,
-                Context.MODE_PRIVATE
-            );
-            boolean askedBefore = prefs.getBoolean("asked_notif_perm", false);
-            return askedBefore ? "denied" : "default";
-        }
-        return NotificationManagerCompat.from(activity).areNotificationsEnabled() ? "granted" : "denied";
-    }
-
-    @JavascriptInterface
-    public void requestNotificationPermission() {
-        activity.runOnUiThread(() -> {
+        try {
             if (Build.VERSION.SDK_INT >= 33) {
-                if (ContextCompat.checkSelfPermission(activity, Manifest.permission.POST_NOTIFICATIONS)
-                    == PackageManager.PERMISSION_GRANTED) {
-                    activity.dispatchNotificationPermissionResult("granted");
-                    return;
+                int state = ContextCompat.checkSelfPermission(activity, Manifest.permission.POST_NOTIFICATIONS);
+                if (state == PackageManager.PERMISSION_GRANTED) {
+                    return NotificationManagerCompat.from(activity).areNotificationsEnabled() ? "granted" : "denied";
+                }
+                if (ActivityCompat.shouldShowRequestPermissionRationale(activity, Manifest.permission.POST_NOTIFICATIONS)) {
+                    return "default";
                 }
                 SharedPreferences prefs = activity.getSharedPreferences(
                     SeloNotificationHelper.PREFS_NAME,
                     Context.MODE_PRIVATE
                 );
-                prefs.edit().putBoolean("asked_notif_perm", true).apply();
-                ActivityCompat.requestPermissions(
-                    activity,
-                    new String[] { Manifest.permission.POST_NOTIFICATIONS },
-                    REQ_POST_NOTIFICATIONS
-                );
-            } else {
-                String status = NotificationManagerCompat.from(activity).areNotificationsEnabled()
-                    ? "granted"
-                    : "denied";
-                activity.dispatchNotificationPermissionResult(status);
+                boolean askedBefore = prefs.getBoolean("asked_notif_perm", false);
+                return askedBefore ? "denied" : "default";
             }
-        });
+            return NotificationManagerCompat.from(activity).areNotificationsEnabled() ? "granted" : "denied";
+        } catch (Throwable ignored) {
+            return "default";
+        }
+    }
+
+    @JavascriptInterface
+    public void requestNotificationPermission() {
+        try {
+            activity.runOnUiThread(() -> {
+                try {
+                    if (Build.VERSION.SDK_INT >= 33) {
+                        if (ContextCompat.checkSelfPermission(activity, Manifest.permission.POST_NOTIFICATIONS)
+                            == PackageManager.PERMISSION_GRANTED) {
+                            String status = NotificationManagerCompat.from(activity).areNotificationsEnabled()
+                                ? "granted"
+                                : "denied";
+                            activity.dispatchNotificationPermissionResult(status);
+                            return;
+                        }
+                        SharedPreferences prefs = activity.getSharedPreferences(
+                            SeloNotificationHelper.PREFS_NAME,
+                            Context.MODE_PRIVATE
+                        );
+                        prefs.edit().putBoolean("asked_notif_perm", true).apply();
+                        ActivityCompat.requestPermissions(
+                            activity,
+                            new String[] { Manifest.permission.POST_NOTIFICATIONS },
+                            REQ_POST_NOTIFICATIONS
+                        );
+                    } else {
+                        String status = NotificationManagerCompat.from(activity).areNotificationsEnabled()
+                            ? "granted"
+                            : "denied";
+                        activity.dispatchNotificationPermissionResult(status);
+                    }
+                } catch (Throwable ignored) {
+                    activity.dispatchNotificationPermissionResult("denied");
+                }
+            });
+        } catch (Throwable ignored) {
+        }
     }
 
     @JavascriptInterface
     public void showBlindNotification(String title, String body) {
-        SeloNotificationHelper.showBlindAlert(activity.getApplicationContext(), title, body);
+        try {
+            SeloNotificationHelper.showBlindAlert(activity.getApplicationContext(), title, body);
+        } catch (Throwable ignored) {
+        }
     }
 
     @JavascriptInterface
     public void resetPendingBadge() {
-        SeloNotificationHelper.resetPendingBadge(activity.getApplicationContext());
+        try {
+            SeloNotificationHelper.resetPendingBadge(activity.getApplicationContext());
+        } catch (Throwable ignored) {
+        }
     }
 
     @JavascriptInterface
@@ -97,7 +147,7 @@ public class SeloNativeBridge {
             obj.put("canInstallPackages", SeloApkUpdater.canInstallPackages(ctx));
             return obj.toString();
         } catch (Exception ignored) {
-            return "{\"versionCode\":4,\"versionName\":\"1.3\"}";
+            return "{\"versionCode\":5,\"versionName\":\"1.4\"}";
         }
     }
 
@@ -123,38 +173,25 @@ public class SeloNativeBridge {
 
     @JavascriptInterface
     public void syncBlindConfig(String serverUrl, String targetsJson, boolean enabled) {
-        Context ctx = activity.getApplicationContext();
-        SharedPreferences prefs = ctx.getSharedPreferences(
-            SeloNotificationHelper.PREFS_NAME,
-            Context.MODE_PRIVATE
-        );
-        String cleanUrl = (serverUrl == null || serverUrl.trim().isEmpty())
-            ? SeloNotificationHelper.DEFAULT_SERVER_URL
-            : serverUrl.trim();
-        String cleanTargets = (targetsJson == null || targetsJson.trim().isEmpty()) ? "[]" : targetsJson;
+        try {
+            Context ctx = activity.getApplicationContext();
+            SharedPreferences prefs = ctx.getSharedPreferences(
+                SeloNotificationHelper.PREFS_NAME,
+                Context.MODE_PRIVATE
+            );
+            String cleanUrl = (serverUrl == null || serverUrl.trim().isEmpty())
+                ? SeloNotificationHelper.DEFAULT_SERVER_URL
+                : serverUrl.trim();
+            String cleanTargets = (targetsJson == null || targetsJson.trim().isEmpty()) ? "[]" : targetsJson;
 
-        prefs.edit()
-            .putString(SeloNotificationHelper.KEY_SERVER_URL, cleanUrl)
-            .putString(SeloNotificationHelper.KEY_TARGETS_JSON, cleanTargets)
-            .putBoolean(SeloNotificationHelper.KEY_ENABLED, enabled)
-            .apply();
+            prefs.edit()
+                .putString(SeloNotificationHelper.KEY_SERVER_URL, cleanUrl)
+                .putString(SeloNotificationHelper.KEY_TARGETS_JSON, cleanTargets)
+                .putBoolean(SeloNotificationHelper.KEY_ENABLED, enabled)
+                .apply();
 
-        activity.runOnUiThread(() -> {
-            Intent serviceIntent = new Intent(ctx, SeloBackgroundService.class);
-            if (enabled && SeloNotificationHelper.hasNotificationPermission(ctx)) {
-                SeloNotificationHelper.ensureChannels(ctx);
-                try {
-                    ContextCompat.startForegroundService(ctx, serviceIntent);
-                } catch (Exception ignored) {
-                }
-                SeloNotificationHelper.schedulePeriodicJob(ctx);
-            } else {
-                try {
-                    ctx.stopService(serviceIntent);
-                } catch (Exception ignored) {
-                }
-                SeloNotificationHelper.cancelPeriodicJob(ctx);
-            }
-        });
+            activity.runOnUiThread(() -> ensureBackgroundWorkersIfEnabled(ctx));
+        } catch (Throwable ignored) {
+        }
     }
 }

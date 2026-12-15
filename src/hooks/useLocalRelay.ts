@@ -574,6 +574,7 @@ export function useLocalRelay({
     (payload: {
       callId: string;
       toPeerId: string;
+      fallbackToPeerId?: string;
       fromAliasId?: string;
       signalType: CallSignalKind;
       sdp?: string;

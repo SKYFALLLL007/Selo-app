@@ -1835,10 +1835,15 @@ async function startServer() {
           safeAudioData = msg.audioData;
         }
 
-        const targetWs = getTargetSocket(msg.toPeerId);
+        const targetWs =
+          getTargetSocket(msg.toPeerId) ||
+          (isValidPeerId(msg.fallbackToPeerId) ? getTargetSocket(msg.fallbackToPeerId) : null);
         if (!targetWs) {
           if (signalType === 'call:offer') {
             triggerBlindPush(msg.toPeerId);
+            if (isValidPeerId(msg.fallbackToPeerId) && msg.fallbackToPeerId !== msg.toPeerId) {
+              triggerBlindPush(msg.fallbackToPeerId);
+            }
             sendJson(ws, {
               type: 'relay:call',
               callId: msg.callId,

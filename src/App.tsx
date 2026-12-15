@@ -1253,6 +1253,7 @@ export default function App() {
     (payload: {
       callId: string;
       toPeerId: string;
+      fallbackToPeerId?: string;
       fromAliasId?: string;
       signalType: IncomingCallSignal['signalType'];
       sdp?: string;
@@ -1394,7 +1395,8 @@ export default function App() {
 
           const effIdentity = contact.myLocalIdentity || currentIdentity;
           const routingTarget = contact.theirAliasId || contact.peerId;
-          const fromAlias = contact.myLocalIdentity?.peerId || contact.myAliasId;
+          const fallbackTarget = routingTarget !== contact.peerId ? contact.peerId : undefined;
+          const fromAlias = contact.myLocalIdentity?.peerId;
 
           const aesKey = await deriveVoiceCallKey(
             effIdentity.privateKeyJwk,
@@ -1408,6 +1410,7 @@ export default function App() {
             sendCallSignalRef.current({
               callId,
               toPeerId: routingTarget,
+              fallbackToPeerId: fallbackTarget,
               fromAliasId: fromAlias,
               signalType: 'call:relay-fallback',
             });
@@ -1427,6 +1430,7 @@ export default function App() {
               sendCallSignalRef.current({
                 callId,
                 toPeerId: routingTarget,
+                fallbackToPeerId: fallbackTarget,
                 fromAliasId: fromAlias,
                 signalType: 'call:audio',
                 audioData,
@@ -1479,7 +1483,13 @@ export default function App() {
   );
 
   const createVoicePeerConnection = useCallback(
-    (callId: string, toTargetId: string, stream: MediaStream, fromAliasId?: string) => {
+    (
+      callId: string,
+      toTargetId: string,
+      stream: MediaStream,
+      fromAliasId?: string,
+      fallbackToTargetId?: string
+    ) => {
       const iceServers: RTCIceServer[] = [
         { urls: 'stun:stun.l.google.com:19302' },
         { urls: 'stun:stun1.l.google.com:19302' },
@@ -1533,6 +1543,7 @@ export default function App() {
           sendCallSignalRef.current({
             callId,
             toPeerId: toTargetId,
+            fallbackToPeerId: fallbackToTargetId,
             fromAliasId,
             signalType: 'call:ice',
             candidate: {
@@ -1594,17 +1605,22 @@ export default function App() {
     async (sig: IncomingCallSignal) => {
       if (!sig.callId || !sig.fromPeerId) return;
       const known = contactsRef.current.find(
-        (c) => c.peerId === sig.fromPeerId || c.theirAliasId === sig.fromPeerId
+        (c) =>
+          c.peerId === sig.fromPeerId ||
+          c.theirAliasId === sig.fromPeerId ||
+          c.myLocalIdentity?.peerId === sig.fromPeerId
       );
       if (!known) return;
 
       if (sig.signalType === 'call:offer') {
         if (!sig.sdp) return;
         if (activeCallRef.current) {
+          const busyTarget = known.theirAliasId || known.peerId;
           sendCallSignalRef.current({
             callId: sig.callId,
-            toPeerId: known.theirAliasId || known.peerId,
-            fromAliasId: known.myLocalIdentity?.peerId || known.myAliasId,
+            toPeerId: busyTarget,
+            fallbackToPeerId: busyTarget !== known.peerId ? known.peerId : undefined,
+            fromAliasId: known.myLocalIdentity?.peerId,
             signalType: 'call:busy',
           });
           return;
@@ -1698,6 +1714,8 @@ export default function App() {
           setComposerError('O contato já está em outra chamada no momento.');
         } else if (sig.signalType === 'call:reject') {
           setComposerError('Ligação recusada pelo contato.');
+        } else if (activeCallRef.current.status === 'outgoing') {
+          setComposerError('O contato não está conectado no momento para atender a chamada.');
         }
         cleanupVoiceCall();
       }
@@ -3014,18 +3032,25 @@ export default function App() {
       pendingIceRef.current = [];
       callMutedRef.current = false;
 
-      const maskPipeline = createVoiceMaskPipeline(
-        rawStream,
-        appearanceRef.current.voiceMask ?? 'off',
-        audioCtx
-      );
-      voiceMaskPipelineRef.current = maskPipeline;
-      const maskedStream = maskPipeline.maskedStream;
+      let maskedStream = rawStream;
+      try {
+        const maskPipeline = createVoiceMaskPipeline(
+          rawStream,
+          appearanceRef.current.voiceMask ?? 'off',
+          audioCtx
+        );
+        voiceMaskPipelineRef.current = maskPipeline;
+        maskedStream = maskPipeline.maskedStream;
+      } catch {
+        voiceMaskPipelineRef.current = null;
+        maskedStream = rawStream;
+      }
 
       const callId = crypto.randomUUID();
       const targetPeerId = activeContact.peerId;
       const targetRoutingId = activeContact.theirAliasId || activeContact.peerId;
-      const fromAlias = activeContact.myLocalIdentity?.peerId || activeContact.myAliasId;
+      const fallbackRoutingId = targetRoutingId !== targetPeerId ? targetPeerId : undefined;
+      const fromAlias = activeContact.myLocalIdentity?.peerId;
       const targetName = activeContact.displayName;
       activeCallRef.current = {
         callId,
@@ -3042,7 +3067,13 @@ export default function App() {
         isMuted: false,
       });
 
-      const pc = createVoicePeerConnection(callId, targetRoutingId, maskedStream, fromAlias);
+      const pc = createVoicePeerConnection(
+        callId,
+        targetRoutingId,
+        maskedStream,
+        fromAlias,
+        fallbackRoutingId
+      );
       const offer = await pc.createOffer();
       if (activeCallRef.current?.callId !== callId) return;
       await pc.setLocalDescription(offer);
@@ -3051,6 +3082,7 @@ export default function App() {
       const ok = sendCallSignalRef.current({
         callId,
         toPeerId: targetRoutingId,
+        fallbackToPeerId: fallbackRoutingId,
         fromAliasId: fromAlias,
         signalType: 'call:offer',
         sdp: offer.sdp,
@@ -3077,7 +3109,8 @@ export default function App() {
 
     const contact = contactsRef.current.find((c) => c.peerId === active.peerId);
     const targetRoutingId = contact?.theirAliasId || active.peerId;
-    const fromAlias = contact?.myLocalIdentity?.peerId || contact?.myAliasId;
+    const fallbackRoutingId = targetRoutingId !== active.peerId ? active.peerId : undefined;
+    const fromAlias = contact?.myLocalIdentity?.peerId;
 
     acceptingCallIdRef.current = active.callId;
     setComposerError('');
@@ -3099,20 +3132,32 @@ export default function App() {
 
       localCallStreamRef.current = rawStream;
       callMutedRef.current = false;
-      const maskPipeline = createVoiceMaskPipeline(
-        rawStream,
-        appearanceRef.current.voiceMask ?? 'off',
-        audioCtx
-      );
-      voiceMaskPipelineRef.current = maskPipeline;
-      const maskedStream = maskPipeline.maskedStream;
+      let maskedStream = rawStream;
+      try {
+        const maskPipeline = createVoiceMaskPipeline(
+          rawStream,
+          appearanceRef.current.voiceMask ?? 'off',
+          audioCtx
+        );
+        voiceMaskPipelineRef.current = maskPipeline;
+        maskedStream = maskPipeline.maskedStream;
+      } catch {
+        voiceMaskPipelineRef.current = null;
+        maskedStream = rawStream;
+      }
 
       active.status = 'connecting';
       setCallState((prev) =>
         prev && prev.callId === active.callId ? { ...prev, status: 'connecting' } : prev
       );
 
-      const pc = createVoicePeerConnection(active.callId, targetRoutingId, maskedStream, fromAlias);
+      const pc = createVoicePeerConnection(
+        active.callId,
+        targetRoutingId,
+        maskedStream,
+        fromAlias,
+        fallbackRoutingId
+      );
       await pc.setRemoteDescription({ type: 'offer', sdp: active.remoteOfferSdp });
       if (activeCallRef.current?.callId !== active.callId) return;
 
@@ -3130,6 +3175,7 @@ export default function App() {
       sendCallSignalRef.current({
         callId: active.callId,
         toPeerId: targetRoutingId,
+        fallbackToPeerId: fallbackRoutingId,
         fromAliasId: fromAlias,
         signalType: 'call:answer',
         sdp: answer.sdp,
@@ -3141,6 +3187,7 @@ export default function App() {
         sendCallSignalRef.current({
           callId: active.callId,
           toPeerId: targetRoutingId,
+          fallbackToPeerId: fallbackRoutingId,
           fromAliasId: fromAlias,
           signalType: 'call:reject',
         });
@@ -3158,10 +3205,12 @@ export default function App() {
     const active = activeCallRef.current;
     if (!active) return;
     const contact = contactsRef.current.find((c) => c.peerId === active.peerId);
+    const targetRoutingId = contact?.theirAliasId || active.peerId;
     sendCallSignalRef.current({
       callId: active.callId,
-      toPeerId: contact?.theirAliasId || active.peerId,
-      fromAliasId: contact?.myLocalIdentity?.peerId || contact?.myAliasId,
+      toPeerId: targetRoutingId,
+      fallbackToPeerId: targetRoutingId !== active.peerId ? active.peerId : undefined,
+      fromAliasId: contact?.myLocalIdentity?.peerId,
       signalType: 'call:reject',
     });
     cleanupVoiceCall();
@@ -3171,10 +3220,12 @@ export default function App() {
     const active = activeCallRef.current;
     if (active) {
       const contact = contactsRef.current.find((c) => c.peerId === active.peerId);
+      const targetRoutingId = contact?.theirAliasId || active.peerId;
       sendCallSignalRef.current({
         callId: active.callId,
-        toPeerId: contact?.theirAliasId || active.peerId,
-        fromAliasId: contact?.myLocalIdentity?.peerId || contact?.myAliasId,
+        toPeerId: targetRoutingId,
+        fallbackToPeerId: targetRoutingId !== active.peerId ? active.peerId : undefined,
+        fromAliasId: contact?.myLocalIdentity?.peerId,
         signalType: 'call:hangup',
       });
     }
@@ -3234,10 +3285,12 @@ export default function App() {
 
       if (activeCallRef.current?.peerId === peerId) {
         if (!revokeSilently && contact) {
+          const targetRoutingId = contact.theirAliasId || peerId;
           sendCallSignalRef.current({
             callId: activeCallRef.current.callId,
-            toPeerId: contact.theirAliasId || peerId,
-            fromAliasId: contact.myLocalIdentity?.peerId || contact.myAliasId,
+            toPeerId: targetRoutingId,
+            fallbackToPeerId: targetRoutingId !== peerId ? peerId : undefined,
+            fromAliasId: contact.myLocalIdentity?.peerId,
             signalType: 'call:hangup',
           });
         }

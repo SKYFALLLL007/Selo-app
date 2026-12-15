@@ -17,7 +17,10 @@ public class SeloBackgroundService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
-        startForegroundCompat();
+        if (!startForegroundCompat()) {
+            stopSelf();
+            return;
+        }
         scheduler = Executors.newSingleThreadScheduledExecutor();
         scheduler.scheduleWithFixedDelay(
             () -> {
@@ -31,28 +34,50 @@ public class SeloBackgroundService extends Service {
         );
     }
 
-    private void startForegroundCompat() {
-        Notification notification = SeloNotificationHelper.buildServiceNotification(this);
-        if (Build.VERSION.SDK_INT >= 34) {
-            startForeground(
-                SeloNotificationHelper.SERVICE_NOTIF_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING
-            );
-        } else {
+    private boolean startForegroundCompat() {
+        try {
+            Notification notification = SeloNotificationHelper.buildServiceNotification(this);
+            if (Build.VERSION.SDK_INT >= 34) {
+                try {
+                    startForeground(
+                        SeloNotificationHelper.SERVICE_NOTIF_ID,
+                        notification,
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING
+                    );
+                    return true;
+                } catch (Throwable primaryErr) {
+                    startForeground(SeloNotificationHelper.SERVICE_NOTIF_ID, notification);
+                    return true;
+                }
+            }
             startForeground(SeloNotificationHelper.SERVICE_NOTIF_ID, notification);
+            return true;
+        } catch (Throwable ignored) {
+            return false;
         }
     }
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        SharedPreferences prefs = getSharedPreferences(SeloNotificationHelper.PREFS_NAME, MODE_PRIVATE);
-        if (!prefs.getBoolean(SeloNotificationHelper.KEY_ENABLED, false)) {
+        try {
+            SharedPreferences prefs = getSharedPreferences(
+                SeloNotificationHelper.PREFS_NAME,
+                MODE_PRIVATE
+            );
+            boolean enabled = prefs.getBoolean(SeloNotificationHelper.KEY_ENABLED, false);
+            if (!enabled || !SeloNotificationHelper.hasNotificationPermission(this)) {
+                stopSelf();
+                return START_NOT_STICKY;
+            }
+            if (!startForegroundCompat()) {
+                stopSelf();
+                return START_NOT_STICKY;
+            }
+            return START_STICKY;
+        } catch (Throwable ignored) {
             stopSelf();
             return START_NOT_STICKY;
         }
-        startForegroundCompat();
-        return START_STICKY;
     }
 
     @Override

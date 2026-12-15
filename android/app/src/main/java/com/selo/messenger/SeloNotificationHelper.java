@@ -42,43 +42,52 @@ public final class SeloNotificationHelper {
     private SeloNotificationHelper() {}
 
     public static void ensureChannels(Context ctx) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
-        NotificationManager nm = ctx.getSystemService(NotificationManager.class);
-        if (nm == null) return;
+        if (ctx == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
+        try {
+            NotificationManager nm = ctx.getSystemService(NotificationManager.class);
+            if (nm == null) return;
 
-        if (nm.getNotificationChannel(CHANNEL_ALERTS) == null) {
-            NotificationChannel alerts = new NotificationChannel(
-                CHANNEL_ALERTS,
-                "Alertas do Selo",
-                NotificationManager.IMPORTANCE_HIGH
-            );
-            alerts.setDescription("Avisos silenciosos de mensagens ou chamadas criptografadas sem expor dados.");
-            alerts.enableVibration(true);
-            alerts.setLockscreenVisibility(Notification.VISIBILITY_PRIVATE);
-            nm.createNotificationChannel(alerts);
-        }
+            if (nm.getNotificationChannel(CHANNEL_ALERTS) == null) {
+                NotificationChannel alerts = new NotificationChannel(
+                    CHANNEL_ALERTS,
+                    "Alertas do Selo",
+                    NotificationManager.IMPORTANCE_HIGH
+                );
+                alerts.setDescription("Avisos silenciosos de mensagens ou chamadas criptografadas sem expor dados.");
+                alerts.enableVibration(true);
+                alerts.setLockscreenVisibility(Notification.VISIBILITY_PRIVATE);
+                nm.createNotificationChannel(alerts);
+            }
 
-        if (nm.getNotificationChannel(CHANNEL_SERVICE) == null) {
-            NotificationChannel service = new NotificationChannel(
-                CHANNEL_SERVICE,
-                "Escuta protegida em segundo plano",
-                NotificationManager.IMPORTANCE_MIN
-            );
-            service.setDescription("Mantém os alertas de mensagens ativos mesmo com o Selo minimizado.");
-            service.setShowBadge(false);
-            service.setSound(null, null);
-            nm.createNotificationChannel(service);
+            if (nm.getNotificationChannel(CHANNEL_SERVICE) == null) {
+                NotificationChannel service = new NotificationChannel(
+                    CHANNEL_SERVICE,
+                    "Escuta protegida em segundo plano",
+                    NotificationManager.IMPORTANCE_MIN
+                );
+                service.setDescription("Mantém os alertas de mensagens ativos mesmo com o Selo minimizado.");
+                service.setShowBadge(false);
+                service.setSound(null, null);
+                nm.createNotificationChannel(service);
+            }
+        } catch (Throwable ignored) {
+            // Avoid OEM NotificationManager crashes
         }
     }
 
     public static boolean hasNotificationPermission(Context ctx) {
-        if (Build.VERSION.SDK_INT >= 33) {
-            if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS)
-                != PackageManager.PERMISSION_GRANTED) {
-                return false;
+        if (ctx == null) return false;
+        try {
+            if (Build.VERSION.SDK_INT >= 33) {
+                if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS)
+                    != PackageManager.PERMISSION_GRANTED) {
+                    return false;
+                }
             }
+            return NotificationManagerCompat.from(ctx).areNotificationsEnabled();
+        } catch (Throwable ignored) {
+            return false;
         }
-        return NotificationManagerCompat.from(ctx).areNotificationsEnabled();
     }
 
     public static PendingIntent createLaunchIntent(Context ctx) {
@@ -93,20 +102,23 @@ public final class SeloNotificationHelper {
 
     public static Notification buildServiceNotification(Context ctx) {
         ensureChannels(ctx);
-        return new NotificationCompat.Builder(ctx, CHANNEL_SERVICE)
-            .setSmallIcon(R.mipmap.ic_launcher)
+        NotificationCompat.Builder builder = new NotificationCompat.Builder(ctx, CHANNEL_SERVICE)
+            .setSmallIcon(R.drawable.ic_selo_notif)
             .setContentTitle("Selo protegido")
             .setContentText("Aguardando mensagens cifradas em segundo plano")
             .setOngoing(true)
             .setSilent(true)
             .setPriority(NotificationCompat.PRIORITY_MIN)
-            .setVisibility(NotificationCompat.VISIBILITY_SECRET)
-            .setContentIntent(createLaunchIntent(ctx))
-            .build();
+            .setVisibility(NotificationCompat.VISIBILITY_SECRET);
+        try {
+            builder.setContentIntent(createLaunchIntent(ctx));
+        } catch (Throwable ignored) {
+        }
+        return builder.build();
     }
 
     public static void showBlindAlert(Context ctx, String title, String body) {
-        if (!hasNotificationPermission(ctx)) return;
+        if (ctx == null || !hasNotificationPermission(ctx)) return;
         ensureChannels(ctx);
 
         String safeTitle = (title == null || title.trim().isEmpty()) ? "Selo" : title.trim();
@@ -114,63 +126,89 @@ public final class SeloNotificationHelper {
             ? "Nova atividade criptografada aguardando."
             : body.trim();
 
-        Notification notification = new NotificationCompat.Builder(ctx, CHANNEL_ALERTS)
-            .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle(safeTitle)
-            .setContentText(safeBody)
-            .setStyle(new NotificationCompat.BigTextStyle().bigText(safeBody))
-            .setAutoCancel(true)
-            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .setDefaults(NotificationCompat.DEFAULT_ALL)
-            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
-            .setContentIntent(createLaunchIntent(ctx))
-            .build();
-
         try {
-            NotificationManagerCompat.from(ctx).notify(ALERT_NOTIF_ID, notification);
-        } catch (SecurityException ignored) {
-            // Permission revoked concurrently
+            NotificationCompat.Builder builder = new NotificationCompat.Builder(ctx, CHANNEL_ALERTS)
+                .setSmallIcon(R.drawable.ic_selo_notif)
+                .setContentTitle(safeTitle)
+                .setContentText(safeBody)
+                .setStyle(new NotificationCompat.BigTextStyle().bigText(safeBody))
+                .setAutoCancel(true)
+                .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setDefaults(NotificationCompat.DEFAULT_ALL)
+                .setVisibility(NotificationCompat.VISIBILITY_PRIVATE);
+            try {
+                builder.setContentIntent(createLaunchIntent(ctx));
+            } catch (Throwable ignored) {
+            }
+            NotificationManagerCompat.from(ctx).notify(ALERT_NOTIF_ID, builder.build());
+        } catch (Throwable ignored) {
+            // Permission revoked concurrently or OEM notification restriction
         }
     }
 
     public static void clearAlertNotification(Context ctx) {
+        if (ctx == null) return;
         try {
             NotificationManagerCompat.from(ctx).cancel(ALERT_NOTIF_ID);
-        } catch (Exception ignored) {
+        } catch (Throwable ignored) {
         }
     }
 
     public static void resetPendingBadge(Context ctx) {
-        SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-        prefs.edit().putInt(KEY_LAST_ALERT_COUNT, 0).apply();
+        if (ctx == null) return;
+        try {
+            SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            prefs.edit().putInt(KEY_LAST_ALERT_COUNT, 0).apply();
+        } catch (Throwable ignored) {
+        }
         clearAlertNotification(ctx);
     }
 
     public static void schedulePeriodicJob(Context ctx) {
-        JobScheduler scheduler = (JobScheduler) ctx.getSystemService(Context.JOB_SCHEDULER_SERVICE);
-        if (scheduler == null) return;
-        ComponentName component = new ComponentName(ctx, SeloBackgroundJobService.class);
-        JobInfo.Builder builder = new JobInfo.Builder(JOB_ID, component)
-            .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
-            .setPersisted(true);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            builder.setPeriodic(15 * 60 * 1000L, 5 * 60 * 1000L);
-        } else {
-            builder.setPeriodic(15 * 60 * 1000L);
+        if (ctx == null) return;
+        try {
+            JobScheduler scheduler = (JobScheduler) ctx.getSystemService(Context.JOB_SCHEDULER_SERVICE);
+            if (scheduler == null) return;
+            ComponentName component = new ComponentName(ctx, SeloBackgroundJobService.class);
+            JobInfo.Builder builder = new JobInfo.Builder(JOB_ID, component)
+                .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+                .setPersisted(true);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                builder.setPeriodic(15 * 60 * 1000L, 5 * 60 * 1000L);
+            } else {
+                builder.setPeriodic(15 * 60 * 1000L);
+            }
+            try {
+                scheduler.schedule(builder.build());
+            } catch (Throwable persistedErr) {
+                JobInfo.Builder fallbackBuilder = new JobInfo.Builder(JOB_ID, component)
+                    .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY);
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                    fallbackBuilder.setPeriodic(15 * 60 * 1000L, 5 * 60 * 1000L);
+                } else {
+                    fallbackBuilder.setPeriodic(15 * 60 * 1000L);
+                }
+                scheduler.schedule(fallbackBuilder.build());
+            }
+        } catch (Throwable ignored) {
+            // Avoid OEM JobScheduler crashes
         }
-        scheduler.schedule(builder.build());
     }
 
     public static void cancelPeriodicJob(Context ctx) {
-        JobScheduler scheduler = (JobScheduler) ctx.getSystemService(Context.JOB_SCHEDULER_SERVICE);
-        if (scheduler != null) {
-            scheduler.cancel(JOB_ID);
+        if (ctx == null) return;
+        try {
+            JobScheduler scheduler = (JobScheduler) ctx.getSystemService(Context.JOB_SCHEDULER_SERVICE);
+            if (scheduler != null) {
+                scheduler.cancel(JOB_ID);
+            }
+        } catch (Throwable ignored) {
         }
     }
 
     public static void checkPendingFromServer(Context ctx) {
-        if (SeloNativeBridge.isForegroundActive) return;
+        if (ctx == null || SeloNativeBridge.isForegroundActive) return;
         SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
         if (!prefs.getBoolean(KEY_ENABLED, false)) return;
         if (!hasNotificationPermission(ctx)) return;
