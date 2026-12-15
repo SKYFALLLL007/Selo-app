@@ -13,7 +13,7 @@ import { PWAInstallButton } from './PWAInstallButton';
 
 interface MyKeyModalProps {
   identity: UserIdentity;
-  onUpdateDisplayName: (name: string) => void;
+  onUpdateDisplayName: (name: string) => Promise<{ ok: boolean; error?: string }>;
   onCreateDisposableAlias?: (alias: PendingAliasRecord) => void;
   onClose?: () => void;
   isModal?: boolean;
@@ -35,6 +35,8 @@ export const MyKeyPanel: React.FC<MyKeyModalProps> = ({
   const [showQR, setShowQR] = useState(false);
   const [editingName, setEditingName] = useState(false);
   const [nameInput, setNameInput] = useState(identity.displayName);
+  const [savingName, setSavingName] = useState(false);
+  const [nameError, setNameError] = useState('');
 
   const createNewDisposableAlias = useCallback(async () => {
     setGeneratingAlias(true);
@@ -101,12 +103,25 @@ export const MyKeyPanel: React.FC<MyKeyModalProps> = ({
     URL.revokeObjectURL(url);
   };
 
-  const handleSaveName = (e: React.FormEvent) => {
+  const handleSaveName = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (savingName) return;
     const trimmed = nameInput.trim().slice(0, 32);
-    if (trimmed) {
-      onUpdateDisplayName(trimmed);
-      setEditingName(false);
+    if (trimmed.length < 2) {
+      setNameError('Digite um nome com pelo menos 2 caracteres.');
+      return;
+    }
+    setSavingName(true);
+    setNameError('');
+    try {
+      const res = await onUpdateDisplayName(trimmed);
+      if (res.ok) {
+        setEditingName(false);
+      } else {
+        setNameError(res.error || 'Esse nome já está registrado no servidor.');
+      }
+    } finally {
+      setSavingName(false);
     }
   };
 
@@ -179,28 +194,42 @@ export const MyKeyPanel: React.FC<MyKeyModalProps> = ({
             </div>
             <div className="min-w-0">
               {editingName ? (
-                <form onSubmit={handleSaveName} className="flex items-center gap-2">
-                  <input
-                    type="text"
-                    value={nameInput}
-                    onChange={(e) => setNameInput(e.target.value)}
-                    maxLength={32}
-                    className="h-11 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 text-base text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-teal-600"
-                    autoFocus
-                  />
-                  <button
-                    type="submit"
-                    className="h-11 px-3.5 rounded-lg bg-slate-900 dark:bg-teal-700 text-white text-sm font-medium hover:bg-slate-800 dark:hover:bg-teal-800 cursor-pointer whitespace-nowrap"
-                  >
-                    Salvar
-                  </button>
-                </form>
+                <div className="space-y-1.5">
+                  <form onSubmit={(e) => void handleSaveName(e)} className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      value={nameInput}
+                      onChange={(e) => {
+                        setNameInput(e.target.value);
+                        setNameError('');
+                      }}
+                      maxLength={32}
+                      className="h-11 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 text-base text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-teal-600"
+                      autoFocus
+                    />
+                    <button
+                      type="submit"
+                      disabled={savingName}
+                      className="h-11 px-3.5 rounded-lg bg-slate-900 dark:bg-teal-700 text-white text-sm font-medium hover:bg-slate-800 dark:hover:bg-teal-800 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                    >
+                      {savingName ? 'Verificando...' : 'Salvar'}
+                    </button>
+                  </form>
+                  {nameError && (
+                    <p className="text-xs font-medium text-red-600 dark:text-red-400">
+                      {nameError}
+                    </p>
+                  )}
+                </div>
               ) : (
                 <div className="flex items-center gap-2">
                   <span className="text-base sm:text-lg font-semibold text-slate-900 dark:text-slate-100 truncate">{identity.displayName}</span>
                   <button
                     type="button"
-                    onClick={() => setEditingName(true)}
+                    onClick={() => {
+                      setNameError('');
+                      setEditingName(true);
+                    }}
                     className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                     title="Editar apelido"
                   >

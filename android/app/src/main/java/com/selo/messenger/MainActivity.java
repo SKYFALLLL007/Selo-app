@@ -1,6 +1,9 @@
 package com.selo.messenger;
 
+import android.app.KeyguardManager;
+import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.os.Build;
 import android.os.Bundle;
 import android.view.WindowManager;
 import android.webkit.WebView;
@@ -16,6 +19,7 @@ public class MainActivity extends BridgeActivity {
             WindowManager.LayoutParams.FLAG_SECURE,
             WindowManager.LayoutParams.FLAG_SECURE
         );
+        handleIncomingCallWakeIntent(getIntent());
 
         SeloNativeBridge.isForegroundActive = true;
         SeloNotificationHelper.ensureChannels(getApplicationContext());
@@ -26,6 +30,41 @@ public class MainActivity extends BridgeActivity {
                 new SeloNativeBridge(this),
                 "SeloAndroid"
             );
+        }
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleIncomingCallWakeIntent(intent);
+        SeloNotificationHelper.resetPendingBadge(getApplicationContext());
+    }
+
+    @SuppressWarnings("deprecation")
+    private void handleIncomingCallWakeIntent(Intent intent) {
+        if (intent == null) return;
+        String callId = intent.getStringExtra(SeloNotificationHelper.EXTRA_INCOMING_CALL_ID);
+        if (callId == null || callId.trim().isEmpty()) return;
+
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                setShowWhenLocked(true);
+                setTurnScreenOn(true);
+            } else {
+                getWindow().addFlags(
+                    WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED |
+                    WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON |
+                    WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+                );
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                KeyguardManager km = (KeyguardManager) getSystemService(KEYGUARD_SERVICE);
+                if (km != null && km.isKeyguardLocked()) {
+                    km.requestDismissKeyguard(this, null);
+                }
+            }
+        } catch (Throwable ignored) {
         }
     }
 

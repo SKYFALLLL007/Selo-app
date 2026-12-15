@@ -790,6 +790,24 @@ async function startServer() {
     lastSeenAt: number;
   }
 
+  interface RegisteredNameEntry {
+    peerId: string;
+    displayName: string;
+    publicKeyJwk: PublicKeyJwk;
+    updatedAt: number;
+  }
+
+  interface ActiveRingingCall {
+    callId: string;
+    targets: string[];
+    fromPeerId: string;
+    fromName: string;
+    sdp: string;
+    timestamp: number;
+    expiresAt: number;
+    deliveredSockets: WeakSet<WebSocket>;
+  }
+
   interface QueuedRelayMessage {
     id: string;
     fromPeerId: string;
@@ -832,6 +850,10 @@ async function startServer() {
   const socketMailboxes = new Map<WebSocket, Set<string>>();
   const mailboxToSockets = new Map<string, Set<WebSocket>>();
   const directory = new Map<string, DirectoryEntry>();
+  const registeredNames = new Map<string, RegisteredNameEntry>();
+  const peerIdToNameKey = new Map<string, string>();
+  const activeRingingCalls = new Map<string, ActiveRingingCall>();
+  const recentBackgroundPollTargets = new Map<string, number>();
   const pendingMessages = new Map<string, QueuedRelayMessage[]>();
   const pendingSealedMessages = new Map<string, QueuedSealedMessage[]>();
   const pendingHandshakes = new Map<string, QueuedHandshake[]>();
@@ -858,13 +880,84 @@ async function startServer() {
   let persistTimer: NodeJS.Timeout | null = null;
 
   interface PersistedRelayState {
-    v: 1;
+    v: number;
     directory: Array<[string, DirectoryEntry]>;
+    registeredNames?: Array<[string, RegisteredNameEntry]>;
     pendingMessages: Array<[string, QueuedRelayMessage[]]>;
     pendingSealedMessages: Array<[string, QueuedSealedMessage[]]>;
     pendingHandshakes: Array<[string, QueuedHandshake[]]>;
     pendingAcks: Array<[string, QueuedAck[]]>;
     pushSubscriptions: Array<[string, Array<[string, StoredPushSubscription]>]>;
+  }
+
+  function normalizeUniqueNameKey(name: string): string {
+    return name
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  function suggestAvailableUniqueName(baseName: string): string {
+    const clean = sanitizeDisplayName(baseName).slice(0, 26) || 'Selo';
+    for (let i = 1; i <= 999; i++) {
+      const candidate = `${clean}${i}`.slice(0, 32);
+      if (!registeredNames.has(normalizeUniqueNameKey(candidate))) {
+        return candidate;
+      }
+    }
+    return `${clean.slice(0, 24)}_${crypto.randomBytes(2).toString('hex')}`;
+  }
+
+  function samePublicKeyJwk(a: PublicKeyJwk, b: PublicKeyJwk): boolean {
+    return a.kty === b.kty && a.crv === b.crv && a.x === b.x && a.y === b.y;
+  }
+
+  function reserveUniqueName(
+    peerId: string,
+    rawName: unknown,
+    publicKeyJwk: PublicKeyJwk
+  ): { ok: true; displayName: string } | { ok: false; displayName: string; suggestion: string; error: string } {
+    const displayName = sanitizeDisplayName(rawName);
+    const key = normalizeUniqueNameKey(displayName);
+    if (key.length < 2) {
+      return {
+        ok: false,
+        displayName,
+        suggestion: suggestAvailableUniqueName(displayName || 'Selo'),
+        error: 'Digite um nome com pelo menos 2 caracteres.',
+      };
+    }
+
+    const existing = registeredNames.get(key);
+    if (existing && existing.peerId !== peerId) {
+      const suggestion = suggestAvailableUniqueName(displayName);
+      return {
+        ok: false,
+        displayName,
+        suggestion,
+        error: `O nome "${displayName}" já está registrado no servidor. Escolha outro (ex: ${suggestion}).`,
+      };
+    }
+
+    const prevKey = peerIdToNameKey.get(peerId);
+    if (prevKey && prevKey !== key) {
+      const prevEntry = registeredNames.get(prevKey);
+      if (prevEntry && prevEntry.peerId === peerId) {
+        registeredNames.delete(prevKey);
+      }
+    }
+
+    registeredNames.set(key, {
+      peerId,
+      displayName,
+      publicKeyJwk,
+      updatedAt: Date.now(),
+    });
+    peerIdToNameKey.set(peerId, key);
+    schedulePersistState();
+    return { ok: true, displayName };
   }
 
   function writeRelayStateSync() {
@@ -873,8 +966,9 @@ async function startServer() {
       persistTimer = null;
     }
     const payload: PersistedRelayState = {
-      v: 1,
+      v: 2,
       directory: Array.from(directory.entries()),
+      registeredNames: Array.from(registeredNames.entries()),
       pendingMessages: Array.from(pendingMessages.entries()),
       pendingSealedMessages: Array.from(pendingSealedMessages.entries()),
       pendingHandshakes: Array.from(pendingHandshakes.entries()),
@@ -914,13 +1008,41 @@ async function startServer() {
         if (!fs.existsSync(candidate)) continue;
         const raw = fs.readFileSync(candidate, 'utf8');
         const parsed = JSON.parse(raw) as Partial<PersistedRelayState>;
-        if (!parsed || parsed.v !== 1) continue;
+        if (!parsed || (parsed.v !== 1 && parsed.v !== 2)) continue;
         activeStateFile = candidate;
         const now = Date.now();
         if (Array.isArray(parsed.directory)) {
           for (const [k, v] of parsed.directory) {
             if (isValidPeerId(k) && v && isValidPublicKeyJwk(v.publicKeyJwk)) {
               directory.set(k, v);
+            }
+          }
+        }
+        if (Array.isArray(parsed.registeredNames)) {
+          for (const [nameKey, entry] of parsed.registeredNames) {
+            if (
+              typeof nameKey === 'string' &&
+              nameKey.length >= 2 &&
+              entry &&
+              isValidPeerId(entry.peerId) &&
+              isValidPublicKeyJwk(entry.publicKeyJwk)
+            ) {
+              registeredNames.set(nameKey, entry);
+              peerIdToNameKey.set(entry.peerId, nameKey);
+            }
+          }
+        } else {
+          // Migrate legacy directory names preserving earliest entry
+          for (const entry of directory.values()) {
+            const key = normalizeUniqueNameKey(entry.displayName);
+            if (key.length >= 2 && !registeredNames.has(key) && !peerIdToNameKey.has(entry.peerId)) {
+              registeredNames.set(key, {
+                peerId: entry.peerId,
+                displayName: sanitizeDisplayName(entry.displayName),
+                publicKeyJwk: entry.publicKeyJwk,
+                updatedAt: entry.lastSeenAt || now,
+              });
+              peerIdToNameKey.set(entry.peerId, key);
             }
           }
         }
@@ -1058,15 +1180,101 @@ async function startServer() {
     res.json({ ok: true });
   });
 
+  app.get('/api/names/check', (req, res) => {
+    const rawName = typeof req.query.name === 'string' ? req.query.name : '';
+    const peerId = typeof req.query.peerId === 'string' ? req.query.peerId : '';
+    const clean = sanitizeDisplayName(rawName);
+    const key = normalizeUniqueNameKey(clean);
+    if (key.length < 2) {
+      res.json({
+        ok: true,
+        available: false,
+        displayName: clean,
+        suggestion: suggestAvailableUniqueName(clean || 'Selo'),
+        reason: 'Digite pelo menos 2 caracteres.',
+      });
+      return;
+    }
+
+    const existing = registeredNames.get(key);
+    if (existing && existing.peerId !== peerId) {
+      const suggestion = suggestAvailableUniqueName(clean);
+      res.json({
+        ok: true,
+        available: false,
+        displayName: clean,
+        suggestion,
+        reason: `O nome "${clean}" já está em uso no servidor. Experimente "${suggestion}".`,
+      });
+      return;
+    }
+
+    res.json({ ok: true, available: true, displayName: clean });
+  });
+
+  app.post('/api/names/register', (req, res) => {
+    const body = req.body as {
+      peerId?: unknown;
+      displayName?: unknown;
+      publicKeyJwk?: unknown;
+    } | undefined;
+    if (!isValidPeerId(body?.peerId) || !isValidPublicKeyJwk(body?.publicKeyJwk)) {
+      res.status(400).json({ ok: false, error: 'Identidade inválida para registro de nome.' });
+      return;
+    }
+
+    const existingDir = directory.get(body.peerId);
+    if (existingDir && !samePublicKeyJwk(existingDir.publicKeyJwk, body.publicKeyJwk)) {
+      res.status(403).json({ ok: false, error: 'Chave pública não corresponde ao identificador.' });
+      return;
+    }
+    const existingNameKey = peerIdToNameKey.get(body.peerId);
+    if (existingNameKey) {
+      const owned = registeredNames.get(existingNameKey);
+      if (owned && !samePublicKeyJwk(owned.publicKeyJwk, body.publicKeyJwk)) {
+        res.status(403).json({ ok: false, error: 'Chave pública não corresponde ao dono deste nome.' });
+        return;
+      }
+    }
+
+    const result = reserveUniqueName(body.peerId, body.displayName, {
+      kty: 'EC',
+      crv: 'P-256',
+      x: body.publicKeyJwk.x,
+      y: body.publicKeyJwk.y,
+      ext: true,
+    });
+    if (!result.ok) {
+      res.status(409).json({
+        ok: false,
+        error: result.error,
+        suggestion: result.suggestion,
+      });
+      return;
+    }
+
+    // Keep directory synced when peer already exists there
+    if (existingDir) {
+      existingDir.displayName = result.displayName;
+      existingDir.lastSeenAt = Date.now();
+    }
+    res.json({ ok: true, displayName: result.displayName });
+  });
+
   app.post('/api/relay/pending-check', (req, res) => {
     const { targets } = req.body as { targets?: string[] };
     if (!Array.isArray(targets) || targets.length === 0) {
-      res.json({ ok: true, count: 0, hasPending: false });
+      res.json({ ok: true, count: 0, hasPending: false, incomingCall: null });
       return;
     }
+    const now = Date.now();
     let totalPending = 0;
+    let incomingCall: { callId: string; fromName: string; timestamp: number } | null = null;
     const cleanTargets = targets.filter((t) => typeof t === 'string' && t.length > 0).slice(0, 200);
+    const cleanSet = new Set(cleanTargets);
+
     for (const targetId of cleanTargets) {
+      recentBackgroundPollTargets.set(targetId, now);
       const sealed = pendingSealedMessages.get(targetId);
       const direct = pendingMessages.get(targetId);
       const handshakes = pendingHandshakes.get(targetId);
@@ -1074,10 +1282,27 @@ async function startServer() {
       if (direct && direct.length > 0) totalPending += direct.length;
       if (handshakes && handshakes.length > 0) totalPending += handshakes.length;
     }
+
+    for (const [callId, call] of activeRingingCalls.entries()) {
+      if (call.expiresAt <= now) {
+        activeRingingCalls.delete(callId);
+        continue;
+      }
+      if (call.targets.some((t) => cleanSet.has(t))) {
+        incomingCall = {
+          callId: call.callId,
+          fromName: call.fromName,
+          timestamp: call.timestamp,
+        };
+        break;
+      }
+    }
+
     res.json({
       ok: true,
       count: totalPending,
-      hasPending: totalPending > 0,
+      hasPending: totalPending > 0 || incomingCall !== null,
+      incomingCall,
     });
   });
 
@@ -1175,6 +1400,16 @@ async function startServer() {
     for (const [endpoint, lastSent] of pushLastSentByEndpoint.entries()) {
       if (lastSent + 60_000 <= now) {
         pushLastSentByEndpoint.delete(endpoint);
+      }
+    }
+    for (const [callId, call] of activeRingingCalls.entries()) {
+      if (call.expiresAt <= now) {
+        activeRingingCalls.delete(callId);
+      }
+    }
+    for (const [targetId, lastPoll] of recentBackgroundPollTargets.entries()) {
+      if (lastPoll + 5 * 60_000 <= now) {
+        recentBackgroundPollTargets.delete(targetId);
       }
     }
   }
@@ -1336,6 +1571,41 @@ async function startServer() {
 
     if (dirty) schedulePersistState();
     flushSealedForTarget(peer.ws, peer.peerId);
+    flushRingingCallsForTarget(peer.ws, peer.peerId);
+  }
+
+  function flushRingingCallsForTarget(ws: WebSocket, targetId: string) {
+    if (ws.readyState !== WebSocket.OPEN) return;
+    const now = Date.now();
+    for (const [callId, call] of activeRingingCalls.entries()) {
+      if (call.expiresAt <= now) {
+        activeRingingCalls.delete(callId);
+        continue;
+      }
+      if (!call.targets.includes(targetId)) continue;
+      if (call.deliveredSockets.has(ws)) continue;
+      call.deliveredSockets.add(ws);
+      sendJson(ws, {
+        type: 'relay:call',
+        callId: call.callId,
+        fromPeerId: call.fromPeerId,
+        fromName: call.fromName,
+        signalType: 'call:offer',
+        sdp: call.sdp,
+        timestamp: call.timestamp,
+      });
+    }
+  }
+
+  function hasBackgroundWakeCapableTarget(targetIds: string[]): boolean {
+    const now = Date.now();
+    for (const id of targetIds) {
+      const subs = pushSubscriptionsByTarget.get(id);
+      if (subs && subs.size > 0) return true;
+      const lastPoll = recentBackgroundPollTargets.get(id);
+      if (lastPoll && lastPoll + 180_000 > now) return true;
+    }
+    return false;
   }
 
   function broadcastDiscoverablePeers() {
@@ -1477,17 +1747,24 @@ async function startServer() {
           notifyPresence(existingId, false);
         }
 
+        const safeJwk: PublicKeyJwk = {
+          kty: 'EC',
+          crv: 'P-256',
+          x: msg.publicKeyJwk.x,
+          y: msg.publicKeyJwk.y,
+          ext: true,
+        };
+
+        const nameCheck = reserveUniqueName(msg.peerId, msg.displayName, safeJwk);
+        const resolvedName = nameCheck.ok
+          ? nameCheck.displayName
+          : nameCheck.suggestion;
+
         const peer: ConnectedPeer = {
           ws,
           peerId: msg.peerId,
-          displayName: sanitizeDisplayName(msg.displayName),
-          publicKeyJwk: {
-            kty: 'EC',
-            crv: 'P-256',
-            x: msg.publicKeyJwk.x,
-            y: msg.publicKeyJwk.y,
-            ext: true,
-          },
+          displayName: resolvedName,
+          publicKeyJwk: safeJwk,
           discoverable: Boolean(msg.discoverable),
           connectedAt: Date.now(),
         };
@@ -1499,7 +1776,19 @@ async function startServer() {
         } else {
           directory.delete(peer.peerId);
         }
-        sendJson(ws, { type: 'peer:registered', peerId: peer.peerId });
+        sendJson(ws, {
+          type: 'peer:registered',
+          peerId: peer.peerId,
+          displayName: peer.displayName,
+        });
+        if (!nameCheck.ok) {
+          sendJson(ws, {
+            type: 'peer:name_rejected',
+            requestedName: nameCheck.displayName,
+            suggestedName: nameCheck.suggestion,
+            message: nameCheck.error,
+          });
+        }
         broadcastDiscoverablePeers();
         notifyPresence(peer.peerId, true);
         flushQueuedForPeer(peer);
@@ -1548,6 +1837,7 @@ async function startServer() {
             notifyPresence(boxId, true);
           }
           flushSealedForTarget(ws, boxId);
+          flushRingingCallsForTarget(ws, boxId);
         }
         return;
       }
@@ -1555,7 +1845,20 @@ async function startServer() {
       if (type === 'peer:discoverable') {
         sender.discoverable = Boolean(msg.discoverable);
         if (typeof msg.displayName === 'string') {
-          sender.displayName = sanitizeDisplayName(msg.displayName);
+          if (normalizeUniqueNameKey(msg.displayName) !== normalizeUniqueNameKey(sender.displayName)) {
+            const nameCheck = reserveUniqueName(sender.peerId, msg.displayName, sender.publicKeyJwk);
+            if (nameCheck.ok) {
+              sender.displayName = nameCheck.displayName;
+              sendJson(ws, { type: 'peer:name_accepted', displayName: nameCheck.displayName });
+            } else {
+              sendJson(ws, {
+                type: 'peer:name_rejected',
+                requestedName: nameCheck.displayName,
+                suggestedName: nameCheck.suggestion,
+                message: nameCheck.error,
+              });
+            }
+          }
         }
         if (typeof msg.searchable === 'boolean') {
           if (msg.searchable) {
@@ -1835,31 +2138,65 @@ async function startServer() {
           safeAudioData = msg.audioData;
         }
 
+        const effectiveFromPeerId =
+          typeof msg.fromAliasId === 'string' && socketMailboxes.get(ws)?.has(msg.fromAliasId)
+            ? msg.fromAliasId
+            : sender.peerId;
+
+        const callTargets = Array.from(
+          new Set(
+            [msg.toPeerId, isValidPeerId(msg.fallbackToPeerId) ? msg.fallbackToPeerId : null].filter(
+              (x): x is string => Boolean(x)
+            )
+          )
+        );
+
         const targetWs =
           getTargetSocket(msg.toPeerId) ||
           (isValidPeerId(msg.fallbackToPeerId) ? getTargetSocket(msg.fallbackToPeerId) : null);
+
+        if (signalType === 'call:offer' && safeSdp) {
+          const deliveredSockets = new WeakSet<WebSocket>();
+          if (targetWs) deliveredSockets.add(targetWs);
+          activeRingingCalls.set(msg.callId, {
+            callId: msg.callId,
+            targets: callTargets,
+            fromPeerId: effectiveFromPeerId,
+            fromName: sender.displayName,
+            sdp: safeSdp,
+            timestamp: Date.now(),
+            expiresAt: Date.now() + 28_000,
+            deliveredSockets,
+          });
+        } else if (
+          signalType === 'call:answer' ||
+          signalType === 'call:reject' ||
+          signalType === 'call:hangup' ||
+          signalType === 'call:busy'
+        ) {
+          activeRingingCalls.delete(msg.callId);
+        }
+
         if (!targetWs) {
           if (signalType === 'call:offer') {
             triggerBlindPush(msg.toPeerId);
             if (isValidPeerId(msg.fallbackToPeerId) && msg.fallbackToPeerId !== msg.toPeerId) {
               triggerBlindPush(msg.fallbackToPeerId);
             }
-            sendJson(ws, {
-              type: 'relay:call',
-              callId: msg.callId,
-              fromPeerId: msg.toPeerId,
-              fromName: '',
-              signalType: 'call:hangup',
-              timestamp: Date.now(),
-            });
+            if (!hasBackgroundWakeCapableTarget(callTargets)) {
+              activeRingingCalls.delete(msg.callId);
+              sendJson(ws, {
+                type: 'relay:call',
+                callId: msg.callId,
+                fromPeerId: msg.toPeerId,
+                fromName: '',
+                signalType: 'call:hangup',
+                timestamp: Date.now(),
+              });
+            }
           }
           return;
         }
-
-        const effectiveFromPeerId =
-          typeof msg.fromAliasId === 'string' && socketMailboxes.get(ws)?.has(msg.fromAliasId)
-            ? msg.fromAliasId
-            : sender.peerId;
 
         sendJson(targetWs, {
           type: 'relay:call',

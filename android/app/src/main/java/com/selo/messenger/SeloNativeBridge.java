@@ -147,7 +147,7 @@ public class SeloNativeBridge {
             obj.put("canInstallPackages", SeloApkUpdater.canInstallPackages(ctx));
             return obj.toString();
         } catch (Exception ignored) {
-            return "{\"versionCode\":5,\"versionName\":\"1.4\"}";
+            return "{\"versionCode\":6,\"versionName\":\"1.5\"}";
         }
     }
 

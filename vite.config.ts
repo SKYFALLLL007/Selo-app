@@ -76,6 +76,10 @@ export default defineConfig(() => {
         },
       },
     ],
+    build: {
+      target: ['es2018', 'chrome64', 'safari13'],
+      cssTarget: ['chrome64', 'safari13'],
+    },
     resolve: {
       alias: {
         '@': path.resolve(__dirname, '.'),

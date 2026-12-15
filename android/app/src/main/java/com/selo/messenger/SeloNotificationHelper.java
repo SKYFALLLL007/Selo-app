@@ -13,6 +13,7 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.os.Build;
+import android.os.PowerManager;
 import androidx.core.app.NotificationCompat;
 import androidx.core.app.NotificationManagerCompat;
 import androidx.core.content.ContextCompat;
@@ -31,12 +32,17 @@ public final class SeloNotificationHelper {
     public static final String KEY_TARGETS_JSON = "targets_json";
     public static final String KEY_ENABLED = "blind_alerts_enabled";
     public static final String KEY_LAST_ALERT_COUNT = "last_alert_count";
+    public static final String KEY_LAST_WOKEN_CALL_ID = "last_woken_call_id";
+    public static final String EXTRA_INCOMING_CALL_ID = "selo_incoming_call_id";
+    public static final String EXTRA_INCOMING_CALLER = "selo_incoming_caller";
 
     public static final String DEFAULT_SERVER_URL = "https://selo-studio-1.ai.studio";
     public static final String CHANNEL_ALERTS = "selo_alerts_channel";
     public static final String CHANNEL_SERVICE = "selo_service_channel";
+    public static final String CHANNEL_CALLS = "selo_calls_channel";
     public static final int ALERT_NOTIF_ID = 7001;
     public static final int SERVICE_NOTIF_ID = 7002;
+    public static final int CALL_NOTIF_ID = 7003;
     public static final int JOB_ID = 7010;
 
     private SeloNotificationHelper() {}
@@ -59,13 +65,25 @@ public final class SeloNotificationHelper {
                 nm.createNotificationChannel(alerts);
             }
 
+            if (nm.getNotificationChannel(CHANNEL_CALLS) == null) {
+                NotificationChannel calls = new NotificationChannel(
+                    CHANNEL_CALLS,
+                    "Chamadas de voz do Selo",
+                    NotificationManager.IMPORTANCE_HIGH
+                );
+                calls.setDescription("Abre o Selo automaticamente quando uma ligação criptografada chega.");
+                calls.enableVibration(true);
+                calls.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+                nm.createNotificationChannel(calls);
+            }
+
             if (nm.getNotificationChannel(CHANNEL_SERVICE) == null) {
                 NotificationChannel service = new NotificationChannel(
                     CHANNEL_SERVICE,
                     "Escuta protegida em segundo plano",
                     NotificationManager.IMPORTANCE_MIN
                 );
-                service.setDescription("Mantém os alertas de mensagens ativos mesmo com o Selo minimizado.");
+                service.setDescription("Mantém os alertas de mensagens e chamadas ativos mesmo com o Selo minimizado.");
                 service.setShowBadge(false);
                 service.setSound(null, null);
                 nm.createNotificationChannel(service);
@@ -105,7 +123,7 @@ public final class SeloNotificationHelper {
         NotificationCompat.Builder builder = new NotificationCompat.Builder(ctx, CHANNEL_SERVICE)
             .setSmallIcon(R.drawable.ic_selo_notif)
             .setContentTitle("Selo protegido")
-            .setContentText("Aguardando mensagens cifradas em segundo plano")
+            .setContentText("Escuta ativa para mensagens e chamadas cifradas")
             .setOngoing(true)
             .setSilent(true)
             .setPriority(NotificationCompat.PRIORITY_MIN)
@@ -115,6 +133,81 @@ public final class SeloNotificationHelper {
         } catch (Throwable ignored) {
         }
         return builder.build();
+    }
+
+    public static void wakeAppForIncomingCall(Context ctx, String callId, String fromName) {
+        if (ctx == null || SeloNativeBridge.isForegroundActive) return;
+        ensureChannels(ctx);
+
+        PowerManager.WakeLock wakeLock = null;
+        try {
+            PowerManager pm = (PowerManager) ctx.getSystemService(Context.POWER_SERVICE);
+            if (pm != null) {
+                wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Selo:IncomingCallWake");
+                wakeLock.acquire(6000L);
+            }
+        } catch (Throwable ignored) {
+        }
+
+        try {
+            String safeName = (fromName == null || fromName.trim().isEmpty())
+                ? "Contato Selo"
+                : fromName.trim();
+
+            Intent launchIntent = new Intent(ctx, MainActivity.class);
+            launchIntent.addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK |
+                Intent.FLAG_ACTIVITY_SINGLE_TOP |
+                Intent.FLAG_ACTIVITY_CLEAR_TOP |
+                Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+            );
+            launchIntent.putExtra(EXTRA_INCOMING_CALL_ID, callId);
+            launchIntent.putExtra(EXTRA_INCOMING_CALLER, safeName);
+
+            int flags = PendingIntent.FLAG_UPDATE_CURRENT;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                flags |= PendingIntent.FLAG_IMMUTABLE;
+            }
+            PendingIntent fullScreenPi = PendingIntent.getActivity(ctx, 7003, launchIntent, flags);
+
+            if (hasNotificationPermission(ctx)) {
+                NotificationCompat.Builder builder = new NotificationCompat.Builder(ctx, CHANNEL_CALLS)
+                    .setSmallIcon(R.drawable.ic_selo_notif)
+                    .setContentTitle(safeName)
+                    .setContentText("Chamada de voz criptografada no Selo")
+                    .setCategory(NotificationCompat.CATEGORY_CALL)
+                    .setPriority(NotificationCompat.PRIORITY_MAX)
+                    .setDefaults(NotificationCompat.DEFAULT_ALL)
+                    .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                    .setAutoCancel(true)
+                    .setTimeoutAfter(28_000L)
+                    .setContentIntent(fullScreenPi)
+                    .setFullScreenIntent(fullScreenPi, true);
+                NotificationManagerCompat.from(ctx).notify(CALL_NOTIF_ID, builder.build());
+            }
+
+            try {
+                ctx.startActivity(launchIntent);
+            } catch (Throwable ignored) {
+                // FullScreenIntent notification handles wake-up on Android 10+ when direct startActivity is restricted
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            try {
+                if (wakeLock != null && wakeLock.isHeld()) {
+                    wakeLock.release();
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    public static void clearIncomingCallNotification(Context ctx) {
+        if (ctx == null) return;
+        try {
+            NotificationManagerCompat.from(ctx).cancel(CALL_NOTIF_ID);
+        } catch (Throwable ignored) {
+        }
     }
 
     public static void showBlindAlert(Context ctx, String title, String body) {
@@ -163,6 +256,7 @@ public final class SeloNotificationHelper {
         } catch (Throwable ignored) {
         }
         clearAlertNotification(ctx);
+        clearIncomingCallNotification(ctx);
     }
 
     public static void schedulePeriodicJob(Context ctx) {
@@ -260,6 +354,19 @@ public final class SeloNotificationHelper {
             if (SeloNativeBridge.isForegroundActive) return;
 
             JSONObject resp = new JSONObject(sb.toString());
+            JSONObject incomingCall = resp.optJSONObject("incomingCall");
+            if (incomingCall != null) {
+                String callId = incomingCall.optString("callId", "");
+                String fromName = incomingCall.optString("fromName", "Contato Selo");
+                String lastWokenId = prefs.getString(KEY_LAST_WOKEN_CALL_ID, "");
+                if (!callId.isEmpty() && !callId.equals(lastWokenId)) {
+                    prefs.edit().putString(KEY_LAST_WOKEN_CALL_ID, callId).apply();
+                    wakeAppForIncomingCall(ctx, callId, fromName);
+                }
+            } else {
+                clearIncomingCallNotification(ctx);
+            }
+
             int count = resp.optInt("count", 0);
             int lastCount = prefs.getInt(KEY_LAST_ALERT_COUNT, 0);
 

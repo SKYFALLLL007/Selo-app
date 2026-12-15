@@ -173,6 +173,11 @@ import { SettingsModal } from './components/SettingsModal';
 import { VaultModal } from './components/VaultModal';
 import { VoiceCallBar, type VoiceCallStatus } from './components/VoiceCallBar';
 import { YouTubeWatchPanel, type WatchTogetherState } from './components/YouTubeWatchPanel';
+import {
+  checkUniqueNameAvailability,
+  registerUniqueNameOnServer,
+  type NameCheckResult,
+} from './lib/uniqueName';
 import type { SeloVaultPayload } from './lib/vault';
 
 type WorkspaceView = 'chats' | 'add-contact' | 'my-key' | 'decrypt';
@@ -248,6 +253,9 @@ export default function App() {
   const [showSettingsModal, setShowSettingsModal] = useState(false);
 
   const [onboardingName, setOnboardingName] = useState('');
+  const [onboardingError, setOnboardingError] = useState('');
+  const [onboardingNameCheck, setOnboardingNameCheck] = useState<NameCheckResult | null>(null);
+  const [checkingOnboardingName, setCheckingOnboardingName] = useState(false);
   const [creatingIdentity, setCreatingIdentity] = useState(false);
 
   const [activeView, setActiveView] = useState<WorkspaceView>('chats');
@@ -1814,6 +1822,11 @@ export default function App() {
     onIncomingHandshake: handleIncomingHandshake,
     onDeliveryAck: handleDeliveryAck,
     onIncomingCallSignal: handleIncomingCallSignal,
+    onNameRejected: (info) => {
+      setComposerError(
+        `${info.message} Toque em "Minha Chave" para escolher outro nome.`
+      );
+    },
   });
   connectionStateRef.current = connectionState;
   sendCallSignalRef.current = sendCallSignal;
@@ -2209,12 +2222,66 @@ export default function App() {
     );
   }, [contacts, searchQuery]);
 
+  useEffect(() => {
+    if (identity) return;
+    const trimmed = onboardingName.trim();
+    if (trimmed.length < 2) {
+      setOnboardingNameCheck(null);
+      setCheckingOnboardingName(false);
+      return;
+    }
+    let cancelled = false;
+    setCheckingOnboardingName(true);
+    const timer = window.setTimeout(() => {
+      void checkUniqueNameAvailability(trimmed).then((res) => {
+        if (!cancelled) {
+          setOnboardingNameCheck(res);
+          setCheckingOnboardingName(false);
+        }
+      });
+    }, 280);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [identity, onboardingName]);
+
   const handleCreateIdentity = async (e: React.FormEvent) => {
     e.preventDefault();
     if (creatingIdentity) return;
+    const cleanName = onboardingName.trim().slice(0, 32);
+    if (cleanName.length < 2) {
+      setOnboardingError('Digite um nome com pelo menos 2 caracteres.');
+      return;
+    }
+    setOnboardingError('');
     setCreatingIdentity(true);
     try {
-      const created = await generateIdentity(onboardingName || 'Usuário Local');
+      const precheck = await checkUniqueNameAvailability(cleanName);
+      if (!precheck.available) {
+        setOnboardingNameCheck(precheck);
+        setOnboardingError(
+          precheck.reason || `O nome "${cleanName}" já está registrado no servidor.`
+        );
+        return;
+      }
+
+      const created = await generateIdentity(cleanName);
+      const reg = await registerUniqueNameOnServer({
+        peerId: created.peerId,
+        displayName: created.displayName,
+        publicKeyJwk: created.publicKeyJwk,
+      });
+      if (!reg.ok && !reg.networkUnavailable) {
+        setOnboardingError(reg.error);
+        setOnboardingNameCheck({
+          available: false,
+          displayName: cleanName,
+          suggestion: reg.suggestion,
+          reason: reg.error,
+        });
+        return;
+      }
       setIdentity(created);
     } finally {
       setCreatingIdentity(false);
@@ -3482,16 +3549,39 @@ export default function App() {
 
   if (isAppLocked && pinConfig?.enabled) {
     return (
-      <PinLockScreen
-        onUnlock={() => setIsAppLocked(false)}
-        onDuressUnlock={() => void handleDuressUnlock()}
-        onEmergencyWipe={handleWipeAll}
-      />
+      <div className="min-h-dvh flex flex-col">
+        <audio ref={remoteAudioRef} autoPlay playsInline className="sr-only" />
+        {callState && (
+          <VoiceCallBar
+            peerName={callState.peerName}
+            status={callState.status}
+            durationSec={callDurationSec}
+            isMuted={callState.isMuted}
+            transportMode={callState.transportMode}
+            onAccept={() => void handleAcceptVoiceCall()}
+            onReject={handleRejectVoiceCall}
+            onHangup={handleHangupVoiceCall}
+            onToggleMute={handleToggleCallMute}
+          />
+        )}
+        <div className="flex-1 min-h-0">
+          <PinLockScreen
+            onUnlock={() => setIsAppLocked(false)}
+            onDuressUnlock={() => void handleDuressUnlock()}
+            onEmergencyWipe={handleWipeAll}
+          />
+        </div>
+      </div>
     );
   }
 
   // Onboarding screen when user has no local identity yet
   if (!identity) {
+    const nameTakenOnServer =
+      onboardingName.trim().length >= 2 &&
+      onboardingNameCheck !== null &&
+      !onboardingNameCheck.available &&
+      !onboardingNameCheck.offline;
     return (
       <div className="min-h-dvh bg-[#F6F7F9] dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col items-center justify-center p-4 sm:p-6">
         <div className="w-full max-w-md rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 sm:p-8 shadow-sm space-y-6">
@@ -3527,34 +3617,85 @@ export default function App() {
               </button>
             </div>
             <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-              Não pedimos número de telefone, e-mail nem cadastro em nuvem. Suas chaves privadas ficam salvas apenas na memória deste navegador.
+              Não pedimos número de telefone ou e-mail. Escolha um nome único que ainda não esteja registrado no servidor.
             </p>
           </div>
 
           <form onSubmit={handleCreateIdentity} className="space-y-4">
-            <div>
-              <label htmlFor="display-name-input" className="block text-sm font-medium text-slate-800 dark:text-slate-200 mb-1.5">
-                Apelido exibido aos seus contatos
+            <div className="space-y-1.5">
+              <label htmlFor="display-name-input" className="block text-sm font-medium text-slate-800 dark:text-slate-200">
+                Nome único no Selo
               </label>
               <input
                 id="display-name-input"
                 type="text"
                 required
+                minLength={2}
                 maxLength={32}
                 value={onboardingName}
-                onChange={(e) => setOnboardingName(e.target.value)}
-                placeholder="Ex: Rafael, Dispositivo B..."
-                className="w-full h-12 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3.5 text-base text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:bg-white dark:focus:bg-slate-950"
+                onChange={(e) => {
+                  setOnboardingName(e.target.value);
+                  setOnboardingError('');
+                }}
+                placeholder="Ex: selo1, rafael..."
+                className={`w-full h-12 rounded-xl border bg-slate-50 dark:bg-slate-950 px-3.5 text-base text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:bg-white dark:focus:bg-slate-950 ${
+                  nameTakenOnServer || onboardingError
+                    ? 'border-red-400 dark:border-red-500 focus:ring-red-500'
+                    : 'border-slate-300 dark:border-slate-700 focus:ring-teal-600'
+                }`}
                 autoFocus
               />
+
+              {checkingOnboardingName && onboardingName.trim().length >= 2 && (
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Verificando disponibilidade no servidor...
+                </p>
+              )}
+
+              {!checkingOnboardingName && onboardingError && (
+                <p className="text-xs font-medium text-red-600 dark:text-red-400">
+                  {onboardingError}
+                </p>
+              )}
+
+              {!checkingOnboardingName &&
+                !onboardingError &&
+                onboardingNameCheck &&
+                onboardingName.trim().length >= 2 && (
+                  onboardingNameCheck.available ? (
+                    !onboardingNameCheck.offline && (
+                      <p className="text-xs font-medium text-emerald-700 dark:text-emerald-400">
+                        Nome único disponível no servidor.
+                      </p>
+                    )
+                  ) : (
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-red-600 dark:text-red-400">
+                      <span className="font-medium">
+                        {onboardingNameCheck.reason || 'Esse nome já está registrado no servidor.'}
+                      </span>
+                      {onboardingNameCheck.suggestion && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setOnboardingName(onboardingNameCheck.suggestion || '');
+                            setOnboardingError('');
+                          }}
+                          className="font-semibold text-teal-700 dark:text-teal-300 underline cursor-pointer"
+                        >
+                          Usar {onboardingNameCheck.suggestion}
+                        </button>
+                      )}
+                    </div>
+                  )
+                )}
             </div>
 
             <button
               type="submit"
-              disabled={creatingIdentity || !onboardingName.trim()}
+              disabled={creatingIdentity || onboardingName.trim().length < 2 || nameTakenOnServer}
               className="w-full min-h-[48px] rounded-xl bg-teal-700 px-4 py-3 text-sm font-semibold text-white hover:bg-teal-800 disabled:opacity-50 transition-colors cursor-pointer"
             >
-              {creatingIdentity ? 'Gerando chaves ECDH P-256...' : 'Criar Identidade Privada'}
+              {creatingIdentity ? 'Registrando nome único...' : 'Criar Identidade Privada'}
             </button>
           </form>
 
@@ -4154,9 +4295,20 @@ export default function App() {
               <div className="max-w-2xl mx-auto">
                 <MyKeyPanel
                   identity={identity}
-                  onUpdateDisplayName={(newName) =>
-                    setIdentity((prev) => (prev ? { ...prev, displayName: newName } : prev))
-                  }
+                  onUpdateDisplayName={async (newName) => {
+                    const reg = await registerUniqueNameOnServer({
+                      peerId: identity.peerId,
+                      displayName: newName,
+                      publicKeyJwk: identity.publicKeyJwk,
+                    });
+                    if (!reg.ok && !reg.networkUnavailable) {
+                      return { ok: false, error: reg.error };
+                    }
+                    const nextName = reg.ok ? reg.displayName : newName;
+                    setIdentity((prev) => (prev ? { ...prev, displayName: nextName } : prev));
+                    setComposerError('');
+                    return { ok: true };
+                  }}
                   onCreateDisposableAlias={handleCreateDisposableAlias}
                 />
               </div>

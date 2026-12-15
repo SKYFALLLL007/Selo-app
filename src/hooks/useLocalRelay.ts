@@ -52,6 +52,7 @@ interface UseLocalRelayOptions {
   onIncomingHandshake: (req: IncomingRelayRequest) => void;
   onDeliveryAck: (messageId: string, status: 'delivered' | 'queued' | 'peer_offline') => void;
   onIncomingCallSignal?: (signal: IncomingCallSignal) => void;
+  onNameRejected?: (info: { requestedName: string; suggestedName: string; message: string }) => void;
 }
 
 export function useLocalRelay({
@@ -65,6 +66,7 @@ export function useLocalRelay({
   onIncomingHandshake,
   onDeliveryAck,
   onIncomingCallSignal,
+  onNameRejected,
 }: UseLocalRelayOptions) {
   const [connectionState, setConnectionState] = useState<RelayConnectionState>('disconnected');
   const [nearbyPeers, setNearbyPeers] = useState<NearbyPeer[]>([]);
@@ -88,6 +90,7 @@ export function useLocalRelay({
     onIncomingHandshake,
     onDeliveryAck,
     onIncomingCallSignal,
+    onNameRejected,
   });
 
   identityRef.current = identity;
@@ -101,6 +104,7 @@ export function useLocalRelay({
     onIncomingHandshake,
     onDeliveryAck,
     onIncomingCallSignal,
+    onNameRejected,
   };
 
   const isNativeHiddenWithoutCall = () =>
@@ -302,6 +306,12 @@ export function useLocalRelay({
                 : undefined,
             audioData: typeof data.audioData === 'string' ? data.audioData : undefined,
             timestamp: Number(data.timestamp) || Date.now(),
+          });
+        } else if (data.type === 'peer:name_rejected') {
+          callbacksRef.current.onNameRejected?.({
+            requestedName: String(data.requestedName || ''),
+            suggestedName: String(data.suggestedName || ''),
+            message: String(data.message || 'Esse nome já está registrado no servidor.'),
           });
         }
       } catch {

@@ -1,3 +1,66 @@
+// Early polyfills for older Android WebViews, iOS Safari < 15.4, and LAN HTTP origins
+if (typeof globalThis !== 'undefined') {
+  const cryptoObj = globalThis.crypto as (Crypto & { randomUUID?: () => string }) | undefined;
+  if (cryptoObj && typeof cryptoObj.randomUUID !== 'function') {
+    cryptoObj.randomUUID = () => {
+      const bytes = new Uint8Array(16);
+      if (typeof cryptoObj.getRandomValues === 'function') {
+        cryptoObj.getRandomValues(bytes);
+      } else {
+        for (let i = 0; i < 16; i++) bytes[i] = Math.floor(Math.random() * 256);
+      }
+      bytes[6] = (bytes[6] & 0x0f) | 0x40;
+      bytes[8] = (bytes[8] & 0x3f) | 0x80;
+      const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+      return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+    };
+  }
+}
+
+if (typeof Object.hasOwn !== 'function') {
+  Object.hasOwn = (obj: object, prop: PropertyKey) =>
+    Object.prototype.hasOwnProperty.call(obj, prop);
+}
+
+if (typeof Array.prototype.at !== 'function') {
+  // eslint-disable-next-line no-extend-native
+  Array.prototype.at = function <T>(this: T[], index: number): T | undefined {
+    const len = this.length;
+    const rel = Math.trunc(index) || 0;
+    const k = rel >= 0 ? rel : len + rel;
+    return k >= 0 && k < len ? this[k] : undefined;
+  };
+}
+
+if (typeof String.prototype.at !== 'function') {
+  // eslint-disable-next-line no-extend-native
+  String.prototype.at = function (this: string, index: number): string | undefined {
+    const len = this.length;
+    const rel = Math.trunc(index) || 0;
+    const k = rel >= 0 ? rel : len + rel;
+    return k >= 0 && k < len ? this.charAt(k) : undefined;
+  };
+}
+
+if (typeof String.prototype.replaceAll !== 'function') {
+  // eslint-disable-next-line no-extend-native
+  String.prototype.replaceAll = function (
+    this: string,
+    search: string | RegExp,
+    replaceValue: string | ((substring: string, ...args: unknown[]) => string)
+  ): string {
+    if (search instanceof RegExp) {
+      if (!search.global) {
+        throw new TypeError('replaceAll requires global RegExp');
+      }
+      return this.replace(search, replaceValue as string);
+    }
+    return this.split(search).join(
+      typeof replaceValue === 'function' ? replaceValue(search) : replaceValue
+    );
+  };
+}
+
 import { createRoot } from 'react-dom/client';
 import App from './App.tsx';
 import './index.css';
