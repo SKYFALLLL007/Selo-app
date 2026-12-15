@@ -15,6 +15,7 @@ import {
   createEncryptedVault,
   decryptEncryptedVault,
   downloadVaultFile,
+  shareVaultFile,
   type SeloVaultPayload,
 } from '../lib/vault';
 import type { Contact, ChatMessage, UserIdentity } from '../types';
@@ -66,11 +67,14 @@ export const VaultModal: React.FC<VaultModalProps> = ({
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
+  const [lastBlob, setLastBlob] = useState<Blob | null>(null);
+
   const handleExport = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!identity) return;
     setExportError('');
     setExportSuccess('');
+    setLastBlob(null);
 
     if (exportPass.length < 6) {
       setExportError('A senha do cofre deve ter no mínimo 6 caracteres.');
@@ -97,10 +101,15 @@ export const VaultModal: React.FC<VaultModalProps> = ({
       };
 
       const blob = await createEncryptedVault(payload, exportPass);
-      downloadVaultFile(blob, identity.displayName);
-      setExportSuccess(
-        'Arquivo de cofre (.selo) baixado com sucesso! Guarde a senha criada — ela é necessária para restaurar este arquivo.'
-      );
+      setLastBlob(blob);
+      const res = await downloadVaultFile(blob, identity.displayName);
+      if (res.ok) {
+        setExportSuccess(
+          `Arquivo de cofre (.selo) salvo com sucesso em: ${res.location || 'Downloads'}. Guarde a senha criada — ela é necessária para restaurar este arquivo.`
+        );
+      } else {
+        setExportError(res.error || 'Não foi possível concluir o download do cofre.');
+      }
       setExportPass('');
       setExportConfirmPass('');
     } catch (err) {
@@ -261,9 +270,21 @@ export const VaultModal: React.FC<VaultModalProps> = ({
               )}
 
               {exportSuccess && (
-                <div className="rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 p-3 flex items-start gap-2.5 text-xs text-emerald-800 dark:text-emerald-200">
-                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
-                  <p>{exportSuccess}</p>
+                <div className="space-y-2">
+                  <div className="rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 p-3 flex items-start gap-2.5 text-xs text-emerald-800 dark:text-emerald-200">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                    <p>{exportSuccess}</p>
+                  </div>
+                  {lastBlob && (
+                    <button
+                      type="button"
+                      onClick={() => void shareVaultFile(lastBlob, identity?.displayName || 'meu-selo')}
+                      className="w-full min-h-[42px] inline-flex items-center justify-center gap-2 rounded-xl border border-teal-700/40 bg-teal-50 dark:bg-teal-950/60 px-4 py-2 text-xs font-semibold text-teal-800 dark:text-teal-300 hover:bg-teal-100 dark:hover:bg-teal-900/60 transition-colors cursor-pointer"
+                    >
+                      <ArrowDownToLine className="w-4 h-4" />
+                      <span>Compartilhar / Salvar Cópia Extra (.selo)</span>
+                    </button>
+                  )}
                 </div>
               )}
 

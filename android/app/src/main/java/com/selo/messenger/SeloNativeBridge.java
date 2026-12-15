@@ -194,4 +194,88 @@ public class SeloNativeBridge {
         } catch (Throwable ignored) {
         }
     }
+
+    @JavascriptInterface
+    public String saveFileToDevice(String filename, String mimeType, String base64Data) {
+        try {
+            byte[] bytes = android.util.Base64.decode(base64Data, android.util.Base64.DEFAULT);
+            String safeName = (filename == null || filename.trim().isEmpty()) ? "selo-backup.selo" : filename.trim();
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                android.content.ContentValues values = new android.content.ContentValues();
+                values.put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, safeName);
+                values.put(android.provider.MediaStore.MediaColumns.MIME_TYPE, mimeType != null ? mimeType : "application/octet-stream");
+                values.put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, android.os.Environment.DIRECTORY_DOWNLOADS + "/Selo");
+
+                android.content.ContentResolver resolver = activity.getContentResolver();
+                android.net.Uri uri = resolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+                if (uri != null) {
+                    try (java.io.OutputStream os = resolver.openOutputStream(uri)) {
+                        if (os != null) {
+                            os.write(bytes);
+                            os.flush();
+                        }
+                    }
+                    values.clear();
+                    values.put(android.provider.MediaStore.MediaColumns.IS_PENDING, 0);
+                    resolver.update(uri, values, null, null);
+                    return "{\"status\":\"saved\",\"location\":\"Downloads/Selo/" + safeName + "\"}";
+                }
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT) {
+                File downloadsDir = android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS);
+                if (downloadsDir != null) {
+                    if (!downloadsDir.exists()) downloadsDir.mkdirs();
+                    File seloDir = new File(downloadsDir, "Selo");
+                    if (!seloDir.exists()) seloDir.mkdirs();
+                    File outFile = new File(seloDir, safeName);
+                    try (FileOutputStream fos = new FileOutputStream(outFile)) {
+                        fos.write(bytes);
+                        fos.flush();
+                    }
+                    return "{\"status\":\"saved\",\"location\":\"" + outFile.getAbsolutePath() + "\"}";
+                }
+            }
+
+            activity.runOnUiThread(() -> activity.startCreateDocument(safeName, bytes));
+            return "{\"status\":\"picker\"}";
+        } catch (Throwable e) {
+            return "{\"status\":\"error\",\"error\":\"" + (e.getMessage() != null ? e.getMessage().replace("\"", "'") : "Erro") + "\"}";
+        }
+    }
+
+    @JavascriptInterface
+    public String shareFileFromDevice(String filename, String mimeType, String base64Data) {
+        try {
+            byte[] bytes = android.util.Base64.decode(base64Data, android.util.Base64.DEFAULT);
+            String safeName = (filename == null || filename.trim().isEmpty()) ? "selo-backup.selo" : filename.trim();
+            shareBytesDirect(activity, safeName, mimeType, bytes);
+            return "{\"status\":\"shared\"}";
+        } catch (Throwable e) {
+            return "{\"status\":\"error\",\"error\":\"" + (e.getMessage() != null ? e.getMessage().replace("\"", "'") : "Erro") + "\"}";
+        }
+    }
+
+    public static void shareBytesDirect(Context ctx, String filename, String mimeType, byte[] bytes) {
+        try {
+            File cacheDir = new File(ctx.getCacheDir(), "exports");
+            if (!cacheDir.exists()) cacheDir.mkdirs();
+            File outFile = new File(cacheDir, filename);
+            try (FileOutputStream fos = new FileOutputStream(outFile)) {
+                fos.write(bytes);
+                fos.flush();
+            }
+            android.net.Uri uri = androidx.core.content.FileProvider.getUriForFile(
+                ctx,
+                ctx.getPackageName() + ".fileprovider",
+                outFile
+            );
+            Intent intent = new Intent(Intent.ACTION_SEND);
+            intent.setType(mimeType != null ? mimeType : "application/octet-stream");
+            intent.putExtra(Intent.EXTRA_STREAM, uri);
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            Intent chooser = Intent.createChooser(intent, "Compartilhar Cofre do Selo");
+            chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            ctx.startActivity(chooser);
+        } catch (Throwable ignored) {}
+    }
 }

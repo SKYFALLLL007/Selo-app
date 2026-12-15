@@ -83,6 +83,52 @@ public class MainActivity extends BridgeActivity {
         super.onPause();
     }
 
+    public static final int REQ_SAVE_DOCUMENT = 9043;
+    private static volatile String pendingVaultFilename = null;
+    private static volatile byte[] pendingVaultBytes = null;
+
+    public void startCreateDocument(String filename, byte[] bytes) {
+        pendingVaultFilename = filename;
+        pendingVaultBytes = bytes;
+        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("application/octet-stream");
+        intent.putExtra(Intent.EXTRA_TITLE, filename != null ? filename : "selo-backup.selo");
+        try {
+            startActivityForResult(intent, REQ_SAVE_DOCUMENT);
+        } catch (Throwable e) {
+            SeloNativeBridge.shareBytesDirect(this, filename, "application/octet-stream", bytes);
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_SAVE_DOCUMENT) {
+            if (resultCode == RESULT_OK && data != null && data.getData() != null) {
+                android.net.Uri uri = data.getData();
+                byte[] bytes = pendingVaultBytes;
+                try {
+                    if (bytes != null) {
+                        try (java.io.OutputStream os = getContentResolver().openOutputStream(uri)) {
+                            if (os != null) {
+                                os.write(bytes);
+                                os.flush();
+                            }
+                        }
+                    }
+                    dispatchCustomEvent("selo:file-saved", "{\"status\":\"saved\",\"location\":\"Documentos / Downloads\"}");
+                } catch (Throwable err) {
+                    dispatchCustomEvent("selo:file-saved", "{\"status\":\"error\",\"error\":\"" + (err.getMessage() != null ? err.getMessage().replace("\"", "'") : "Erro") + "\"}");
+                }
+            } else {
+                dispatchCustomEvent("selo:file-saved", "{\"status\":\"cancelled\"}");
+            }
+            pendingVaultFilename = null;
+            pendingVaultBytes = null;
+        }
+    }
+
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         if (requestCode == SeloNativeBridge.REQ_POST_NOTIFICATIONS) {

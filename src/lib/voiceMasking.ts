@@ -123,6 +123,11 @@ export function createVoiceMaskPipeline(
     }
   };
 
+  const preHighPass = ctx.createBiquadFilter();
+  preHighPass.type = 'highpass';
+  preHighPass.frequency.value = 95;
+  preHighPass.Q.value = 0.7;
+
   const lowShelf = ctx.createBiquadFilter();
   lowShelf.type = 'lowshelf';
   lowShelf.frequency.value = 240;
@@ -135,6 +140,13 @@ export function createVoiceMaskPipeline(
   const highShelf = ctx.createBiquadFilter();
   highShelf.type = 'highshelf';
   highShelf.frequency.value = 2600;
+
+  const compressor = ctx.createDynamicsCompressor();
+  compressor.threshold.value = -14;
+  compressor.knee.value = 18;
+  compressor.ratio.value = 3;
+  compressor.attack.value = 0.005;
+  compressor.release.value = 0.12;
 
   let graphMode: 'bypass' | 'dsp' | null = null;
 
@@ -151,10 +163,12 @@ export function createVoiceMaskPipeline(
 
     try {
       source.disconnect();
+      preHighPass.disconnect();
       processor.disconnect();
       lowShelf.disconnect();
       midPeak.disconnect();
       highShelf.disconnect();
+      compressor.disconnect();
     } catch {
       // Ignore initial disconnect
     }
@@ -164,11 +178,13 @@ export function createVoiceMaskPipeline(
     } else {
       ring.fill(0);
       phase = 0;
-      source.connect(processor);
+      source.connect(preHighPass);
+      preHighPass.connect(processor);
       processor.connect(lowShelf);
       lowShelf.connect(midPeak);
       midPeak.connect(highShelf);
-      highShelf.connect(destination);
+      highShelf.connect(compressor);
+      compressor.connect(destination);
     }
     graphMode = targetMode;
   };

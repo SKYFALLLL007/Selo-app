@@ -1380,20 +1380,27 @@ export default function App() {
             localCallStreamRef.current = rawStream;
           }
 
-          rawStream.getAudioTracks().forEach((track) => {
-            track.enabled = !callMutedRef.current;
-          });
-
+          const currentVoiceMask = appearanceRef.current.voiceMask ?? 'off';
           const audioCtx = ensureUnlockedAudioContext();
-          if (!voiceMaskPipelineRef.current) {
-            voiceMaskPipelineRef.current = createVoiceMaskPipeline(
-              rawStream,
-              appearanceRef.current.voiceMask ?? 'off',
-              audioCtx
-            );
+          let activeStream = rawStream;
+
+          if (currentVoiceMask !== 'off') {
+            if (!voiceMaskPipelineRef.current) {
+              voiceMaskPipelineRef.current = createVoiceMaskPipeline(
+                rawStream,
+                currentVoiceMask,
+                audioCtx
+              );
+            }
+            activeStream = voiceMaskPipelineRef.current.maskedStream;
+          } else {
+            if (voiceMaskPipelineRef.current) {
+              voiceMaskPipelineRef.current.cleanup();
+              voiceMaskPipelineRef.current = null;
+            }
           }
-          const maskedStream = voiceMaskPipelineRef.current.maskedStream;
-          maskedStream.getAudioTracks().forEach((track) => {
+
+          activeStream.getAudioTracks().forEach((track) => {
             track.enabled = !callMutedRef.current;
           });
 
@@ -1425,7 +1432,7 @@ export default function App() {
           }
           voiceRelayRef.current = new EncryptedVoiceRelay({
             callId,
-            stream: maskedStream,
+            stream: activeStream,
             aesKey,
             audioCtx,
             isMuted: () => callMutedRef.current,
@@ -1563,6 +1570,8 @@ export default function App() {
         if (relayActiveCallIdRef.current === callId) return;
         const audioEl = remoteAudioRef.current;
         if (audioEl) {
+          audioEl.muted = false;
+          audioEl.volume = 1.0;
           const remoteStream = ev.streams[0] || new MediaStream([ev.track]);
           audioEl.srcObject = remoteStream;
           void audioEl.play().catch(() => {});
@@ -2945,18 +2954,24 @@ export default function App() {
       pendingIceRef.current = [];
       callMutedRef.current = false;
 
+      const currentVoiceMask = appearanceRef.current.voiceMask ?? 'off';
       let maskedStream = rawStream;
-      try {
-        const maskPipeline = createVoiceMaskPipeline(
-          rawStream,
-          appearanceRef.current.voiceMask ?? 'off',
-          audioCtx
-        );
-        voiceMaskPipelineRef.current = maskPipeline;
-        maskedStream = maskPipeline.maskedStream;
-      } catch {
+      if (currentVoiceMask !== 'off') {
+        const audioCtx = ensureUnlockedAudioContext();
+        try {
+          const maskPipeline = createVoiceMaskPipeline(
+            rawStream,
+            currentVoiceMask,
+            audioCtx
+          );
+          voiceMaskPipelineRef.current = maskPipeline;
+          maskedStream = maskPipeline.maskedStream;
+        } catch {
+          voiceMaskPipelineRef.current = null;
+          maskedStream = rawStream;
+        }
+      } else {
         voiceMaskPipelineRef.current = null;
-        maskedStream = rawStream;
       }
 
       const callId = crypto.randomUUID();
@@ -3045,18 +3060,24 @@ export default function App() {
 
       localCallStreamRef.current = rawStream;
       callMutedRef.current = false;
+      const currentVoiceMask = appearanceRef.current.voiceMask ?? 'off';
       let maskedStream = rawStream;
-      try {
-        const maskPipeline = createVoiceMaskPipeline(
-          rawStream,
-          appearanceRef.current.voiceMask ?? 'off',
-          audioCtx
-        );
-        voiceMaskPipelineRef.current = maskPipeline;
-        maskedStream = maskPipeline.maskedStream;
-      } catch {
+      if (currentVoiceMask !== 'off') {
+        const audioCtx = ensureUnlockedAudioContext();
+        try {
+          const maskPipeline = createVoiceMaskPipeline(
+            rawStream,
+            currentVoiceMask,
+            audioCtx
+          );
+          voiceMaskPipelineRef.current = maskPipeline;
+          maskedStream = maskPipeline.maskedStream;
+        } catch {
+          voiceMaskPipelineRef.current = null;
+          maskedStream = rawStream;
+        }
+      } else {
         voiceMaskPipelineRef.current = null;
-        maskedStream = rawStream;
       }
 
       active.status = 'connecting';

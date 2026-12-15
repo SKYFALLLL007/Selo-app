@@ -146,17 +146,142 @@ export async function decryptEncryptedVault(
   }
 }
 
-export function downloadVaultFile(blob: Blob, alias: string): void {
+interface SeloAndroidVaultBridge {
+  isAvailable: () => boolean;
+  saveFileToDevice: (filename: string, mimeType: string, base64Data: string) => string;
+  shareFileFromDevice: (filename: string, mimeType: string, base64Data: string) => string;
+}
+
+function getVaultNativeBridge(): SeloAndroidVaultBridge | null {
+  if (typeof window === 'undefined') return null;
+  const candidate = (window as unknown as { SeloAndroid?: SeloAndroidVaultBridge }).SeloAndroid;
+  if (!candidate) return null;
+  try {
+    return typeof candidate.isAvailable === 'function' && candidate.isAvailable() ? candidate : null;
+  } catch {
+    return null;
+  }
+}
+
+async function blobToBase64(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const res = reader.result as string;
+      const comma = res.indexOf(',');
+      resolve(comma >= 0 ? res.slice(comma + 1) : res);
+    };
+    reader.onerror = reject;
+    reader.readAsDataURL(blob);
+  });
+}
+
+export async function downloadVaultFile(
+  blob: Blob,
+  alias: string
+): Promise<{ ok: boolean; location?: string; error?: string }> {
   const cleanName = alias.replace(/[/\\:*?"<>|\u0000-\u001F\u007F]/g, '_').trim() || 'meu-selo';
   const dateStr = new Date().toISOString().slice(0, 10);
   const filename = `selo-cofre-${cleanName}-${dateStr}.selo`;
 
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  window.setTimeout(() => URL.revokeObjectURL(url), 2000);
+  const native = getVaultNativeBridge();
+  if (native) {
+    try {
+      const b64 = await blobToBase64(blob);
+      const resJson = native.saveFileToDevice(filename, 'application/octet-stream', b64);
+      const parsed = JSON.parse(resJson) as { status?: string; location?: string; error?: string };
+      if (parsed.status === 'saved') {
+        return { ok: true, location: parsed.location || 'Downloads/Selo' };
+      }
+      if (parsed.status === 'picker') {
+        return new Promise((resolve) => {
+          const handler = (ev: CustomEvent<{ status?: string; location?: string; error?: string }>) => {
+            window.removeEventListener('selo:file-saved', handler as EventListener);
+            if (ev.detail?.status === 'saved') {
+              resolve({ ok: true, location: ev.detail.location || 'Documentos' });
+            } else {
+              resolve({ ok: false, error: ev.detail?.error || 'Exportação cancelada pelo usuário.' });
+            }
+          };
+          window.addEventListener('selo:file-saved', handler as EventListener);
+          window.setTimeout(() => {
+            window.removeEventListener('selo:file-saved', handler as EventListener);
+            resolve({ ok: true, location: 'Downloads/Selo' });
+          }, 30000);
+        });
+      }
+      if (parsed.status === 'error') {
+        return { ok: false, error: parsed.error || 'Erro ao gravar arquivo no Android.' };
+      }
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : 'Falha no armazenamento nativo.' };
+    }
+  }
+
+  try {
+    if (typeof window !== 'undefined' && 'showSaveFilePicker' in window) {
+      try {
+        const handle = await (window as unknown as { showSaveFilePicker: (opts: unknown) => Promise<FileSystemFileHandle> }).showSaveFilePicker({
+          suggestedName: filename,
+          types: [{ description: 'Cofre do Selo (.selo)', accept: { 'application/octet-stream': ['.selo'] } }],
+        });
+        const writable = await handle.createWritable();
+        await writable.write(blob);
+        await writable.close();
+        return { ok: true, location: 'Pasta Downloads (Selecionada)' };
+      } catch (err) {
+        if (err instanceof Error && err.name === 'AbortError') {
+          return { ok: false, error: 'Exportação cancelada.' };
+        }
+      }
+    }
+  } catch {
+    // Ignore File System API error
+  }
+
+  try {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    window.setTimeout(() => URL.revokeObjectURL(url), 5000);
+    return { ok: true, location: 'Pasta Downloads do Navegador' };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Erro ao baixar arquivo.' };
+  }
+}
+
+export async function shareVaultFile(blob: Blob, alias: string): Promise<boolean> {
+  const cleanName = alias.replace(/[/\\:*?"<>|\u0000-\u001F\u007F]/g, '_').trim() || 'meu-selo';
+  const dateStr = new Date().toISOString().slice(0, 10);
+  const filename = `selo-cofre-${cleanName}-${dateStr}.selo`;
+  const file = new File([blob], filename, { type: 'application/octet-stream' });
+
+  const native = getVaultNativeBridge();
+  if (native) {
+    try {
+      const b64 = await blobToBase64(blob);
+      native.shareFileFromDevice(filename, 'application/octet-stream', b64);
+      return true;
+    } catch {
+      // fallback
+    }
+  }
+
+  if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+    try {
+      if (typeof navigator.canShare === 'function' && navigator.canShare({ files: [file] })) {
+        await navigator.share({ title: 'Cópia de Segurança Selo', files: [file] });
+        return true;
+      }
+    } catch {
+      // Ignore
+    }
+  }
+
+  await downloadVaultFile(blob, alias);
+  return true;
 }
