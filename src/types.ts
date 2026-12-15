@@ -70,7 +70,7 @@ export interface Contact {
   theirAliasId?: string;
 }
 
-export type MessageTransport = 'local-network' | 'offline-packet' | 'stego-png' | 'acoustic';
+export type MessageTransport = 'local-network' | 'offline-packet' | 'stego-png';
 export type MessageDeliveryStatus =
   | 'local-only'
   | 'sending'

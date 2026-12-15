@@ -1,17 +1,13 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   ClipboardPaste,
   Copy,
   Image as ImageIcon,
   LockOpen,
-  Mic,
-  MicOff,
   QrCode,
-  Radio,
   Upload,
   X,
 } from 'lucide-react';
-import { decodeAudioFileToPacket, startAcousticMicListener, type LiveMicListener } from '../lib/acoustic';
 import {
   decryptCompactBinaryPacket,
   decryptMessageFromContact,
@@ -36,7 +32,7 @@ interface DecryptPacketPanelProps {
   isModal?: boolean;
 }
 
-type DecryptTab = 'text' | 'stego' | 'acoustic';
+type DecryptTab = 'text' | 'stego';
 
 export const DecryptPacketPanel: React.FC<DecryptPacketPanelProps> = ({
   identity,
@@ -50,24 +46,10 @@ export const DecryptPacketPanel: React.FC<DecryptPacketPanelProps> = ({
   const [rawPacket, setRawPacket] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
-
-  // Acoustic live listening state
-  const [listening, setListening] = useState(false);
-  const [micLevel, setMicLevel] = useState(0);
-  const [acousticPhase, setAcousticPhase] = useState<'idle' | 'listening' | 'signal-detected'>('idle');
-  const [signalElapsedSec, setSignalElapsedSec] = useState(0);
   const [showScanner, setShowScanner] = useState(false);
-  const micListenerRef = useRef<LiveMicListener | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const pngInputRef = useRef<HTMLInputElement>(null);
-  const wavInputRef = useRef<HTMLInputElement>(null);
-
-  useEffect(() => {
-    return () => {
-      micListenerRef.current?.stop();
-    };
-  }, []);
 
   const decryptRatchetEnvelopeWithContacts = async (
     env: ReturnType<typeof compactBytesToRatchetEnvelope>
@@ -97,7 +79,7 @@ export const DecryptPacketPanel: React.FC<DecryptPacketPanelProps> = ({
     return { sender, res, plaintext: decoded.text };
   };
 
-  const handleBinaryPayload = async (bytes: Uint8Array, transport: 'stego-png' | 'acoustic') => {
+  const handleBinaryPayload = async (bytes: Uint8Array, transport: 'stego-png') => {
     if (bytes[0] === 0x54 || bytes[0] === 0x55) {
       const env = compactBytesToRatchetEnvelope(bytes);
       const { sender, res, plaintext } = await decryptRatchetEnvelopeWithContacts(env);
@@ -264,84 +246,19 @@ export const DecryptPacketPanel: React.FC<DecryptPacketPanelProps> = ({
     }
   };
 
-  const handleWavFile = async (file: File) => {
-    setErrorMsg('');
-    setSuccessMsg('');
-    try {
-      const bytes = await decodeAudioFileToPacket(file);
-      await handleBinaryPayload(bytes, 'acoustic');
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Falha ao decodificar arquivo de áudio.');
-    }
-  };
-
-  const handleToggleMic = async () => {
-    setErrorMsg('');
-    setSuccessMsg('');
-    if (listening) {
-      micListenerRef.current?.stop();
-      micListenerRef.current = null;
-      setListening(false);
-      setAcousticPhase('idle');
-      setSignalElapsedSec(0);
-      setMicLevel(0);
-      return;
-    }
-
-    try {
-      setListening(true);
-      setAcousticPhase('listening');
-      setSignalElapsedSec(0);
-      const listener = await startAcousticMicListener({
-        onLevel: (lvl) => setMicLevel(lvl),
-        onStatusChange: (status, elapsed) => {
-          setAcousticPhase(status);
-          setSignalElapsedSec(elapsed);
-        },
-        onPacketDetected: async (bytes) => {
-          setListening(false);
-          setAcousticPhase('idle');
-          setSignalElapsedSec(0);
-          setMicLevel(0);
-          micListenerRef.current = null;
-          try {
-            await handleBinaryPayload(bytes, 'acoustic');
-          } catch (err) {
-            setErrorMsg(err instanceof Error ? err.message : 'Sinal recebido, mas falhou ao decifrar.');
-          }
-        },
-        onError: (msg) => {
-          setListening(false);
-          setAcousticPhase('idle');
-          setSignalElapsedSec(0);
-          setMicLevel(0);
-          setErrorMsg(msg);
-        },
-      });
-      micListenerRef.current = listener;
-    } catch (err) {
-      setListening(false);
-      setAcousticPhase('idle');
-      setErrorMsg(err instanceof Error ? err.message : 'Não foi possível iniciar o microfone.');
-    }
-  };
-
   return (
     <div className="flex flex-col gap-5">
       <div className="flex items-start justify-between gap-4">
         <div>
           <h2 className="text-xl font-semibold text-slate-900 dark:text-slate-100">Decifrar Mensagem Offline</h2>
           <p className="mt-1 text-sm text-slate-600 dark:text-slate-300">
-            Abra pacotes <span className="font-mono text-slate-800 dark:text-slate-200">.msg</span>, leia QR Codes pela câmera, extraia mensagens em <strong>Fotos Seladas (.png)</strong> ou receba pelo <strong>Modem Acústico</strong>.
+            Abra pacotes <span className="font-mono text-slate-800 dark:text-slate-200">.msg</span>, leia QR Codes pela câmera ou extraia mensagens em <strong>Fotos Seladas (.png)</strong>.
           </p>
         </div>
         {isModal && onClose && (
           <button
             type="button"
-            onClick={() => {
-              micListenerRef.current?.stop();
-              onClose();
-            }}
+            onClick={onClose}
             className="min-h-[44px] min-w-[44px] -mr-2 -mt-2 flex items-center justify-center rounded-xl text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-slate-100 transition-colors cursor-pointer"
             aria-label="Fechar"
           >
@@ -351,7 +268,7 @@ export const DecryptPacketPanel: React.FC<DecryptPacketPanelProps> = ({
       </div>
 
       {/* Mode Tabs */}
-      <div className="grid grid-cols-3 gap-1 rounded-xl bg-slate-200/70 dark:bg-slate-800 p-1">
+      <div className="grid grid-cols-2 gap-1 rounded-xl bg-slate-200/70 dark:bg-slate-800 p-1">
         <button
           type="button"
           onClick={() => {
@@ -381,21 +298,6 @@ export const DecryptPacketPanel: React.FC<DecryptPacketPanelProps> = ({
         >
           <ImageIcon className="w-4 h-4 shrink-0" />
           <span>Foto Selada</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => {
-            setTab('acoustic');
-            setErrorMsg('');
-          }}
-          className={`min-h-[40px] flex items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs sm:text-sm font-medium transition-colors cursor-pointer whitespace-nowrap ${
-            tab === 'acoustic'
-              ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
-              : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100'
-          }`}
-        >
-          <Radio className="w-4 h-4 shrink-0" />
-          <span>Modem Som</span>
         </button>
       </div>
 
@@ -493,98 +395,6 @@ export const DecryptPacketPanel: React.FC<DecryptPacketPanelProps> = ({
               e.target.value = '';
             }}
           />
-        </div>
-      )}
-
-      {tab === 'acoustic' && (
-        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4">
-          <div className="space-y-1">
-            <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Receber por Modem Acústico (Som ou .wav)</h3>
-            <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-              <strong>Ordem importante:</strong> clique primeiro em <strong>Escutar Microfone</strong> neste aparelho e só depois toque em <strong>Transmitir pelo Alto-Falante</strong> no aparelho que envia (ou importe um arquivo <span className="font-mono">.wav</span>).
-            </p>
-          </div>
-
-          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 p-4 space-y-3">
-            <div className="flex items-center justify-between gap-2 text-xs">
-              <span className={acousticPhase === 'signal-detected' ? 'font-semibold text-teal-700 dark:text-teal-400' : 'text-slate-600 dark:text-slate-300'}>
-                {acousticPhase === 'signal-detected'
-                  ? `Sinal do Selo detectado! Recebendo pacote (${signalElapsedSec.toFixed(1)}s)...`
-                  : listening
-                  ? 'Microfone ativo — aguardando início da transmissão...'
-                  : 'Microfone em espera'}
-              </span>
-              <span className="font-mono tabular-nums text-slate-500 dark:text-slate-400 shrink-0">
-                Áudio: {Math.round(micLevel * 100)}%
-              </span>
-            </div>
-            <div className="h-2.5 w-full rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
-              <div
-                className={`h-full transition-all duration-75 ${
-                  acousticPhase === 'signal-detected' ? 'bg-teal-600' : 'bg-slate-500'
-                }`}
-                style={{ width: `${Math.round(micLevel * 100)}%` }}
-              />
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-              <button
-                type="button"
-                onClick={handleToggleMic}
-                className={`min-h-[44px] flex items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-medium text-white transition-colors cursor-pointer ${
-                  listening ? 'bg-red-600 hover:bg-red-700' : 'bg-teal-700 hover:bg-teal-800'
-                }`}
-              >
-                {listening ? (
-                  <>
-                    <MicOff className="w-4 h-4" />
-                    <span>Parar Escuta</span>
-                  </>
-                ) : (
-                  <>
-                    <Mic className="w-4 h-4" />
-                    <span>Escutar Microfone</span>
-                  </>
-                )}
-              </button>
-
-              {listening ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    const ok = micListenerRef.current?.tryDecodeNow();
-                    if (!ok) {
-                      setErrorMsg('Ainda não foi possível fechar um pacote completo. Aproxime mais os aparelhos, aumente o volume ou tente via arquivo .wav.');
-                    }
-                  }}
-                  className="min-h-[44px] flex items-center justify-center gap-2 rounded-xl border border-teal-700 dark:border-teal-600 bg-teal-50 dark:bg-teal-950/60 px-4 py-2.5 text-sm font-medium text-teal-800 dark:text-teal-200 hover:bg-teal-100 dark:hover:bg-teal-900/60 transition-colors cursor-pointer"
-                >
-                  <LockOpen className="w-4 h-4" />
-                  <span>Tentar Decodificar Agora</span>
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => wavInputRef.current?.click()}
-                  className="min-h-[44px] flex items-center justify-center gap-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-4 py-2.5 text-sm font-medium text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
-                >
-                  <Upload className="w-4 h-4" />
-                  <span>Importar Áudio .wav</span>
-                </button>
-              )}
-              <input
-                ref={wavInputRef}
-                type="file"
-                accept="audio/wav,audio/*"
-                className="hidden"
-                onChange={(e) => {
-                  const f = e.target.files?.[0];
-                  if (f) handleWavFile(f);
-                  e.target.value = '';
-                }}
-              />
-            </div>
-          </div>
         </div>
       )}
 

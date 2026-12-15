@@ -60,7 +60,6 @@ import {
   decryptMessageFromContact,
   derivePeerIdAndFingerprint,
   deriveVoiceCallKey,
-  encryptCompactBinaryPacket,
   generateDisposableAlias,
   generateDisposableMailboxId,
   generateIdentity,
@@ -92,7 +91,6 @@ import {
   parseRatchetTextPacket,
   ratchetDecryptBytes,
   ratchetEncryptBytes,
-  ratchetEnvelopeToCompactBytes,
 } from './lib/ratchet';
 import { sealMessageForRecipient, unsealMessageEnvelope } from './lib/sealedSender';
 import {
@@ -100,7 +98,7 @@ import {
   isRelayServerAvailable,
   SERVER_ENDPOINT_CHANGED_EVENT,
 } from './lib/serverEndpoint';
-import { embedPacketInPng, extractPacketFromPng } from './lib/steganography';
+import { extractPacketFromPng } from './lib/steganography';
 import {
   loadContacts,
   loadIdentity,
@@ -168,7 +166,6 @@ import { ProtectionSeal } from './components/ProtectionSeal';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { SafetyVerifyModal } from './components/SafetyVerifyModal';
 import { SeloVoiceIcon, SeloVoiceOffIcon } from './components/SeloVoiceIcons';
-import { SendSealedPhotoModal } from './components/SendSealedPhotoModal';
 import { SettingsModal } from './components/SettingsModal';
 import { VaultModal } from './components/VaultModal';
 import { VoiceCallBar, type VoiceCallStatus } from './components/VoiceCallBar';
@@ -280,7 +277,6 @@ export default function App() {
   const [composerError, setComposerError] = useState('');
   const [sending, setSending] = useState(false);
 
-  const [showSealedPhotoModal, setShowSealedPhotoModal] = useState(false);
   const [showVaultModal, setShowVaultModal] = useState(false);
   const [viewOnceDraft, setViewOnceDraft] = useState(false);
   const [showDisappearMenu, setShowDisappearMenu] = useState(false);
@@ -2293,11 +2289,6 @@ export default function App() {
     if (!identity || !activeContact || !draftText.trim() || sending) return;
 
     const text = draftText.trim();
-    if (composerMode === 'acoustic' && new TextEncoder().encode(text).length > 115) {
-      setComposerError('No Modem Som, cada mensagem cifrada aceita até 115 bytes (~115 letras). Para textos longos, use Foto Selada ou Pacote .msg.');
-      return;
-    }
-
     setComposerError('');
     setSending(true);
     setDraftText('');
@@ -2306,10 +2297,7 @@ export default function App() {
         const latestContact =
           contactsRef.current.find((c) => c.peerId === activeContact.peerId) || activeContact;
         const effId = latestContact.myLocalIdentity || identity;
-        const wireBytes =
-          composerMode === 'acoustic'
-            ? encodeTextWireBytes(text)
-            : padWirePayload(encodeTextWireBytes(text));
+        const wireBytes = padWirePayload(encodeTextWireBytes(text));
         const res = await ratchetEncryptBytes(effId, latestContact, wireBytes);
         updateContactRatchet(latestContact.peerId, res.nextRatchet);
         compactCacheRef.current.set(res.envelope.id, res.compactBytes);
@@ -2345,11 +2333,7 @@ export default function App() {
           }
         } else {
           const transport: MessageTransport =
-            composerMode === 'stego-png'
-              ? 'stego-png'
-              : composerMode === 'acoustic'
-              ? 'acoustic'
-              : 'offline-packet';
+            composerMode === 'stego-png' ? 'stego-png' : 'offline-packet';
 
           appendMessageIdempotent({
             id: res.envelope.id,
@@ -2364,11 +2348,7 @@ export default function App() {
           });
 
           const initialTab: ExportModalTab =
-            composerMode === 'stego-png'
-              ? 'stego'
-              : composerMode === 'acoustic'
-              ? 'acoustic'
-              : 'text';
+            composerMode === 'stego-png' ? 'stego' : 'text';
 
           setPacketExportData({
             recipientName: latestContact.displayName,
@@ -2385,47 +2365,6 @@ export default function App() {
     } finally {
       setSending(false);
     }
-  };
-
-  const handleOpenExportForMessage = async (msg: ChatMessage) => {
-    if (!identity || !activeContact) return;
-    let compactBytes = compactCacheRef.current.get(msg.id);
-    let packetStr = msg.rawPacket || '';
-
-    if (!compactBytes && packetStr.startsWith('SELO-DR3:')) {
-      const env = parseRatchetTextPacket(packetStr);
-      if (env) {
-        compactBytes = ratchetEnvelopeToCompactBytes(env);
-        compactCacheRef.current.set(msg.id, compactBytes);
-      }
-    }
-
-    if (!compactBytes) {
-      const effId = activeContact.myLocalIdentity || identity;
-      const generated = await encryptCompactBinaryPacket(
-        effId,
-        activeContact.publicKeyJwk,
-        activeContact.peerId,
-        msg.plaintext
-      );
-      compactBytes = generated.bytes;
-      compactCacheRef.current.set(msg.id, compactBytes);
-      if (!packetStr) packetStr = generated.rawPacket;
-    }
-
-    const initialTab: ExportModalTab =
-      msg.transport === 'stego-png'
-        ? 'stego'
-        : msg.transport === 'acoustic'
-        ? 'acoustic'
-        : 'text';
-    setPacketExportData({
-      recipientName: activeContact.displayName,
-      packet: packetStr,
-      compactBytes,
-      messageId: msg.id,
-      initialTab,
-    });
   };
 
   const handleSendFileAttachment = async (file: File, forceViewOnce?: boolean) => {
@@ -2532,99 +2471,6 @@ export default function App() {
       }
     } catch (err) {
       setComposerError(err instanceof Error ? err.message : 'Falha ao cifrar e enviar arquivo.');
-    } finally {
-      setSending(false);
-    }
-  };
-
-  const handleSendSealedPhoto = async (
-    secretText: string,
-    coverFile: File | null,
-    viewOnce?: boolean
-  ) => {
-    if (!identity || !activeContact) return;
-    if (connectionState !== 'connected') {
-      throw new Error('Conecte-se à Rede Local para enviar a Foto Selada diretamente.');
-    }
-
-    const isViewOnce = Boolean(viewOnce || viewOnceDraft);
-    setSending(true);
-    try {
-      const cleanCover =
-        coverFile && appearance.stripMetadata !== false
-          ? (await sanitizeFileMetadata(coverFile)).file
-          : coverFile;
-
-      await withPeerLock(activeContact.peerId, async () => {
-        const latestContact =
-          contactsRef.current.find((c) => c.peerId === activeContact.peerId) || activeContact;
-        const effId = latestContact.myLocalIdentity || identity;
-        const innerRes = await ratchetEncryptBytes(
-          effId,
-          latestContact,
-          padWirePayload(encodeTextWireBytes(secretText))
-        );
-        const contactAfterInner: Contact = { ...latestContact, ratchet: innerRes.nextRatchet };
-
-        const { blob, previewUrl } = await embedPacketInPng(innerRes.compactBytes, cleanCover);
-        URL.revokeObjectURL(previewUrl);
-
-        const pngBytes = new Uint8Array(await blob.arrayBuffer());
-        if (pngBytes.length > MAX_ATTACHMENT_BYTES) {
-          throw new Error('A foto escolhida gerou um PNG acima de 4 MB. Escolha uma foto menor ou use a capa padrão.');
-        }
-
-        const fileName = `foto-selada-${innerRes.envelope.id.slice(4, 12)}.png`;
-        const wireBytes = padWirePayload(
-          encodeFileWirePayload(
-            {
-              name: fileName,
-              mimeType: 'image/png',
-              size: pngBytes.length,
-              isStegoPng: true,
-              viewOnce: isViewOnce,
-              metadataStripped: true,
-            },
-            pngBytes
-          )
-        );
-
-        const outerRes = await ratchetEncryptBytes(effId, contactAfterInner, wireBytes);
-        updateContactRatchet(latestContact.peerId, outerRes.nextRatchet);
-        await saveAttachmentBlob(outerRes.envelope.id, blob);
-
-        const sent = await deliverRatchetPayload(
-          latestContact,
-          outerRes.rawPacket,
-          outerRes.envelope.id,
-          outerRes.envelope.ts
-        );
-
-        appendMessageIdempotent({
-          id: outerRes.envelope.id,
-          contactPeerId: latestContact.peerId,
-          direction: 'outgoing',
-          plaintext: isViewOnce ? 'Foto Selada (Visualização Única)' : secretText,
-          timestamp: outerRes.envelope.ts,
-          transport: 'stego-png',
-          status: sent ? 'sending' : 'peer_offline',
-          ratchetStep: outerRes.stepNumber,
-          viewOnce: isViewOnce,
-          isViewed: false,
-          attachment: {
-            name: fileName,
-            mimeType: 'image/png',
-            size: pngBytes.length,
-            isStegoPng: true,
-            viewOnce: isViewOnce,
-            isViewed: false,
-            metadataStripped: true,
-          },
-        });
-      });
-      if (isViewOnce) {
-        setViewOnceDraft(false);
-      }
     } finally {
       setSending(false);
     }
@@ -4508,117 +4354,248 @@ export default function App() {
                     </button>
 
                     {showChatManageMenu && (
-                      <div className="absolute right-0 mt-1.5 w-64 rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl p-1.5 z-40 space-y-1">
-                        <button
-                          type="button"
+                      <>
+                        <div
+                          className="fixed inset-0 z-30"
+                          aria-hidden="true"
                           onClick={() => {
-                            setYoutubeOpenByPeer((prev) => ({
-                              ...prev,
-                              [activeContact.peerId]: !prev[activeContact.peerId],
-                            }));
                             setShowChatManageMenu(false);
                             setShowDisappearMenu(false);
                           }}
-                          className={`w-full min-h-[38px] flex items-center justify-between gap-2.5 rounded-xl px-3 py-2 text-xs sm:text-sm font-medium transition-colors cursor-pointer text-left ${
-                            isYoutubeOpen
-                              ? 'bg-teal-50 dark:bg-teal-950/60 text-teal-800 dark:text-teal-300'
-                              : 'text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
-                          }`}
-                        >
-                          <span className="flex items-center gap-2.5 min-w-0">
-                            <Tv className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
-                            <span className="truncate">Assistir YouTube juntos</span>
-                          </span>
-                          {isYoutubeOpen && (
-                            <span className="text-[11px] font-semibold text-teal-700 dark:text-teal-400 shrink-0">
-                              Aberto
+                        />
+                        <div className="absolute right-0 mt-1.5 w-68 max-h-[75dvh] overflow-y-auto rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl p-1.5 z-40 space-y-1">
+                          <p className="px-3 pt-1 pb-0.5 text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                            Modo de envio
+                          </p>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setComposerMode('local-network');
+                              setShowChatManageMenu(false);
+                              setShowDisappearMenu(false);
+                            }}
+                            className={`w-full min-h-[38px] flex items-center justify-between gap-2.5 rounded-xl px-3 py-2 text-xs sm:text-sm font-medium transition-colors cursor-pointer text-left ${
+                              composerMode === 'local-network'
+                                ? 'bg-teal-50 dark:bg-teal-950/60 text-teal-800 dark:text-teal-300'
+                                : 'text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                            }`}
+                          >
+                            <span className="flex items-center gap-2.5 min-w-0">
+                              <Radio className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
+                              <span className="truncate">Rede Local</span>
                             </span>
+                            {composerMode === 'local-network' && (
+                              <Check className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
+                            )}
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setComposerMode('offline-packet');
+                              setShowChatManageMenu(false);
+                              setShowDisappearMenu(false);
+                            }}
+                            className={`w-full min-h-[38px] flex items-center justify-between gap-2.5 rounded-xl px-3 py-2 text-xs sm:text-sm font-medium transition-colors cursor-pointer text-left ${
+                              composerMode === 'offline-packet'
+                                ? 'bg-teal-50 dark:bg-teal-950/60 text-teal-800 dark:text-teal-300'
+                                : 'text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                            }`}
+                          >
+                            <span className="flex items-center gap-2.5 min-w-0">
+                              <PackageCheck className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
+                              <span className="truncate">Pacote .msg</span>
+                            </span>
+                            {composerMode === 'offline-packet' && (
+                              <Check className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
+                            )}
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setComposerMode('stego-png');
+                              setShowChatManageMenu(false);
+                              setShowDisappearMenu(false);
+                            }}
+                            className={`w-full min-h-[38px] flex items-center justify-between gap-2.5 rounded-xl px-3 py-2 text-xs sm:text-sm font-medium transition-colors cursor-pointer text-left ${
+                              composerMode === 'stego-png'
+                                ? 'bg-teal-50 dark:bg-teal-950/60 text-teal-800 dark:text-teal-300'
+                                : 'text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                            }`}
+                          >
+                            <span className="flex items-center gap-2.5 min-w-0">
+                              <ImagePlus className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
+                              <span className="truncate">Foto Selada</span>
+                            </span>
+                            {composerMode === 'stego-png' && (
+                              <Check className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
+                            )}
+                          </button>
+
+                          <div className="my-1 border-t border-slate-200 dark:border-slate-800" />
+
+                          <button
+                            type="button"
+                            onClick={handleCycleVoiceMask}
+                            title="Camuflagem local de voz (anti-biometria vocal)"
+                            className={`w-full min-h-[38px] flex items-center justify-between gap-2.5 rounded-xl px-3 py-2 text-xs sm:text-sm font-medium transition-colors cursor-pointer text-left ${
+                              activeVoiceMask !== 'off'
+                                ? 'bg-teal-50 dark:bg-teal-950/60 text-teal-800 dark:text-teal-300'
+                                : 'text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                            }`}
+                          >
+                            <span className="flex items-center gap-2.5 min-w-0">
+                              <AudioWaveform className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
+                              <span className="truncate">Camuflar Voz</span>
+                            </span>
+                            <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 shrink-0">
+                              {activeVoiceMask !== 'off' ? activeMaskOption.shortLabel : 'Off'}
+                            </span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => setViewOnceDraft((v) => !v)}
+                            title="Mídia de Visualização Única: autodestrói após o destinatário abrir ou escutar"
+                            className={`w-full min-h-[38px] flex items-center justify-between gap-2.5 rounded-xl px-3 py-2 text-xs sm:text-sm font-medium transition-colors cursor-pointer text-left ${
+                              viewOnceDraft
+                                ? 'bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300'
+                                : 'text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                            }`}
+                          >
+                            <span className="flex items-center gap-2.5 min-w-0">
+                              <Flame
+                                className={`w-4 h-4 shrink-0 ${
+                                  viewOnceDraft
+                                    ? 'text-amber-600 dark:text-amber-400'
+                                    : 'text-teal-700 dark:text-teal-400'
+                                }`}
+                              />
+                              <span className="truncate">Visualização Única</span>
+                            </span>
+                            <span
+                              className={`text-[11px] font-semibold shrink-0 ${
+                                viewOnceDraft
+                                  ? 'text-amber-700 dark:text-amber-300'
+                                  : 'text-slate-500 dark:text-slate-400'
+                              }`}
+                            >
+                              {viewOnceDraft ? '1x Ativa' : 'Off'}
+                            </span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setYoutubeOpenByPeer((prev) => ({
+                                ...prev,
+                                [activeContact.peerId]: !prev[activeContact.peerId],
+                              }));
+                              setShowChatManageMenu(false);
+                              setShowDisappearMenu(false);
+                            }}
+                            className={`w-full min-h-[38px] flex items-center justify-between gap-2.5 rounded-xl px-3 py-2 text-xs sm:text-sm font-medium transition-colors cursor-pointer text-left ${
+                              isYoutubeOpen
+                                ? 'bg-teal-50 dark:bg-teal-950/60 text-teal-800 dark:text-teal-300'
+                                : 'text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                            }`}
+                          >
+                            <span className="flex items-center gap-2.5 min-w-0">
+                              <Tv className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
+                              <span className="truncate">Assistir YouTube juntos</span>
+                            </span>
+                            {isYoutubeOpen && (
+                              <span className="text-[11px] font-semibold text-teal-700 dark:text-teal-400 shrink-0">
+                                Aberto
+                              </span>
+                            )}
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => setShowDisappearMenu((v) => !v)}
+                            className={`w-full min-h-[38px] flex items-center justify-between gap-2.5 rounded-xl px-3 py-2 text-xs sm:text-sm font-medium transition-colors cursor-pointer text-left ${
+                              timerShort
+                                ? 'bg-teal-50 dark:bg-teal-950/60 text-teal-800 dark:text-teal-300'
+                                : 'text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                            }`}
+                          >
+                            <span className="flex items-center gap-2.5 min-w-0">
+                              <Timer className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
+                              <span className="truncate">Mensagens temporárias</span>
+                            </span>
+                            <span className="text-[11px] font-semibold tabular-nums text-slate-500 dark:text-slate-400 shrink-0">
+                              {timerShort || 'Off'}
+                            </span>
+                          </button>
+
+                          {showDisappearMenu && (
+                            <div className="mx-1 my-1 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950/70 p-1.5 space-y-1">
+                              <p className="px-2 py-0.5 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                                Apagar mensagens após:
+                              </p>
+                              {DISAPPEAR_OPTIONS.map((opt) => {
+                                const isSelectedTimer = (activeContact.disappearAfterMs ?? 0) === opt.ms;
+                                return (
+                                  <button
+                                    key={opt.ms}
+                                    type="button"
+                                    onClick={() => void handleSetDisappearTimer(opt.ms)}
+                                    className={`w-full min-h-[34px] flex items-center justify-between rounded-lg px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer ${
+                                      isSelectedTimer
+                                        ? 'bg-teal-700 text-white'
+                                        : 'text-slate-800 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-800'
+                                    }`}
+                                  >
+                                    <span>{opt.label}</span>
+                                    {isSelectedTimer && <span className="text-[11px]">Ativo</span>}
+                                  </button>
+                                );
+                              })}
+                            </div>
                           )}
-                        </button>
 
-                        <button
-                          type="button"
-                          onClick={() => setShowDisappearMenu((v) => !v)}
-                          className={`w-full min-h-[38px] flex items-center justify-between gap-2.5 rounded-xl px-3 py-2 text-xs sm:text-sm font-medium transition-colors cursor-pointer text-left ${
-                            timerShort
-                              ? 'bg-teal-50 dark:bg-teal-950/60 text-teal-800 dark:text-teal-300'
-                              : 'text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
-                          }`}
-                        >
-                          <span className="flex items-center gap-2.5 min-w-0">
-                            <Timer className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
-                            <span className="truncate">Mensagens temporárias</span>
-                          </span>
-                          <span className="text-[11px] font-semibold tabular-nums text-slate-500 dark:text-slate-400 shrink-0">
-                            {timerShort || 'Off'}
-                          </span>
-                        </button>
+                          <div className="my-1 border-t border-slate-200 dark:border-slate-800" />
 
-                        {showDisappearMenu && (
-                          <div className="mx-1 my-1 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950/70 p-1.5 space-y-1">
-                            <p className="px-2 py-0.5 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                              Apagar mensagens após:
-                            </p>
-                            {DISAPPEAR_OPTIONS.map((opt) => {
-                              const isSelectedTimer = (activeContact.disappearAfterMs ?? 0) === opt.ms;
-                              return (
-                                <button
-                                  key={opt.ms}
-                                  type="button"
-                                  onClick={() => void handleSetDisappearTimer(opt.ms)}
-                                  className={`w-full min-h-[34px] flex items-center justify-between rounded-lg px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer ${
-                                    isSelectedTimer
-                                      ? 'bg-teal-700 text-white'
-                                      : 'text-slate-800 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-800'
-                                  }`}
-                                >
-                                  <span>{opt.label}</span>
-                                  {isSelectedTimer && <span className="text-[11px]">Ativo</span>}
-                                </button>
-                              );
-                            })}
-                          </div>
-                        )}
-
-                        <div className="my-1 border-t border-slate-200 dark:border-slate-800" />
-
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setShowChatManageMenu(false);
-                            setShowDisappearMenu(false);
-                            setManageModalState({ peerId: activeContact.peerId, action: 'clear' });
-                          }}
-                          className="w-full min-h-[38px] flex items-center gap-2.5 rounded-xl px-3 py-2 text-xs sm:text-sm font-medium text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer text-left"
-                        >
-                          <Eraser className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
-                          <span>Limpar conversa</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setShowChatManageMenu(false);
-                            setShowDisappearMenu(false);
-                            setManageModalState({ peerId: activeContact.peerId, action: 'delete' });
-                          }}
-                          className="w-full min-h-[38px] flex items-center gap-2.5 rounded-xl px-3 py-2 text-xs sm:text-sm font-medium text-amber-700 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/30 transition-colors cursor-pointer text-left"
-                        >
-                          <Trash2 className="w-4 h-4 shrink-0" />
-                          <span>Apagar contato da lista</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setShowChatManageMenu(false);
-                            setShowDisappearMenu(false);
-                            setManageModalState({ peerId: activeContact.peerId, action: 'unlink' });
-                          }}
-                          className="w-full min-h-[38px] flex items-center gap-2.5 rounded-xl px-3 py-2 text-xs sm:text-sm font-medium text-red-700 dark:text-red-300 hover:bg-red-50 dark:hover:bg-red-950/30 transition-colors cursor-pointer text-left"
-                        >
-                          <Unlink className="w-4 h-4 shrink-0" />
-                          <span>Desvincular silenciosamente</span>
-                        </button>
-                      </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setShowChatManageMenu(false);
+                              setShowDisappearMenu(false);
+                              setManageModalState({ peerId: activeContact.peerId, action: 'clear' });
+                            }}
+                            className="w-full min-h-[38px] flex items-center gap-2.5 rounded-xl px-3 py-2 text-xs sm:text-sm font-medium text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer text-left"
+                          >
+                            <Eraser className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
+                            <span>Limpar conversa</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setShowChatManageMenu(false);
+                              setShowDisappearMenu(false);
+                              setManageModalState({ peerId: activeContact.peerId, action: 'delete' });
+                            }}
+                            className="w-full min-h-[38px] flex items-center gap-2.5 rounded-xl px-3 py-2 text-xs sm:text-sm font-medium text-amber-700 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/30 transition-colors cursor-pointer text-left"
+                          >
+                            <Trash2 className="w-4 h-4 shrink-0" />
+                            <span>Apagar contato da lista</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setShowChatManageMenu(false);
+                              setShowDisappearMenu(false);
+                              setManageModalState({ peerId: activeContact.peerId, action: 'unlink' });
+                            }}
+                            className="w-full min-h-[38px] flex items-center gap-2.5 rounded-xl px-3 py-2 text-xs sm:text-sm font-medium text-red-700 dark:text-red-300 hover:bg-red-50 dark:hover:bg-red-950/30 transition-colors cursor-pointer text-left"
+                          >
+                            <Unlink className="w-4 h-4 shrink-0" />
+                            <span>Desvincular silenciosamente</span>
+                          </button>
+                        </div>
+                      </>
                     )}
                   </div>
                 </div>
@@ -4747,8 +4724,6 @@ export default function App() {
                           <span>
                             {msg.transport === 'stego-png'
                               ? 'Foto selada (.png)'
-                              : msg.transport === 'acoustic'
-                              ? 'Modem acústico'
                               : msg.transport === 'offline-packet'
                               ? 'Pacote offline'
                               : msg.status === 'read'
@@ -4780,18 +4755,6 @@ export default function App() {
                               </span>
                             </>
                           )}
-                          {isOutgoing && !msg.attachment && !msg.youtubeShare && (
-                            <>
-                              <span aria-hidden="true">·</span>
-                              <button
-                                type="button"
-                                onClick={() => handleOpenExportForMessage(msg)}
-                                className="font-medium text-teal-700 dark:text-teal-400 hover:underline cursor-pointer"
-                              >
-                                Foto / Som / .msg
-                              </button>
-                            </>
-                          )}
                         </div>
                       </div>
                     );
@@ -4803,157 +4766,24 @@ export default function App() {
               {/* Message & Audio Composer (Always pinned at bottom below thread) */}
               <div
                 className={`shrink-0 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 ${
-                  isYoutubeOpen ? 'p-2.5 sm:p-3.5 space-y-2' : 'p-3 sm:p-4 space-y-2.5'
+                  isYoutubeOpen ? 'p-2.5 sm:p-3.5 space-y-2' : 'p-3 sm:p-4 space-y-2'
                 }`}
               >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="inline-flex flex-wrap items-center gap-1 rounded-xl bg-slate-100 dark:bg-slate-800 p-1">
-                    <button
-                      type="button"
-                      onClick={() => setComposerMode('local-network')}
-                      className={`min-h-[30px] px-2.5 py-1 rounded-lg text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
-                        composerMode === 'local-network'
-                          ? 'bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 shadow-xs'
-                          : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100'
-                      }`}
-                    >
-                      Rede Local
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setComposerMode('offline-packet')}
-                      className={`min-h-[30px] px-2.5 py-1 rounded-lg text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
-                        composerMode === 'offline-packet'
-                          ? 'bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 shadow-xs'
-                          : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100'
-                      }`}
-                    >
-                      Pacote .msg
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setComposerMode('stego-png')}
-                      className={`min-h-[30px] px-2.5 py-1 rounded-lg text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
-                        composerMode === 'stego-png'
-                          ? 'bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 shadow-xs'
-                          : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100'
-                      }`}
-                    >
-                      Foto Selada
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setComposerMode('acoustic')}
-                      className={`min-h-[30px] px-2.5 py-1 rounded-lg text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
-                        composerMode === 'acoustic'
-                          ? 'bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 shadow-xs'
-                          : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100'
-                      }`}
-                    >
-                      Modem Som
-                    </button>
-                  </div>
-
-                  <span className={`text-xs text-slate-500 dark:text-slate-400 ${isYoutubeOpen ? 'hidden sm:inline' : ''}`}>
-                    {composerMode === 'local-network'
-                      ? connectionState === 'connected'
-                        ? 'Entrega direta ou automática quando o contato entrar'
-                        : 'Sem rede agora · Envia automático quando voltar'
-                      : composerMode === 'stego-png'
-                      ? 'Esconde a mensagem em foto PNG'
-                      : composerMode === 'acoustic'
-                      ? 'Transmite por som ou rádio walkie-talkie'
-                      : 'Criptografa localmente sem usar rede'}
-                  </span>
-                </div>
+                <input
+                  ref={fileAttachInputRef}
+                  type="file"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) void handleSendFileAttachment(f);
+                    e.target.value = '';
+                  }}
+                />
 
                 {composerError && (
                   <p className="text-xs font-medium text-red-600 dark:text-red-400" role="alert">
                     {composerError}
                   </p>
-                )}
-
-                {composerMode === 'local-network' && connectionState === 'connected' && (
-                  <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
-                    <button
-                      type="button"
-                      disabled={sending || isRecordingAudio}
-                      onClick={() => fileAttachInputRef.current?.click()}
-                      className="min-h-[34px] inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2.5 sm:px-3 py-1 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50"
-                    >
-                      <Paperclip className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400" />
-                      <span>Arquivo</span>
-                    </button>
-                    <button
-                      type="button"
-                      disabled={sending || isRecordingAudio}
-                      onClick={() => setShowSealedPhotoModal(true)}
-                      className="min-h-[34px] inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2.5 sm:px-3 py-1 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50"
-                    >
-                      <ImagePlus className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400" />
-                      <span>Foto Selada</span>
-                    </button>
-                    <button
-                      type="button"
-                      disabled={sending || isRecordingAudio}
-                      onClick={() => void handleStartRecordingAudio()}
-                      className="min-h-[34px] inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2.5 sm:px-3 py-1 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50"
-                    >
-                      <Mic className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400" />
-                      <span>Gravar Áudio</span>
-                    </button>
-                    <button
-                      type="button"
-                      disabled={sending || isRecordingAudio}
-                      onClick={handleCycleVoiceMask}
-                      title="Camuflagem local de voz (anti-biometria vocal)"
-                      className={`min-h-[34px] inline-flex items-center gap-1.5 rounded-xl border px-2.5 sm:px-3 py-1 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50 ${
-                        activeVoiceMask !== 'off'
-                          ? 'border-teal-600 bg-teal-500/15 text-teal-800 dark:text-teal-200 shadow-xs'
-                          : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700'
-                      }`}
-                    >
-                      <AudioWaveform className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400" />
-                      <span>
-                        {activeVoiceMask !== 'off'
-                          ? `Voz: ${activeMaskOption.shortLabel}`
-                          : 'Camuflar Voz'}
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      disabled={sending || isRecordingAudio}
-                      onClick={() => setViewOnceDraft((v) => !v)}
-                      title="Mídia de Visualização Única: autodestrói após o destinatário abrir ou escutar"
-                      className={`min-h-[34px] inline-flex items-center gap-1.5 rounded-xl border px-2.5 sm:px-3 py-1 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50 ${
-                        viewOnceDraft
-                          ? 'border-amber-500 bg-amber-500/15 text-amber-800 dark:text-amber-200 shadow-xs'
-                          : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700'
-                      }`}
-                    >
-                      <span
-                        className={`h-4 px-1 rounded-full text-[10px] font-bold flex items-center justify-center ${
-                          viewOnceDraft
-                            ? 'bg-amber-600 text-white'
-                            : 'bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300'
-                        }`}
-                      >
-                        1x
-                      </span>
-                      <span>{viewOnceDraft ? '1x Única Ativa' : 'Visualização Única'}</span>
-                      {viewOnceDraft && <Flame className="w-3 h-3 text-amber-500" />}
-                    </button>
-                    <input
-                      ref={fileAttachInputRef}
-                      type="file"
-                      className="hidden"
-                      onChange={(e) => {
-                        const f = e.target.files?.[0];
-                        if (f) void handleSendFileAttachment(f);
-                        e.target.value = '';
-                      }}
-                    />
-                  </div>
                 )}
 
                 {isRecordingAudio ? (
@@ -5002,44 +4832,76 @@ export default function App() {
                       placeholder={
                         composerMode === 'local-network'
                           ? isYoutubeOpen
-                            ? `Conversar com ${activeContact.displayName} (texto ou áudio)...`
+                            ? `Conversar com ${activeContact.displayName}...`
+                            : viewOnceDraft
+                            ? `Mensagem para ${activeContact.displayName} (mídia 1x ativa)...`
                             : `Mensagem cifrada para ${activeContact.displayName}...`
                           : composerMode === 'stego-png'
-                          ? `Escreva para ocultar dentro de uma foto PNG...`
-                          : composerMode === 'acoustic'
-                          ? `Mensagem curta para transmitir por som/rádio...`
-                          : `Escreva para gerar pacote cifrado offline...`
+                          ? 'Foto Selada: escreva para ocultar na foto PNG...'
+                          : 'Pacote .msg: escreva para cifrar offline...'
                       }
                       className="flex-1 min-h-[48px] max-h-32 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3.5 py-2.5 text-base text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:bg-white dark:focus:bg-slate-950 resize-none"
                     />
-                    {composerMode === 'local-network' && connectionState === 'connected' && (
+                    <button
+                      type="button"
+                      disabled={sending}
+                      onClick={() => {
+                        if (composerMode !== 'local-network' || connectionState !== 'connected') {
+                          setComposerError(
+                            'Conecte-se à Rede Local e selecione Rede Local nos 3 pontos para anexar arquivos.'
+                          );
+                          return;
+                        }
+                        fileAttachInputRef.current?.click();
+                      }}
+                      title="Enviar arquivo"
+                      aria-label="Enviar arquivo"
+                      className={`min-h-[48px] min-w-[48px] inline-flex items-center justify-center rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors cursor-pointer shrink-0 disabled:opacity-45 ${
+                        composerMode !== 'local-network' || connectionState !== 'connected'
+                          ? 'opacity-50'
+                          : ''
+                      }`}
+                    >
+                      <Paperclip className="w-5 h-5 text-teal-700 dark:text-teal-400" />
+                    </button>
+                    {draftText.trim().length > 0 ? (
+                      <button
+                        type="submit"
+                        disabled={sending}
+                        aria-label={composerMode === 'local-network' ? 'Enviar mensagem' : 'Cifrar pacote'}
+                        title={composerMode === 'local-network' ? 'Enviar' : 'Cifrar'}
+                        className="min-h-[48px] min-w-[48px] inline-flex items-center justify-center rounded-xl bg-teal-700 text-white hover:bg-teal-800 disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer shrink-0"
+                      >
+                        {composerMode === 'local-network' ? (
+                          <Send className="w-5 h-5" />
+                        ) : (
+                          <PackageCheck className="w-5 h-5" />
+                        )}
+                      </button>
+                    ) : (
                       <button
                         type="button"
                         disabled={sending}
-                        onClick={() => void handleStartRecordingAudio()}
+                        onClick={() => {
+                          if (composerMode !== 'local-network' || connectionState !== 'connected') {
+                            setComposerError(
+                              'Conecte-se à Rede Local e selecione Rede Local nos 3 pontos para gravar áudio.'
+                            );
+                            return;
+                          }
+                          void handleStartRecordingAudio();
+                        }}
                         aria-label="Gravar mensagem de áudio"
-                        className="min-h-[48px] min-w-[48px] inline-flex items-center justify-center rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-45 transition-colors cursor-pointer shrink-0"
+                        title="Gravar áudio"
+                        className={`min-h-[48px] min-w-[48px] inline-flex items-center justify-center rounded-xl transition-colors cursor-pointer shrink-0 disabled:opacity-45 ${
+                          composerMode === 'local-network' && connectionState === 'connected'
+                            ? 'bg-teal-700 text-white hover:bg-teal-800'
+                            : 'border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-teal-700 dark:text-teal-400 opacity-50'
+                        }`}
                       >
-                        <Mic className="w-5 h-5 text-teal-700 dark:text-teal-400" />
+                        <Mic className="w-5 h-5" />
                       </button>
                     )}
-                    <button
-                      type="submit"
-                      disabled={!draftText.trim() || sending}
-                      className="min-h-[48px] inline-flex items-center justify-center gap-2 rounded-xl bg-teal-700 px-4 py-2.5 text-base font-medium text-white hover:bg-teal-800 disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer whitespace-nowrap shrink-0"
-                    >
-                      {composerMode === 'local-network' ? (
-                        <>
-                          <Send className="w-4 h-4" />
-                          <span className="hidden sm:inline">Enviar</span>
-                        </>
-                      ) : (
-                        <>
-                          <PackageCheck className="w-4 h-4" />
-                          <span>Cifrar</span>
-                        </>
-                      )}
-                    </button>
                   </form>
                 )}
               </div>
@@ -5158,16 +5020,6 @@ export default function App() {
           onDeleteContact={handleDeleteContact}
           onSilentUnlink={handleSilentUnlinkContact}
           onClose={() => setManageModalState(null)}
-        />
-      )}
-
-      {showSealedPhotoModal && activeContact && (
-        <SendSealedPhotoModal
-          recipientName={activeContact.displayName}
-          sending={sending}
-          onSendSealedPhoto={handleSendSealedPhoto}
-          defaultViewOnce={viewOnceDraft}
-          onClose={() => setShowSealedPhotoModal(false)}
         />
       )}
 

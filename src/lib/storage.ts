@@ -54,7 +54,12 @@ export function loadMessages(): ChatMessage[] {
     const raw = localStorage.getItem(MESSAGES_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as ChatMessage[]) : [];
+    if (!Array.isArray(parsed)) return [];
+    return (parsed as ChatMessage[]).map((m) =>
+      (m.transport as string) === 'acoustic'
+        ? { ...m, transport: 'offline-packet' as const }
+        : m
+    );
   } catch {
     return [];
   }
