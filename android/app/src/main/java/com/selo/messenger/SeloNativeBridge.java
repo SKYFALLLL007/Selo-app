@@ -453,4 +453,34 @@ public class SeloNativeBridge {
         } catch (Throwable ignored) {
         }
     }
+
+    @JavascriptInterface
+    public boolean openPrivateSandbox(String url, String title, boolean ephemeral) {
+        try {
+            if (!PrivateSandboxActivity.isAllowedHttpUrl(url)) {
+                return false;
+            }
+            Intent intent = new Intent(activity, PrivateSandboxActivity.class);
+            intent.putExtra(PrivateSandboxActivity.EXTRA_SANDBOX_URL, url.trim());
+            intent.putExtra(
+                PrivateSandboxActivity.EXTRA_SANDBOX_TITLE,
+                title != null ? title.trim() : "Espaço Privado"
+            );
+            intent.putExtra(PrivateSandboxActivity.EXTRA_SANDBOX_EPHEMERAL, ephemeral);
+            activity.startActivity(intent);
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    @JavascriptInterface
+    public void clearPrivateSandboxData() {
+        try {
+            Intent intent = new Intent(activity, PrivateSandboxActivity.class);
+            intent.putExtra(PrivateSandboxActivity.EXTRA_SANDBOX_WIPE_ONLY, true);
+            activity.startActivity(intent);
+        } catch (Throwable ignored) {
+        }
+    }
 }
