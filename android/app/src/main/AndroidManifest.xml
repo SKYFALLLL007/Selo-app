@@ -35,15 +35,7 @@
             android:taskAffinity=""
             android:theme="@style/AppTheme.NoActionBar" />
 
-        <activity
-            android:name=".PrivateSandboxActivity"
-            android:process=":sandbox"
-            android:exported="false"
-            android:excludeFromRecents="true"
-            android:taskAffinity=""
-            android:windowSoftInputMode="adjustResize"
-            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode|navigation"
-            android:theme="@style/AppTheme.NoActionBar" />
+
 
         <service
             android:name=".SeloBackgroundService"

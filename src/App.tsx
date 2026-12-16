@@ -108,16 +108,6 @@ import {
 } from './lib/serverEndpoint';
 import { extractPacketFromPng } from './lib/steganography';
 import {
-  clearNativeSandboxData,
-  hasNativePrivateSandbox,
-  loadPrivateSandboxApps,
-  loadPrivateSandboxEphemeral,
-  openInPrivateSandbox,
-  savePrivateSandboxApps,
-  savePrivateSandboxEphemeral,
-  type PrivateSandboxApp,
-} from './lib/privateApps';
-import {
   loadRecipientSecretPhoto,
   playBase64AudioClip,
   playTactilePulse,
@@ -188,7 +178,6 @@ import { MyKeyPanel } from './components/MyKeyModal';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { PacketExportModal, type ExportModalTab } from './components/PacketExportModal';
 import { PinLockScreen } from './components/PinLockScreen';
-import { PrivateSandboxModal } from './components/PrivateSandboxModal';
 import { ProtectionSeal } from './components/ProtectionSeal';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { SafetyVerifyModal } from './components/SafetyVerifyModal';
@@ -335,14 +324,7 @@ export default function App() {
     messageId: string;
     initialTab?: ExportModalTab;
   } | null>(null);
-  const [showWipeConfirm, setShowWipeConfirm] = useState(false);
-  const [showPrivateSandboxModal, setShowPrivateSandboxModal] = useState(false);
-  const [privateSandboxApps, setPrivateSandboxApps] = useState<PrivateSandboxApp[]>(() =>
-    loadPrivateSandboxApps()
-  );
-  const [privateSandboxEphemeral, setPrivateSandboxEphemeral] = useState<boolean>(() =>
-    loadPrivateSandboxEphemeral()
-  );
+
   const [showTactileModal, setShowTactileModal] = useState(false);
   const [sendingTactile, setSendingTactile] = useState(false);
   const [recipientSecretPhoto, setRecipientSecretPhoto] = useState<string>(() =>
@@ -3691,11 +3673,12 @@ export default function App() {
     [removeContactLocally]
   );
 
+  const [showWipeConfirm, setShowWipeConfirm] = useState(false);
+
   const handleWipeAll = () => {
     cleanupVoiceCall();
     cleanupAudioRecorder();
     void disableBlindPush();
-    clearNativeSandboxData();
     wipeAllLocalData();
     outboxRef.current = [];
     outboxHandshakesRef.current = [];
@@ -3705,8 +3688,6 @@ export default function App() {
     setOutboxHandshakes([]);
     setPendingAliases([]);
     setRevokedPeers([]);
-    setPrivateSandboxApps([]);
-    setShowPrivateSandboxModal(false);
     setBlindPushEnabled(false);
     setBlindPushError('');
     setIdentity(null);
@@ -3726,7 +3707,6 @@ export default function App() {
     cleanupVoiceCall();
     cleanupAudioRecorder();
     void disableBlindPush();
-    clearNativeSandboxData();
     wipeAllLocalData();
     outboxRef.current = [];
     outboxHandshakesRef.current = [];
@@ -3736,8 +3716,6 @@ export default function App() {
     setOutboxHandshakes([]);
     setPendingAliases([]);
     setRevokedPeers([]);
-    setPrivateSandboxApps([]);
-    setShowPrivateSandboxModal(false);
     setBlindPushEnabled(false);
     setBlindPushError('');
     setPendingRequests([]);
@@ -4240,37 +4218,7 @@ export default function App() {
                 </div>
               </div>
 
-              <div className="flex items-center gap-1 shrink-0">
-                {privateSandboxApps.slice(0, 3).map((app) => (
-                  <button
-                    key={app.id}
-                    type="button"
-                    onClick={() => {
-                      if (hasNativePrivateSandbox()) {
-                        const opened = openInPrivateSandbox(app, privateSandboxEphemeral);
-                        if (!opened) setShowPrivateSandboxModal(true);
-                      } else {
-                        setShowPrivateSandboxModal(true);
-                      }
-                    }}
-                    title={`Abrir ${app.name} na sandbox privada`}
-                    aria-label={`Abrir ${app.name} na sandbox privada`}
-                    className={`h-10 w-10 rounded-xl text-[11px] font-bold flex items-center justify-center shadow-xs hover:opacity-90 active:scale-95 transition-all cursor-pointer shrink-0 ${app.accentClass}`}
-                  >
-                    {app.shortLabel}
-                  </button>
-                ))}
-                <button
-                  type="button"
-                  onClick={() => setShowPrivateSandboxModal(true)}
-                  title="Adicionar ou abrir apps privados em sandbox"
-                  aria-label="Espaço privado em sandbox"
-                  className="h-10 inline-flex items-center justify-center gap-1 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 cursor-pointer shrink-0 whitespace-nowrap"
-                >
-                  <Plus className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400" />
-                  {privateSandboxApps.length === 0 && <span>Apps</span>}
-                </button>
-              </div>
+
             </div>
 
             {/* Discoverable Toggle */}
@@ -5520,21 +5468,7 @@ export default function App() {
         />
       )}
 
-      {showPrivateSandboxModal && (
-        <PrivateSandboxModal
-          apps={privateSandboxApps}
-          ephemeral={privateSandboxEphemeral}
-          onChangeApps={(next) => {
-            setPrivateSandboxApps(next);
-            savePrivateSandboxApps(next);
-          }}
-          onChangeEphemeral={(nextEph) => {
-            setPrivateSandboxEphemeral(nextEph);
-            savePrivateSandboxEphemeral(nextEph);
-          }}
-          onClose={() => setShowPrivateSandboxModal(false)}
-        />
-      )}
+
 
       {showTactileModal && activeContact && (
         <TactilePulseModal
