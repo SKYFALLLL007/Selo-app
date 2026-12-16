@@ -5,7 +5,6 @@ import {
   ExternalLink,
   Globe,
   Plus,
-  Search,
   Shield,
   Trash2,
   X,
@@ -36,7 +35,6 @@ export const PrivateSandboxModal: React.FC<PrivateSandboxModalProps> = ({
 }) => {
   const [customName, setCustomName] = useState('');
   const [customUrl, setCustomUrl] = useState('');
-  const [ddgQuery, setDdgQuery] = useState('');
   const [formError, setFormError] = useState('');
   const [feedback, setFeedback] = useState('');
   const [webFallbackApp, setWebFallbackApp] = useState<PrivateSandboxApp | null>(null);
@@ -54,21 +52,6 @@ export const PrivateSandboxModal: React.FC<PrivateSandboxModalProps> = ({
       return;
     }
     setWebFallbackApp(app);
-  };
-
-  const handleDuckDuckGoSearch = (e: React.FormEvent) => {
-    e.preventDefault();
-    const q = ddgQuery.trim();
-    const url = q
-      ? `https://duckduckgo.com/?q=${encodeURIComponent(q)}`
-      : 'https://duckduckgo.com/';
-    handleLaunchApp({
-      id: 'duckduckgo',
-      name: q ? `DuckDuckGo: ${q}` : 'DuckDuckGo',
-      url,
-      shortLabel: 'DD',
-      accentClass: 'bg-orange-600 text-white',
-    });
   };
 
   const handleTogglePreset = (preset: PrivateSandboxApp) => {
@@ -152,27 +135,6 @@ export const PrivateSandboxModal: React.FC<PrivateSandboxModalProps> = ({
             <X className="w-4 h-4" />
           </button>
         </div>
-
-        {/* Integrated DuckDuckGo Search */}
-        <form
-          onSubmit={handleDuckDuckGoSearch}
-          className="flex items-center gap-2 pt-2 border-t border-slate-100 dark:border-slate-800"
-        >
-          <input
-            type="text"
-            value={ddgQuery}
-            onChange={(e) => setDdgQuery(e.target.value)}
-            placeholder="Pesquisar no DuckDuckGo (na sandbox)..."
-            className="flex-1 min-w-0 h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-orange-600"
-          />
-          <button
-            type="submit"
-            className="min-h-[44px] inline-flex items-center gap-1.5 rounded-xl bg-orange-600 hover:bg-orange-700 px-3.5 py-2 text-xs font-semibold text-white cursor-pointer whitespace-nowrap shrink-0"
-          >
-            <Search className="w-3.5 h-3.5" />
-            <span>DuckDuckGo</span>
-          </button>
-        </form>
 
         {/* Sandbox Session Mode */}
         <div className="space-y-2 pt-1 border-t border-slate-100 dark:border-slate-800">

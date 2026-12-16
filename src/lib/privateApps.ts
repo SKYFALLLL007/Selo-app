@@ -12,16 +12,9 @@ export const PRIVATE_SANDBOX_EPHEMERAL_KEY = 'selo_private_sandbox_ephemeral_v1'
 
 export const PRIVATE_APP_PRESETS: readonly PrivateSandboxApp[] = [
   {
-    id: 'duckduckgo',
-    name: 'DuckDuckGo',
-    url: 'https://duckduckgo.com/',
-    shortLabel: 'DD',
-    accentClass: 'bg-orange-600 text-white',
-  },
-  {
     id: 'instagram',
     name: 'Instagram',
-    url: 'https://www.instagram.com/',
+    url: 'https://www.instagram.com/accounts/login/',
     shortLabel: 'IG',
     accentClass: 'bg-rose-600 text-white',
   },
@@ -40,13 +33,6 @@ export const PRIVATE_APP_PRESETS: readonly PrivateSandboxApp[] = [
     accentClass: 'bg-sky-600 text-white',
   },
   {
-    id: 'x',
-    name: 'X',
-    url: 'https://x.com/',
-    shortLabel: 'X',
-    accentClass: 'bg-slate-900 text-white dark:bg-slate-700',
-  },
-  {
     id: 'tiktok',
     name: 'TikTok',
     url: 'https://www.tiktok.com/',
@@ -59,20 +45,6 @@ export const PRIVATE_APP_PRESETS: readonly PrivateSandboxApp[] = [
     url: 'https://m.youtube.com/',
     shortLabel: 'YT',
     accentClass: 'bg-red-600 text-white',
-  },
-  {
-    id: 'reddit',
-    name: 'Reddit',
-    url: 'https://www.reddit.com/',
-    shortLabel: 'RD',
-    accentClass: 'bg-orange-600 text-white',
-  },
-  {
-    id: 'wikipedia',
-    name: 'Wikipédia',
-    url: 'https://pt.m.wikipedia.org/',
-    shortLabel: 'WK',
-    accentClass: 'bg-slate-700 text-white',
   },
 ];
 
@@ -135,20 +107,29 @@ export function validateSandboxUrl(raw: string): { ok: true; url: string; hostna
   }
 }
 
+const REMOVED_PRESET_IDS = new Set(['duckduckgo', 'reddit', 'wikipedia', 'x']);
+
 export function loadPrivateSandboxApps(): PrivateSandboxApp[] {
   try {
     const raw = localStorage.getItem(PRIVATE_SANDBOX_APPS_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
-    return parsed.filter(
-      (item): item is PrivateSandboxApp =>
-        Boolean(item) &&
-        typeof item.id === 'string' &&
-        typeof item.name === 'string' &&
-        typeof item.url === 'string' &&
-        validateSandboxUrl(item.url).ok
-    );
+    return parsed
+      .filter(
+        (item): item is PrivateSandboxApp =>
+          Boolean(item) &&
+          typeof item.id === 'string' &&
+          !REMOVED_PRESET_IDS.has(item.id) &&
+          typeof item.name === 'string' &&
+          typeof item.url === 'string' &&
+          validateSandboxUrl(item.url).ok
+      )
+      .map((item) =>
+        item.id === 'instagram'
+          ? { ...item, url: 'https://www.instagram.com/accounts/login/' }
+          : item
+      );
   } catch {
     return [];
   }
