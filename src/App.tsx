@@ -487,8 +487,10 @@ export default function App() {
   const selectedPeerIdRef = useRef(selectedPeerId);
   const blindPushEnabledRef = useRef(blindPushEnabled);
   const pinConfigRef = useRef(pinConfig);
+  const isAppLockedRef = useRef(isAppLocked);
   const isOnlineRef = useRef(isOnline);
   const isRecordingAudioRef = useRef(isRecordingAudio);
+  isAppLockedRef.current = isAppLocked;
   const connectionStateRef = useRef<'disconnected' | 'connecting' | 'connected'>('disconnected');
   const lastResumeAtRef = useRef<number>(Date.now());
   const sentReadIdsRef = useRef<Set<string>>(new Set());
@@ -567,12 +569,23 @@ export default function App() {
     }) => {
       dismissIncomingTactileOverlay();
 
-      const photoDataUrl = opts.photoB64
-        ? `data:${opts.photoMime || 'image/jpeg'};base64,${opts.photoB64}`
+      const photoPrivacy = appearanceRef.current.backgroundLivePhoto ?? 'always';
+      const photoSourcePrivacy = appearanceRef.current.livePhotoSourcePrivacy ?? 'both';
+      const audioPrivacy = appearanceRef.current.backgroundLiveAudio ?? 'always';
+      const isVisible = typeof document === 'undefined' || document.visibilityState === 'visible';
+      const allowPhotoOnScreen =
+        photoPrivacy !== 'off' &&
+        (photoPrivacy === 'always' || (!isAppLockedRef.current && isVisible));
+      const allowedSenderPhoto = photoSourcePrivacy === 'secret-only' ? '' : (opts.photoB64 || '');
+      const rawPhotoDataUrl = allowedSenderPhoto
+        ? `data:${opts.photoMime || 'image/jpeg'};base64,${allowedSenderPhoto}`
         : opts.useRecipientPhoto && recipientSecretPhotoRef.current
           ? `data:image/jpeg;base64,${recipientSecretPhotoRef.current}`
           : undefined;
-      const hasAudio = Boolean(opts.audioB64);
+      const photoDataUrl = allowPhotoOnScreen ? rawPhotoDataUrl : undefined;
+
+      const allowAudioPlayback = Boolean(opts.audioB64) && (!isAppLockedRef.current || audioPrivacy !== 'off');
+      const hasAudio = allowAudioPlayback;
       const patternDurationMs = opts.patternMs.reduce(
         (acc, v) => acc + (Number.isFinite(v) && v > 0 ? v : 0),
         0
@@ -602,7 +615,7 @@ export default function App() {
       hardwareTriggered = handle.hardwareTriggered;
       tactilePlaybackRef.current = handle;
 
-      if (opts.audioB64) {
+      if (allowAudioPlayback && opts.audioB64) {
         liveAudioPlayerRef.current = playBase64AudioClip(
           opts.audioB64,
           opts.audioMime || 'audio/webm'
@@ -1993,9 +2006,11 @@ export default function App() {
 
   useEffect(() => {
     const audioMode = appearance.backgroundLiveAudio ?? 'always';
+    const photoMode = appearance.backgroundLivePhoto ?? 'always';
+    const photoSourceMode = appearance.livePhotoSourcePrivacy ?? 'both';
     if (!identity) {
       liveKeysRef.current = [];
-      syncNativeLiveSignalConfig([], audioMode, recipientSecretPhoto);
+      syncNativeLiveSignalConfig([], audioMode, recipientSecretPhoto, photoMode, photoSourceMode);
       return;
     }
 
@@ -2017,14 +2032,27 @@ export default function App() {
       }
       if (!cancelled) {
         liveKeysRef.current = derived;
-        syncNativeLiveSignalConfig(derived, audioMode, recipientSecretPhoto);
+        syncNativeLiveSignalConfig(
+          derived,
+          audioMode,
+          recipientSecretPhoto,
+          photoMode,
+          photoSourceMode
+        );
       }
     })();
 
     return () => {
       cancelled = true;
     };
-  }, [identity, contacts, appearance.backgroundLiveAudio, recipientSecretPhoto]);
+  }, [
+    identity,
+    contacts,
+    appearance.backgroundLiveAudio,
+    appearance.backgroundLivePhoto,
+    appearance.livePhotoSourcePrivacy,
+    recipientSecretPhoto,
+  ]);
 
   const handleIncomingLivePulse = useCallback(
     async (incoming: IncomingLivePulse) => {
@@ -3773,6 +3801,16 @@ export default function App() {
             onEmergencyWipe={handleWipeAll}
           />
         </div>
+        {incomingTactileOverlay && (
+          <TactileVisualIndicator
+            peerName={incomingTactileOverlay.peerName}
+            vibratingNow={incomingTactileOverlay.vibratingNow}
+            hardwareTriggered={incomingTactileOverlay.hardwareTriggered}
+            hasAudio={incomingTactileOverlay.hasAudio}
+            photoDataUrl={incomingTactileOverlay.photoDataUrl}
+            onDismiss={dismissIncomingTactileOverlay}
+          />
+        )}
       </div>
     );
   }

@@ -3,6 +3,8 @@ import type { VoiceMaskPreset } from '../types';
 export type ThemeMode = 'light' | 'dark';
 export type FontScale = 'normal' | 'large';
 export type BackgroundLiveAudioMode = 'always' | 'headset' | 'off';
+export type BackgroundLivePhotoMode = 'always' | 'open-only' | 'off';
+export type LivePhotoSourceMode = 'both' | 'secret-only';
 
 export interface AppearancePreferences {
   theme: ThemeMode;
@@ -12,6 +14,8 @@ export interface AppearancePreferences {
   voiceMask?: VoiceMaskPreset;
   sealedSender?: boolean;
   backgroundLiveAudio?: BackgroundLiveAudioMode;
+  backgroundLivePhoto?: BackgroundLivePhotoMode;
+  livePhotoSourcePrivacy?: LivePhotoSourceMode;
 }
 
 const PREFS_KEY = 'selo_appearance_prefs_v1';
@@ -24,6 +28,8 @@ const DEFAULT_PREFS: AppearancePreferences = {
   voiceMask: 'off',
   sealedSender: true,
   backgroundLiveAudio: 'always',
+  backgroundLivePhoto: 'always',
+  livePhotoSourcePrivacy: 'both',
 };
 
 export function loadAppearancePreferences(): AppearancePreferences {
@@ -43,6 +49,12 @@ export function loadAppearancePreferences(): AppearancePreferences {
       parsed.backgroundLiveAudio === 'headset' || parsed.backgroundLiveAudio === 'off'
         ? parsed.backgroundLiveAudio
         : 'always';
+    const validBgPhoto: BackgroundLivePhotoMode =
+      parsed.backgroundLivePhoto === 'open-only' || parsed.backgroundLivePhoto === 'off'
+        ? parsed.backgroundLivePhoto
+        : 'always';
+    const validPhotoSource: LivePhotoSourceMode =
+      parsed.livePhotoSourcePrivacy === 'secret-only' ? 'secret-only' : 'both';
     return {
       theme: parsed.theme === 'dark' ? 'dark' : 'light',
       fontScale:
@@ -54,6 +66,8 @@ export function loadAppearancePreferences(): AppearancePreferences {
       voiceMask: validVoiceMask,
       sealedSender: parsed.sealedSender !== false,
       backgroundLiveAudio: validBgAudio,
+      backgroundLivePhoto: validBgPhoto,
+      livePhotoSourcePrivacy: validPhotoSource,
     };
   } catch {
     return DEFAULT_PREFS;

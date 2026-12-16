@@ -5,6 +5,7 @@ interface SeloAndroidTactileBridge {
   hasVibratorHardware?: () => boolean;
   triggerTactilePattern?: (patternJson: string) => boolean;
   syncLiveSignalConfig?: (liveKeysJson: string, audioMode: string, secretPhotoB64: string) => void;
+  syncLivePhotoPrivacy?: (photoMode: string, photoSourceMode: string) => void;
 }
 
 function getTactileNativeBridge(): SeloAndroidTactileBridge | null {
@@ -45,14 +46,25 @@ export const TACTILE_PRESETS: readonly TactilePreset[] = [
 export function syncNativeLiveSignalConfig(
   liveKeys: Array<{ peerId: string; label: string; keyB64: string }>,
   audioMode: 'always' | 'headset' | 'off',
-  secretPhotoB64: string
+  secretPhotoB64: string,
+  photoMode: 'always' | 'open-only' | 'off' = 'always',
+  photoSourceMode: 'both' | 'secret-only' = 'both'
 ): void {
   const bridge = getTactileNativeBridge();
-  if (!bridge || typeof bridge.syncLiveSignalConfig !== 'function') return;
-  try {
-    bridge.syncLiveSignalConfig(JSON.stringify(liveKeys.slice(0, 100)), audioMode, secretPhotoB64 || '');
-  } catch {
-    // Ignore native bridge sync error
+  if (!bridge) return;
+  if (typeof bridge.syncLiveSignalConfig === 'function') {
+    try {
+      bridge.syncLiveSignalConfig(JSON.stringify(liveKeys.slice(0, 100)), audioMode, secretPhotoB64 || '');
+    } catch {
+      // Ignore native bridge sync error
+    }
+  }
+  if (typeof bridge.syncLivePhotoPrivacy === 'function') {
+    try {
+      bridge.syncLivePhotoPrivacy(photoMode, photoSourceMode);
+    } catch {
+      // Ignore if running on older APK without photo privacy bridge
+    }
   }
 }
 

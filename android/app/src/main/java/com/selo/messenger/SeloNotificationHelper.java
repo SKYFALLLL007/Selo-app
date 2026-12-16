@@ -48,6 +48,8 @@ public final class SeloNotificationHelper {
     public static final String KEY_LIVE_KEYS_JSON = "live_keys_json";
     public static final String KEY_LIVE_AUDIO_MODE = "live_audio_mode";
     public static final String KEY_SECRET_PHOTO_B64 = "secret_photo_b64";
+    public static final String KEY_LIVE_PHOTO_MODE = "live_photo_mode";
+    public static final String KEY_LIVE_PHOTO_SOURCE_MODE = "live_photo_source_mode";
     public static final String EXTRA_INCOMING_CALL_ID = "selo_incoming_call_id";
     public static final String EXTRA_INCOMING_CALLER = "selo_incoming_caller";
 
@@ -56,6 +58,7 @@ public final class SeloNotificationHelper {
     public static final String CHANNEL_SERVICE = "selo_service_channel";
     public static final String CHANNEL_CALLS = "selo_calls_channel";
     public static final String CHANNEL_LIVE_FLASH = "selo_live_flash_channel";
+    public static final String CHANNEL_LIVE_FLASH_ALERT = "selo_live_flash_alert_v2";
     public static final int ALERT_NOTIF_ID = 7001;
     public static final int SERVICE_NOTIF_ID = 7002;
     public static final int CALL_NOTIF_ID = 7003;
@@ -112,11 +115,23 @@ public final class SeloNotificationHelper {
                     "Pulso e Flash ao vivo",
                     NotificationManager.IMPORTANCE_HIGH
                 );
-                flash.setDescription("Exibe foto ou aviso rápido sem interferir no ritmo da vibração.");
+                flash.setDescription("Exibe aviso rápido sem interferir no ritmo da vibração.");
                 flash.enableVibration(false);
                 flash.setSound(null, null);
                 flash.setLockscreenVisibility(Notification.VISIBILITY_PRIVATE);
                 nm.createNotificationChannel(flash);
+            }
+
+            if (nm.getNotificationChannel(CHANNEL_LIVE_FLASH_ALERT) == null) {
+                NotificationChannel flashAlert = new NotificationChannel(
+                    CHANNEL_LIVE_FLASH_ALERT,
+                    "Foto ao vivo do Pulso Tátil",
+                    NotificationManager.IMPORTANCE_HIGH
+                );
+                flashAlert.setDescription("Exibe foto efêmera ao vivo conforme suas preferências de privacidade.");
+                flashAlert.enableVibration(false);
+                flashAlert.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+                nm.createNotificationChannel(flashAlert);
             }
         } catch (Throwable ignored) {
             // Avoid OEM NotificationManager crashes
@@ -423,18 +438,40 @@ public final class SeloNotificationHelper {
         }
     }
 
+    private static void cleanupExpiredFlashCacheFiles(Context ctx) {
+        try {
+            File dir = ctx.getCacheDir();
+            if (dir == null) return;
+            File[] files = dir.listFiles();
+            if (files == null) return;
+            long cutoff = System.currentTimeMillis() - 30_000L;
+            for (File f : files) {
+                if (f != null && f.getName().startsWith("selo_flash_") && f.lastModified() < cutoff) {
+                    try {
+                        f.delete();
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
     private static void handleIncomingLivePulses(
         Context ctx,
         SharedPreferences prefs,
         JSONArray livePulses
     ) {
         try {
+            cleanupExpiredFlashCacheFiles(ctx);
             String rawKeys = prefs.getString(KEY_LIVE_KEYS_JSON, "[]");
             JSONArray keysArr = new JSONArray(rawKeys);
             if (keysArr.length() == 0) return;
 
             String audioMode = prefs.getString(KEY_LIVE_AUDIO_MODE, "always");
             String secretPhotoB64 = prefs.getString(KEY_SECRET_PHOTO_B64, "");
+            String photoMode = prefs.getString(KEY_LIVE_PHOTO_MODE, "always");
+            String photoSourceMode = prefs.getString(KEY_LIVE_PHOTO_SOURCE_MODE, "both");
 
             for (int p = 0; p < livePulses.length(); p++) {
                 JSONObject pulseObj = livePulses.optJSONObject(p);
@@ -456,11 +493,13 @@ public final class SeloNotificationHelper {
                 String photoB64 = decrypted.optString("photoB64", "");
                 boolean useRecipientPhoto = decrypted.optBoolean("useRecipientPhoto", false);
 
+                boolean playingAudioNow = false;
                 if (!audioB64.isEmpty()) {
                     boolean canAutoPlay = "always".equals(audioMode)
                         || ("headset".equals(audioMode) && isAudioOutputHeadsetConnected(ctx));
                     if (canAutoPlay) {
                         playLiveAudioEphemeral(ctx, audioB64, audioMime);
+                        playingAudioNow = true;
                     } else if (hasNotificationPermission(ctx)) {
                         showSilentLiveFlashNotification(
                             ctx,
@@ -471,19 +510,15 @@ public final class SeloNotificationHelper {
                     }
                 }
 
-                String finalPhotoB64 = !photoB64.isEmpty()
-                    ? photoB64
+                String allowedSenderPhoto = "secret-only".equals(photoSourceMode) ? "" : photoB64;
+                String finalPhotoB64 = !allowedSenderPhoto.isEmpty()
+                    ? allowedSenderPhoto
                     : (useRecipientPhoto && !secretPhotoB64.isEmpty() ? secretPhotoB64 : "");
 
-                if (!finalPhotoB64.isEmpty() && hasNotificationPermission(ctx)) {
+                if (!finalPhotoB64.isEmpty() && "always".equals(photoMode)) {
                     Bitmap bmp = decodeScaledBitmapFromBase64(finalPhotoB64);
                     if (bmp != null) {
-                        showSilentLiveFlashNotification(
-                            ctx,
-                            senderName,
-                            "Foto ao vivo recebida",
-                            bmp
-                        );
+                        presentLivePhotoFlashFromBackground(ctx, senderName, bmp, playingAudioNow);
                     }
                 }
             }
@@ -639,6 +674,74 @@ public final class SeloNotificationHelper {
             return bmp;
         } catch (Throwable ignored) {
             return null;
+        }
+    }
+
+    private static void presentLivePhotoFlashFromBackground(
+        Context ctx,
+        String senderName,
+        Bitmap photo,
+        boolean keepQuietSound
+    ) {
+        try {
+            ensureChannels(ctx);
+            File flashFile = File.createTempFile("selo_flash_", ".jpg", ctx.getCacheDir());
+            try (FileOutputStream fos = new FileOutputStream(flashFile)) {
+                photo.compress(Bitmap.CompressFormat.JPEG, 88, fos);
+                fos.flush();
+            }
+
+            String safeSender = (senderName != null && !senderName.trim().isEmpty())
+                ? senderName.trim()
+                : "Contato";
+
+            Intent flashIntent = new Intent(ctx, LivePhotoFlashActivity.class);
+            flashIntent.addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK
+                | Intent.FLAG_ACTIVITY_SINGLE_TOP
+                | Intent.FLAG_ACTIVITY_NO_HISTORY
+            );
+            flashIntent.putExtra(LivePhotoFlashActivity.EXTRA_FLASH_FILE, flashFile.getAbsolutePath());
+            flashIntent.putExtra(LivePhotoFlashActivity.EXTRA_FLASH_SENDER, safeSender);
+
+            int flags = PendingIntent.FLAG_UPDATE_CURRENT;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                flags |= PendingIntent.FLAG_IMMUTABLE;
+            }
+            PendingIntent flashPi = PendingIntent.getActivity(ctx, LIVE_NOTIF_ID, flashIntent, flags);
+
+            if (hasNotificationPermission(ctx)) {
+                NotificationCompat.Builder builder = new NotificationCompat.Builder(ctx, CHANNEL_LIVE_FLASH_ALERT)
+                    .setSmallIcon(R.drawable.ic_selo_notif)
+                    .setContentTitle("Flash ao vivo de " + safeSender)
+                    .setContentText("Toque ou expanda para ver · apaga em instantes")
+                    .setPriority(NotificationCompat.PRIORITY_MAX)
+                    .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+                    .setAutoCancel(true)
+                    .setTimeoutAfter(20_000L)
+                    .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                    .setLargeIcon(photo)
+                    .setStyle(
+                        new NotificationCompat.BigPictureStyle()
+                            .bigPicture(photo)
+                            .bigLargeIcon((Bitmap) null)
+                    )
+                    .setContentIntent(flashPi)
+                    .setFullScreenIntent(flashPi, true);
+
+                if (keepQuietSound) {
+                    builder.setSilent(true);
+                }
+
+                NotificationManagerCompat.from(ctx).notify(LIVE_NOTIF_ID, builder.build());
+            }
+
+            try {
+                ctx.startActivity(flashIntent);
+            } catch (Throwable ignored) {
+                // FullScreenIntent and heads-up notification still surface the photo on Android 10+
+            }
+        } catch (Throwable ignored) {
         }
     }
 

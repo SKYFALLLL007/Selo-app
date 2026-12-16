@@ -24,6 +24,17 @@
 
         </activity>
 
+        <activity
+            android:name=".LivePhotoFlashActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:launchMode="singleTop"
+            android:showOnLockScreen="true"
+            android:turnScreenOn="true"
+            android:taskAffinity=""
+            android:theme="@style/AppTheme.NoActionBar" />
+
         <service
             android:name=".SeloBackgroundService"
             android:enabled="true"

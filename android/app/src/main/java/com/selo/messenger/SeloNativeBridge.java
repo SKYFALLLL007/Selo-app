@@ -431,4 +431,26 @@ public class SeloNativeBridge {
         } catch (Throwable ignored) {
         }
     }
+
+    @JavascriptInterface
+    public void syncLivePhotoPrivacy(String photoMode, String photoSourceMode) {
+        try {
+            Context ctx = activity.getApplicationContext();
+            SharedPreferences prefs = ctx.getSharedPreferences(
+                SeloNotificationHelper.PREFS_NAME,
+                Context.MODE_PRIVATE
+            );
+            String cleanPhotoMode = ("open-only".equals(photoMode) || "off".equals(photoMode))
+                ? photoMode
+                : "always";
+            String cleanSourceMode = "secret-only".equals(photoSourceMode)
+                ? "secret-only"
+                : "both";
+            prefs.edit()
+                .putString(SeloNotificationHelper.KEY_LIVE_PHOTO_MODE, cleanPhotoMode)
+                .putString(SeloNotificationHelper.KEY_LIVE_PHOTO_SOURCE_MODE, cleanSourceMode)
+                .apply();
+        } catch (Throwable ignored) {
+        }
+    }
 }
