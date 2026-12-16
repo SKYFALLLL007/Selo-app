@@ -31,7 +31,6 @@ import android.widget.ProgressBar;
 import android.widget.TextView;
 import android.widget.Toast;
 import androidx.appcompat.app.AppCompatActivity;
-import androidx.browser.customtabs.CustomTabsIntent;
 import androidx.webkit.WebSettingsCompat;
 import androidx.webkit.WebViewFeature;
 import java.util.Collections;
@@ -159,13 +158,6 @@ public class PrivateSandboxActivity extends AppCompatActivity {
 
         topBar.addView(titleWrap);
 
-        // Quick button to launch in secure Custom Tab (system browser engine) if login requires it
-        Button extBtn = createBarButton("Aba Externa", "#0F766E");
-        LinearLayout.LayoutParams extLp = (LinearLayout.LayoutParams) extBtn.getLayoutParams();
-        extLp.rightMargin = dp(6);
-        extBtn.setOnClickListener(v -> launchSecureCustomTab(currentUrl));
-        topBar.addView(extBtn);
-
         Button wipeBtn = createBarButton("Limpar", "#1E293B");
         LinearLayout.LayoutParams wipeLp = (LinearLayout.LayoutParams) wipeBtn.getLayoutParams();
         wipeLp.rightMargin = dp(6);
@@ -180,7 +172,7 @@ public class PrivateSandboxActivity extends AppCompatActivity {
         });
         topBar.addView(wipeBtn);
 
-        Button closeBtn = createBarButton("Fechar", "#334155");
+        Button closeBtn = createBarButton("Fechar", "#0F766E");
         closeBtn.setOnClickListener(v -> closeSandbox());
         topBar.addView(closeBtn);
 
@@ -208,7 +200,7 @@ public class PrivateSandboxActivity extends AppCompatActivity {
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.MATCH_PARENT
         ));
-        configureHardenedWebView(webView);
+        configureAutonomousSandboxWebView(webView);
 
         webView.setWebViewClient(createSandboxWebViewClient(false));
         webView.setWebChromeClient(new WebChromeClient() {
@@ -260,30 +252,8 @@ public class PrivateSandboxActivity extends AppCompatActivity {
         setContentView(root);
     }
 
-    private void launchSecureCustomTab(String urlToOpen) {
-        if (!isAllowedHttpUrl(urlToOpen)) {
-            Toast.makeText(this, "Endereço inválido", Toast.LENGTH_SHORT).show();
-            return;
-        }
-        try {
-            CustomTabsIntent.Builder builder = new CustomTabsIntent.Builder();
-            builder.setShowTitle(true);
-            builder.setStartAnimations(this, android.R.anim.fade_in, android.R.anim.fade_out);
-            builder.setExitAnimations(this, android.R.anim.fade_in, android.R.anim.fade_out);
-            CustomTabsIntent customTabsIntent = builder.build();
-            customTabsIntent.launchUrl(this, Uri.parse(urlToOpen));
-        } catch (Throwable e) {
-            try {
-                Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(urlToOpen));
-                startActivity(intent);
-            } catch (Throwable ignored) {
-                Toast.makeText(this, "Não foi possível abrir o navegador externo", Toast.LENGTH_SHORT).show();
-            }
-        }
-    }
-
     @SuppressLint("SetJavaScriptEnabled")
-    private void configureHardenedWebView(WebView targetWebView) {
+    private void configureAutonomousSandboxWebView(WebView targetWebView) {
         targetWebView.setFocusable(true);
         targetWebView.setFocusableInTouchMode(true);
 
@@ -308,18 +278,10 @@ public class PrivateSandboxActivity extends AppCompatActivity {
             settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         }
 
-        String baseUa = settings.getUserAgentString();
-        if (baseUa != null) {
-            String cleanUa = baseUa
-                .replace("; wv", "")
-                .replace("wv;", "")
-                .replace("wv)", ")")
-                .replace("Version/4.0 ", "")
-                .replace("Version/4.0", "")
-                .replace("  ", " ")
-                .trim();
-            settings.setUserAgentString(cleanUa);
-        }
+        // Fully independent desktop/mobile dual-identity UA camouflage mimicking standard Chrome browser without WebView markers
+        settings.setUserAgentString(
+            "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
+        );
 
         try {
             if (WebViewFeature.isFeatureSupported(WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST)) {
@@ -427,7 +389,7 @@ public class PrivateSandboxActivity extends AppCompatActivity {
             0,
             1f
         ));
-        configureHardenedWebView(popupWebView);
+        configureAutonomousSandboxWebView(popupWebView);
         popupWebView.setWebViewClient(createSandboxWebViewClient(true));
         popupWebView.setWebChromeClient(new WebChromeClient() {
             @Override
@@ -555,11 +517,6 @@ public class PrivateSandboxActivity extends AppCompatActivity {
         closePopupWebView();
         titleView.setText(currentTitle);
         updateHostLabel(currentUrl);
-
-        // Automatically offer instant one-tap launch in system secure tab for Instagram login if desired
-        if (currentUrl.contains("instagram.com")) {
-            Toast.makeText(this, "Toque em 'Aba Externa' acima se o Instagram barrar a senha", Toast.LENGTH_LONG).show();
-        }
 
         if (ephemeralMode) {
             wipeSandboxDataThenRun(() -> {
