@@ -134,6 +134,11 @@ export type ControlSyncEvent =
       action: 'messages-read';
       messageIds: string[];
       sentAt: number;
+    }
+  | {
+      action: 'tactile-pulse';
+      patternMs: number[];
+      sentAt: number;
     };
 
 export type CallSignalKind =

@@ -5,7 +5,11 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.media.AudioManager;
 import android.os.Build;
+import android.os.VibrationEffect;
+import android.os.Vibrator;
+import android.os.VibratorManager;
 import android.webkit.JavascriptInterface;
 import androidx.core.app.ActivityCompat;
 import androidx.core.app.NotificationManagerCompat;
@@ -13,6 +17,7 @@ import androidx.core.content.ContextCompat;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.OutputStream;
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 public class SeloNativeBridge {
@@ -295,5 +300,99 @@ public class SeloNativeBridge {
             chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             ctx.startActivity(chooser);
         } catch (Throwable ignored) {}
+    }
+
+    @JavascriptInterface
+    public void setVoiceCallAudioMode(boolean active) {
+        try {
+            AudioManager am = (AudioManager) activity.getApplicationContext().getSystemService(Context.AUDIO_SERVICE);
+            if (am == null) return;
+            am.setMode(active ? AudioManager.MODE_IN_COMMUNICATION : AudioManager.MODE_NORMAL);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private Vibrator getVibratorInstance() {
+        try {
+            Context ctx = activity.getApplicationContext();
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                VibratorManager vm = (VibratorManager) ctx.getSystemService(Context.VIBRATOR_MANAGER_SERVICE);
+                if (vm != null) {
+                    return vm.getDefaultVibrator();
+                }
+            }
+            return (Vibrator) ctx.getSystemService(Context.VIBRATOR_SERVICE);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    @JavascriptInterface
+    public boolean hasVibratorHardware() {
+        try {
+            Vibrator vibrator = getVibratorInstance();
+            return vibrator != null && vibrator.hasVibrator();
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    @JavascriptInterface
+    @SuppressWarnings("deprecation")
+    public boolean triggerTactilePattern(String patternJson) {
+        try {
+            Vibrator vibrator = getVibratorInstance();
+            if (vibrator == null || !vibrator.hasVibrator()) {
+                return false;
+            }
+            if (patternJson == null || patternJson.trim().isEmpty()) {
+                return false;
+            }
+
+            JSONArray arr = new JSONArray(patternJson);
+            int count = Math.min(arr.length(), 32);
+            if (count <= 0) {
+                return false;
+            }
+
+            long[] raw = new long[count];
+            long totalMs = 0L;
+            int validCount = 0;
+            for (int i = 0; i < count; i++) {
+                long val = arr.optLong(i, 0L);
+                if (val < 15L) val = 15L;
+                if (val > 1500L) val = 1500L;
+                if (totalMs + val > 12000L) break;
+                raw[validCount++] = val;
+                totalMs += val;
+            }
+
+            if (validCount <= 0) {
+                return false;
+            }
+
+            // Android waveform starts with initial delay = 0ms followed by [vibrate, pause, vibrate, ...]
+            long[] timings = new long[validCount + 1];
+            timings[0] = 0L;
+            for (int i = 0; i < validCount; i++) {
+                timings[i + 1] = raw[i];
+            }
+
+            try {
+                vibrator.cancel();
+            } catch (Throwable ignored) {
+            }
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                VibrationEffect effect = VibrationEffect.createWaveform(timings, -1);
+                vibrator.vibrate(effect);
+            } else {
+                vibrator.vibrate(timings, -1);
+            }
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
     }
 }

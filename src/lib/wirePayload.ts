@@ -194,6 +194,16 @@ export function encodeControlWirePayload(event: ControlSyncEvent): Uint8Array {
       messageIds: cleanIds,
       sentAt: Number.isFinite(event.sentAt) ? event.sentAt : Date.now(),
     };
+  } else if (event.action === 'tactile-pulse') {
+    const patternMs = sanitizeTactilePattern(event.patternMs);
+    if (patternMs.length === 0) {
+      throw new Error('Ritmo tátil vazio ou inválido.');
+    }
+    clean = {
+      action: 'tactile-pulse',
+      patternMs,
+      sentAt: Number.isFinite(event.sentAt) ? event.sentAt : Date.now(),
+    };
   } else {
     clean = {
       action: 'media-viewed',
@@ -206,6 +216,21 @@ export function encodeControlWirePayload(event: ControlSyncEvent): Uint8Array {
   out.set(WIRE_MAGIC, 0);
   out[5] = KIND_CONTROL;
   out.set(jsonBytes, 6);
+  return out;
+}
+
+function sanitizeTactilePattern(raw: unknown): number[] {
+  if (!Array.isArray(raw)) return [];
+  const out: number[] = [];
+  let totalMs = 0;
+  for (let i = 0; i < raw.length && out.length < 32; i++) {
+    const val = raw[i];
+    if (typeof val !== 'number' || !Number.isFinite(val) || val <= 0) continue;
+    const clamped = Math.min(1200, Math.max(20, Math.round(val)));
+    if (totalMs + clamped > 10_000) break;
+    out.push(clamped);
+    totalMs += clamped;
+  }
   return out;
 }
 
@@ -352,6 +377,17 @@ export function decodeWirePayload(bytes: Uint8Array): DecodedWirePayload {
       return {
         kind: 'control',
         event: { action: 'messages-read', messageIds, sentAt },
+      };
+    }
+
+    if (action === 'tactile-pulse') {
+      const patternMs = sanitizeTactilePattern(rawJson.patternMs);
+      if (patternMs.length === 0) {
+        throw new Error('Pulso tátil inválido.');
+      }
+      return {
+        kind: 'control',
+        event: { action: 'tactile-pulse', patternMs, sentAt },
       };
     }
 

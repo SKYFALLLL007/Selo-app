@@ -37,6 +37,7 @@ import {
   Tv,
   Unlink,
   UserPlus,
+  Waves,
   WifiOff,
   X,
 } from 'lucide-react';
@@ -75,6 +76,7 @@ import {
   isBlindPushSupported,
   loadBlindPushEnabled,
   resetNativePendingBadge,
+  setNativeVoiceCallAudioMode,
   showSeloNotification,
   syncBlindPushTargets,
   type SeloNotificationPermission,
@@ -99,6 +101,7 @@ import {
   SERVER_ENDPOINT_CHANGED_EVENT,
 } from './lib/serverEndpoint';
 import { extractPacketFromPng } from './lib/steganography';
+import { playTactilePulse, type TactilePlaybackHandle } from './lib/tactilePulse';
 import {
   loadContacts,
   loadIdentity,
@@ -167,6 +170,7 @@ import { PWAInstallButton } from './components/PWAInstallButton';
 import { SafetyVerifyModal } from './components/SafetyVerifyModal';
 import { SeloVoiceIcon, SeloVoiceOffIcon } from './components/SeloVoiceIcons';
 import { SettingsModal } from './components/SettingsModal';
+import { TactilePulseModal, TactileVisualIndicator } from './components/TactilePulseModal';
 import { VaultModal } from './components/VaultModal';
 import { VoiceCallBar, type VoiceCallStatus } from './components/VoiceCallBar';
 import { YouTubeWatchPanel, type WatchTogetherState } from './components/YouTubeWatchPanel';
@@ -304,6 +308,13 @@ export default function App() {
     initialTab?: ExportModalTab;
   } | null>(null);
   const [showWipeConfirm, setShowWipeConfirm] = useState(false);
+  const [showTactileModal, setShowTactileModal] = useState(false);
+  const [sendingTactile, setSendingTactile] = useState(false);
+  const [incomingTactileOverlay, setIncomingTactileOverlay] = useState<{
+    peerName: string;
+    vibratingNow: boolean;
+    hardwareTriggered: boolean;
+  } | null>(null);
 
   const [isRecordingAudio, setIsRecordingAudio] = useState(false);
   const [recordingSeconds, setRecordingSeconds] = useState(0);
@@ -357,14 +368,54 @@ export default function App() {
     status: VoiceCallStatus;
     remoteOfferSdp?: string;
   } | null>(null);
+  const tactilePlaybackRef = useRef<TactilePlaybackHandle | null>(null);
   const hiddenAtRef = useRef<number | null>(null);
 
   useEffect(() => {
     saveAppearancePreferences(appearance);
     applyAppearancePreferences(appearance);
     const nextMask: VoiceMaskPreset = appearance.voiceMask ?? 'off';
-    voiceMaskPipelineRef.current?.setPreset(nextMask);
     recVoiceMaskPipelineRef.current?.setPreset(nextMask);
+
+    const rawStream = localCallStreamRef.current;
+    if (activeCallRef.current && rawStream) {
+      let nextOutboundStream: MediaStream = rawStream;
+      if (nextMask === 'off') {
+        if (voiceMaskPipelineRef.current) {
+          voiceMaskPipelineRef.current.cleanup();
+          voiceMaskPipelineRef.current = null;
+        }
+        nextOutboundStream = rawStream;
+      } else if (voiceMaskPipelineRef.current) {
+        voiceMaskPipelineRef.current.setPreset(nextMask);
+        nextOutboundStream = voiceMaskPipelineRef.current.maskedStream;
+      } else {
+        try {
+          const audioCtx = ensureUnlockedAudioContext();
+          const pipeline = createVoiceMaskPipeline(rawStream, nextMask, audioCtx);
+          voiceMaskPipelineRef.current = pipeline;
+          nextOutboundStream = pipeline.maskedStream;
+        } catch {
+          voiceMaskPipelineRef.current = null;
+          nextOutboundStream = rawStream;
+        }
+      }
+
+      nextOutboundStream.getAudioTracks().forEach((track) => {
+        track.enabled = !callMutedRef.current;
+      });
+      const nextTrack = nextOutboundStream.getAudioTracks()[0];
+      if (nextTrack && pcRef.current) {
+        pcRef.current.getSenders().forEach((sender) => {
+          if (sender.track?.kind === 'audio') {
+            void sender.replaceTrack(nextTrack).catch(() => {});
+          }
+        });
+      }
+      if (voiceRelayRef.current) {
+        voiceRelayRef.current.replaceInputStream(nextOutboundStream);
+      }
+    }
   }, [appearance]);
 
   useEffect(() => {
@@ -947,38 +998,65 @@ export default function App() {
                 return;
               }
 
-              const nextMs = ev.durationMs;
-              contactsRef.current = contactsRef.current.map((c) =>
-                c.peerId === latestContact.peerId ? { ...c, disappearAfterMs: nextMs } : c
-              );
-              setContacts((prev) =>
-                prev.map((c) =>
+              if (ev.action === 'tactile-pulse') {
+                tactilePlaybackRef.current?.cancel();
+                let hardwareTriggered = false;
+                const handle = playTactilePulse(ev.patternMs, {
+                  onStepChange: (vibratingNow) => {
+                    setIncomingTactileOverlay({
+                      peerName: latestContact.displayName,
+                      vibratingNow,
+                      hardwareTriggered,
+                    });
+                  },
+                  onComplete: () => {
+                    setIncomingTactileOverlay(null);
+                  },
+                });
+                hardwareTriggered = handle.hardwareTriggered;
+                tactilePlaybackRef.current = handle;
+                setIncomingTactileOverlay({
+                  peerName: latestContact.displayName,
+                  vibratingNow: true,
+                  hardwareTriggered,
+                });
+                return;
+              }
+
+              if (ev.action === 'disappear-timer') {
+                const nextMs = ev.durationMs;
+                contactsRef.current = contactsRef.current.map((c) =>
                   c.peerId === latestContact.peerId ? { ...c, disappearAfterMs: nextMs } : c
-                )
-              );
-              appendMessageIdempotent(
-                {
-                  id: incoming.id,
-                  contactPeerId: latestContact.peerId,
-                  direction: 'incoming',
-                  plaintext:
-                    nextMs > 0
-                      ? `Mensagens temporárias ativadas (${formatDisappearLabel(nextMs)})`
-                      : 'Mensagens temporárias desativadas nesta conversa',
-                  timestamp: incoming.timestamp,
-                  transport: 'local-network',
-                  status: 'received',
-                  ratchetStep: res.stepNumber,
-                },
-                true
-              );
-              notifyIfNeeded(
-                latestContact.displayName,
-                latestContact.peerId,
-                nextMs > 0
-                  ? `Ativou mensagens temporárias (${formatDisappearLabel(nextMs)})`
-                  : 'Desativou as mensagens temporárias'
-              );
+                );
+                setContacts((prev) =>
+                  prev.map((c) =>
+                    c.peerId === latestContact.peerId ? { ...c, disappearAfterMs: nextMs } : c
+                  )
+                );
+                appendMessageIdempotent(
+                  {
+                    id: incoming.id,
+                    contactPeerId: latestContact.peerId,
+                    direction: 'incoming',
+                    plaintext:
+                      nextMs > 0
+                        ? `Mensagens temporárias ativadas (${formatDisappearLabel(nextMs)})`
+                        : 'Mensagens temporárias desativadas nesta conversa',
+                    timestamp: incoming.timestamp,
+                    transport: 'local-network',
+                    status: 'received',
+                    ratchetStep: res.stepNumber,
+                  },
+                  true
+                );
+                notifyIfNeeded(
+                  latestContact.displayName,
+                  latestContact.peerId,
+                  nextMs > 0
+                    ? `Ativou mensagens temporárias (${formatDisappearLabel(nextMs)})`
+                    : 'Desativou as mensagens temporárias'
+                );
+              }
               return;
             }
 
@@ -1314,6 +1392,7 @@ export default function App() {
     relayActiveCallIdRef.current = null;
     relayInitPromiseRef.current = null;
     callMutedRef.current = false;
+    setNativeVoiceCallAudioMode(false);
 
     if (voiceRelayRef.current) {
       voiceRelayRef.current.stop();
@@ -1488,7 +1567,7 @@ export default function App() {
         ) {
           void activateRelayFallback(callId, true);
         }
-      }, 3500);
+      }, 9000);
     },
     [activateRelayFallback]
   );
@@ -1925,6 +2004,7 @@ export default function App() {
   useEffect(() => {
     return () => {
       cleanupVoiceCall();
+      tactilePlaybackRef.current?.cancel();
     };
   }, [cleanupVoiceCall]);
 
@@ -2718,12 +2798,15 @@ export default function App() {
       recordingStreamRef.current = rawStream;
       recordingChunksRef.current = [];
 
-      const maskPipeline = createVoiceMaskPipeline(
-        rawStream,
-        appearanceRef.current.voiceMask ?? 'off'
-      );
-      recVoiceMaskPipelineRef.current = maskPipeline;
-      const targetStream = maskPipeline.maskedStream;
+      const voiceMask = appearanceRef.current.voiceMask ?? 'off';
+      let targetStream = rawStream;
+      if (voiceMask !== 'off') {
+        const maskPipeline = createVoiceMaskPipeline(rawStream, voiceMask);
+        recVoiceMaskPipelineRef.current = maskPipeline;
+        targetStream = maskPipeline.maskedStream;
+      } else {
+        recVoiceMaskPipelineRef.current = null;
+      }
 
       const candidateMimes = [
         'audio/webm;codecs=opus',
@@ -2926,15 +3009,53 @@ export default function App() {
     if (!sdp) return '';
     return sdp.replace(/(a=fmtp:\d+ .*)/g, (match) => {
       if (match.toLowerCase().includes('opus')) {
-        let res = match;
+        let res = match.replace(/;?\s*usedtx=\d+/gi, '');
         if (!res.includes('useinbandfec=')) res += ';useinbandfec=1';
-        if (!res.includes('usedtx=')) res += ';usedtx=1';
         if (!res.includes('stereo=')) res += ';stereo=0;sprop-stereo=0';
-        if (!res.includes('maxaveragebitrate=')) res += ';maxaveragebitrate=32000';
+        if (!res.includes('maxaveragebitrate=')) res += ';maxaveragebitrate=40000';
         return res;
       }
       return match;
     });
+  };
+
+  const handleSendTactilePulse = async (patternMs: number[]): Promise<boolean> => {
+    if (!identity || !activeContact || sendingTactile) return false;
+    if (connectionState !== 'connected') {
+      setComposerError('Conecte-se à Rede Local para enviar um pulso tátil ao vivo.');
+      return false;
+    }
+
+    setSendingTactile(true);
+    try {
+      let delivered = false;
+      await withPeerLock(activeContact.peerId, async () => {
+        const latestContact =
+          contactsRef.current.find((c) => c.peerId === activeContact.peerId) || activeContact;
+        const effId = latestContact.myLocalIdentity || identity;
+        const wireBytes = padWirePayload(
+          encodeControlWirePayload({
+            action: 'tactile-pulse',
+            patternMs,
+            sentAt: Date.now(),
+          })
+        );
+        const res = await ratchetEncryptBytes(effId, latestContact, wireBytes);
+        updateContactRatchet(latestContact.peerId, res.nextRatchet);
+        delivered = await deliverRatchetPayload(
+          latestContact,
+          res.rawPacket,
+          res.envelope.id,
+          res.envelope.ts,
+          false
+        );
+      });
+      return delivered;
+    } catch {
+      return false;
+    } finally {
+      setSendingTactile(false);
+    }
   };
 
   const handleStartVoiceCall = async () => {
@@ -2965,6 +3086,7 @@ export default function App() {
         return;
       }
 
+      setNativeVoiceCallAudioMode(true);
       localCallStreamRef.current = rawStream;
       pendingIceRef.current = [];
       callMutedRef.current = false;
@@ -3074,6 +3196,7 @@ export default function App() {
         return;
       }
 
+      setNativeVoiceCallAudioMode(true);
       localCallStreamRef.current = rawStream;
       callMutedRef.current = false;
       const currentVoiceMask = appearanceRef.current.voiceMask ?? 'off';
@@ -4364,6 +4487,21 @@ export default function App() {
 
                   <button
                     type="button"
+                    onClick={() => setShowTactileModal(true)}
+                    disabled={connectionState !== 'connected'}
+                    aria-label="Enviar Pulso Tátil"
+                    title={
+                      connectionState !== 'connected'
+                        ? 'Conecte-se à Rede Local para enviar Pulso Tátil'
+                        : 'Pulso Tátil E2EE (vibração ao vivo sem deixar rastro)'
+                    }
+                    className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1.5 text-teal-700 dark:text-teal-400 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                  >
+                    <Waves className="w-4 h-4" />
+                  </button>
+
+                  <button
+                    type="button"
                     onClick={() => setSafetyModalPeerId(activeContact.peerId)}
                     className="min-h-[40px] inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 sm:px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors cursor-pointer whitespace-nowrap"
                   >
@@ -4520,6 +4658,24 @@ export default function App() {
                               }`}
                             >
                               {viewOnceDraft ? '1x Ativa' : 'Off'}
+                            </span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setShowChatManageMenu(false);
+                              setShowDisappearMenu(false);
+                              setShowTactileModal(true);
+                            }}
+                            className="w-full min-h-[38px] flex items-center justify-between gap-2.5 rounded-xl px-3 py-2 text-xs sm:text-sm font-medium text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer text-left"
+                          >
+                            <span className="flex items-center gap-2.5 min-w-0">
+                              <Waves className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
+                              <span className="truncate">Pulso Tátil</span>
+                            </span>
+                            <span className="text-[11px] font-semibold text-teal-700 dark:text-teal-400 shrink-0">
+                              Sem rastro
                             </span>
                           </button>
 
@@ -5069,6 +5225,28 @@ export default function App() {
           messageId={packetExportData.messageId}
           initialTab={packetExportData.initialTab}
           onClose={() => setPacketExportData(null)}
+        />
+      )}
+
+      {showTactileModal && activeContact && (
+        <TactilePulseModal
+          contactName={activeContact.displayName}
+          relayConnected={connectionState === 'connected'}
+          sending={sendingTactile}
+          onSendPulse={handleSendTactilePulse}
+          onClose={() => setShowTactileModal(false)}
+        />
+      )}
+
+      {incomingTactileOverlay && (
+        <TactileVisualIndicator
+          peerName={incomingTactileOverlay.peerName}
+          vibratingNow={incomingTactileOverlay.vibratingNow}
+          hardwareTriggered={incomingTactileOverlay.hardwareTriggered}
+          onDismiss={() => {
+            tactilePlaybackRef.current?.cancel();
+            setIncomingTactileOverlay(null);
+          }}
         />
       )}
 
