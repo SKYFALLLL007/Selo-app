@@ -177,8 +177,8 @@ export const PrivateSandboxModal: React.FC<PrivateSandboxModalProps> = ({
           </div>
           <p className="text-[11px] text-slate-500 dark:text-slate-400">
             {ephemeral
-              ? 'Cookies, histórico e cache são apagados automaticamente toda vez que você fecha a janela.'
-              : 'Mantém suas contas logadas apenas dentro da sandbox separada, protegida pelo PIN do Selo.'}
+              ? 'Cookies, histórico e cache são apagados ao fechar. Dica: sites como o Instagram costumam exigir "Manter login isolado" para não bloquear entradas repetidas sem cookies.'
+              : 'Mantém suas contas logadas apenas dentro da sandbox separada (ajuda no login do Instagram), protegida pelo PIN do Selo.'}
           </p>
         </div>
 

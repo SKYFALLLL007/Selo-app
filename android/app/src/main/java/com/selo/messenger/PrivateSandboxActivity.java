@@ -32,53 +32,15 @@ import android.widget.TextView;
 import android.widget.Toast;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.webkit.WebSettingsCompat;
-import androidx.webkit.WebViewCompat;
 import androidx.webkit.WebViewFeature;
 import java.util.Collections;
 import java.util.Locale;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 public class PrivateSandboxActivity extends AppCompatActivity {
     public static final String EXTRA_SANDBOX_URL = "selo_sandbox_url";
     public static final String EXTRA_SANDBOX_TITLE = "selo_sandbox_title";
     public static final String EXTRA_SANDBOX_EPHEMERAL = "selo_sandbox_ephemeral";
     public static final String EXTRA_SANDBOX_WIPE_ONLY = "selo_sandbox_wipe_only";
-
-    private static final Pattern CHROME_VERSION_PATTERN = Pattern.compile("Chrome/([0-9.]+)");
-
-    // Sanitizes WebView client hints in JS inside the isolated :sandbox process only
-    private static final String DOCUMENT_START_CHROME_SHIM =
-        "(function(){"
-            + "try{"
-            + "if(!window.chrome){"
-            + "Object.defineProperty(window,'chrome',{value:{runtime:{}},configurable:true,enumerable:true});"
-            + "}"
-            + "var orig=navigator.userAgentData;"
-            + "if(orig&&Array.isArray(orig.brands)){"
-            + "var mapBrands=function(arr){"
-            + "return arr.map(function(b){"
-            + "return(b&&b.brand==='Android WebView')?{brand:'Google Chrome',version:b.version}:b;"
-            + "});"
-            + "};"
-            + "var brands=mapBrands(orig.brands);"
-            + "var shim={"
-            + "brands:brands,"
-            + "mobile:!!orig.mobile,"
-            + "platform:orig.platform||'Android',"
-            + "toJSON:function(){return{brands:brands,mobile:!!orig.mobile,platform:orig.platform||'Android'};},"
-            + "getHighEntropyValues:function(hints){"
-            + "return orig.getHighEntropyValues(hints).then(function(vals){"
-            + "if(vals&&Array.isArray(vals.brands)){vals.brands=mapBrands(vals.brands);}"
-            + "if(vals&&Array.isArray(vals.fullVersionList)){vals.fullVersionList=mapBrands(vals.fullVersionList);}"
-            + "return vals;"
-            + "});"
-            + "}"
-            + "};"
-            + "Object.defineProperty(navigator,'userAgentData',{get:function(){return shim;},configurable:true});"
-            + "}"
-            + "}catch(e){}"
-            + "})();";
 
     private static boolean dataDirectoryConfigured = false;
 
@@ -315,43 +277,23 @@ public class PrivateSandboxActivity extends AppCompatActivity {
             settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         }
 
-        // Match standard Chrome Mobile reduced UA using the real installed Chromium version
+        // Strip embedded WebView tokens from UA while keeping OS/device consistent with Sec-CH-UA
         String baseUa = settings.getUserAgentString();
         if (baseUa != null) {
-            Matcher m = CHROME_VERSION_PATTERN.matcher(baseUa);
-            if (m.find()) {
-                settings.setUserAgentString(
-                    "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/"
-                        + m.group(1)
-                        + " Mobile Safari/537.36"
-                );
-            } else {
-                String cleanUa = baseUa
-                    .replace("; wv", "")
-                    .replace("wv;", "")
-                    .replace("wv)", ")")
-                    .replace("Version/4.0 ", "")
-                    .replace("Version/4.0", "")
-                    .replace("  ", " ")
-                    .trim();
-                settings.setUserAgentString(cleanUa);
-            }
+            String cleanUa = baseUa
+                .replace("; wv", "")
+                .replace("wv;", "")
+                .replace("wv)", ")")
+                .replace("Version/4.0 ", "")
+                .replace("Version/4.0", "")
+                .replace("  ", " ")
+                .trim();
+            settings.setUserAgentString(cleanUa);
         }
 
         try {
             if (WebViewFeature.isFeatureSupported(WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST)) {
                 setNoRequestedWithHeader(settings);
-            }
-        } catch (Throwable ignored) {
-        }
-
-        try {
-            if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
-                WebViewCompat.addDocumentStartJavaScript(
-                    targetWebView,
-                    DOCUMENT_START_CHROME_SHIM,
-                    Collections.singleton("*")
-                );
             }
         } catch (Throwable ignored) {
         }
@@ -419,6 +361,8 @@ public class PrivateSandboxActivity extends AppCompatActivity {
         popupContainer = new LinearLayout(this);
         popupContainer.setOrientation(LinearLayout.VERTICAL);
         popupContainer.setBackgroundColor(Color.parseColor("#0F172A"));
+        popupContainer.setClickable(true);
+        popupContainer.setFocusable(true);
         popupContainer.setLayoutParams(new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.MATCH_PARENT
@@ -483,6 +427,7 @@ public class PrivateSandboxActivity extends AppCompatActivity {
         if (webContainer != null) {
             webContainer.addView(popupContainer);
         }
+        popupWebView.requestFocus();
 
         transport.setWebView(popupWebView);
         resultMsg.sendToTarget();
