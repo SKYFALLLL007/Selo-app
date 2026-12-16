@@ -4203,7 +4203,7 @@ export default function App() {
             showMobileChatOnly || activeView !== 'chats' ? 'hidden md:flex' : 'flex'
           } w-full md:w-[340px] lg:w-[360px] shrink-0 flex-col border-r border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 min-h-0`}
         >
-          {/* Identity & Private Sandbox Shortcuts */}
+          {/* Identity & Local Status */}
           <div className="p-4 border-b border-slate-200 dark:border-slate-800 space-y-3">
             <div className="flex items-center justify-between gap-2 min-w-0">
               <div className="flex items-center gap-2.5 min-w-0 flex-1">

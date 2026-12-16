@@ -162,7 +162,5 @@ export function wipeAllLocalData(): void {
   localStorage.removeItem('selo_notifications_enabled_v1');
   localStorage.removeItem('selo_blind_push_enabled_v1');
   localStorage.removeItem('selo_pin_lock_v1');
-  localStorage.removeItem('selo_private_sandbox_apps_v1');
-  localStorage.removeItem('selo_private_sandbox_ephemeral_v1');
   void clearAllAttachments();
 }
