@@ -31,6 +31,7 @@ import android.widget.ProgressBar;
 import android.widget.TextView;
 import android.widget.Toast;
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.browser.customtabs.CustomTabsIntent;
 import androidx.webkit.WebSettingsCompat;
 import androidx.webkit.WebViewFeature;
 import java.util.Collections;
@@ -52,6 +53,8 @@ public class PrivateSandboxActivity extends AppCompatActivity {
     private TextView titleView;
     private TextView hostView;
     private boolean ephemeralMode = true;
+    private String currentUrl = "";
+    private String currentTitle = "Espaço Privado";
 
     @SuppressLint("SetJavaScriptEnabled")
     @Override
@@ -81,7 +84,6 @@ public class PrivateSandboxActivity extends AppCompatActivity {
             try {
                 WebView.setDataDirectorySuffix("selo_sandbox");
             } catch (Throwable ignored) {
-                // Already initialized in this process
             }
         }
         dataDirectoryConfigured = true;
@@ -157,6 +159,13 @@ public class PrivateSandboxActivity extends AppCompatActivity {
 
         topBar.addView(titleWrap);
 
+        // Quick button to launch in secure Custom Tab (system browser engine) if login requires it
+        Button extBtn = createBarButton("Aba Externa", "#0F766E");
+        LinearLayout.LayoutParams extLp = (LinearLayout.LayoutParams) extBtn.getLayoutParams();
+        extLp.rightMargin = dp(6);
+        extBtn.setOnClickListener(v -> launchSecureCustomTab(currentUrl));
+        topBar.addView(extBtn);
+
         Button wipeBtn = createBarButton("Limpar", "#1E293B");
         LinearLayout.LayoutParams wipeLp = (LinearLayout.LayoutParams) wipeBtn.getLayoutParams();
         wipeLp.rightMargin = dp(6);
@@ -171,7 +180,7 @@ public class PrivateSandboxActivity extends AppCompatActivity {
         });
         topBar.addView(wipeBtn);
 
-        Button closeBtn = createBarButton("Fechar", "#0F766E");
+        Button closeBtn = createBarButton("Fechar", "#334155");
         closeBtn.setOnClickListener(v -> closeSandbox());
         topBar.addView(closeBtn);
 
@@ -251,6 +260,28 @@ public class PrivateSandboxActivity extends AppCompatActivity {
         setContentView(root);
     }
 
+    private void launchSecureCustomTab(String urlToOpen) {
+        if (!isAllowedHttpUrl(urlToOpen)) {
+            Toast.makeText(this, "Endereço inválido", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        try {
+            CustomTabsIntent.Builder builder = new CustomTabsIntent.Builder();
+            builder.setShowTitle(true);
+            builder.setStartAnimations(this, android.R.anim.fade_in, android.R.anim.fade_out);
+            builder.setExitAnimations(this, android.R.anim.fade_in, android.R.anim.fade_out);
+            CustomTabsIntent customTabsIntent = builder.build();
+            customTabsIntent.launchUrl(this, Uri.parse(urlToOpen));
+        } catch (Throwable e) {
+            try {
+                Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(urlToOpen));
+                startActivity(intent);
+            } catch (Throwable ignored) {
+                Toast.makeText(this, "Não foi possível abrir o navegador externo", Toast.LENGTH_SHORT).show();
+            }
+        }
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     private void configureHardenedWebView(WebView targetWebView) {
         targetWebView.setFocusable(true);
@@ -277,7 +308,6 @@ public class PrivateSandboxActivity extends AppCompatActivity {
             settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         }
 
-        // Strip embedded WebView tokens from UA while keeping OS/device consistent with Sec-CH-UA
         String baseUa = settings.getUserAgentString();
         if (baseUa != null) {
             String cleanUa = baseUa
@@ -325,6 +355,7 @@ public class PrivateSandboxActivity extends AppCompatActivity {
             public void onPageFinished(WebView view, String url) {
                 super.onPageFinished(view, url);
                 if (!isPopup && url != null && !"about:blank".equals(url)) {
+                    currentUrl = url;
                     updateHostLabel(url);
                 }
                 if (!ephemeralMode) {
@@ -344,7 +375,6 @@ public class PrivateSandboxActivity extends AppCompatActivity {
                 super.onReceivedError(view, request, error);
                 if (!isPopup && request != null && request.isForMainFrame() && error != null) {
                     int code = error.getErrorCode();
-                    // Ignore aborted redirects and custom app-scheme jumps during login flows
                     if (code == WebViewClient.ERROR_UNSUPPORTED_SCHEME || code == -3 || code == -1) {
                         return;
                     }
@@ -519,24 +549,32 @@ public class PrivateSandboxActivity extends AppCompatActivity {
             return;
         }
 
+        currentUrl = url.trim();
+        currentTitle = (title != null && !title.trim().isEmpty()) ? title.trim() : "Espaço Privado";
+
         closePopupWebView();
-        String safeTitle = (title != null && !title.trim().isEmpty()) ? title.trim() : "Espaço Privado";
-        titleView.setText(safeTitle);
-        updateHostLabel(url);
+        titleView.setText(currentTitle);
+        updateHostLabel(currentUrl);
+
+        // Automatically offer instant one-tap launch in system secure tab for Instagram login if desired
+        if (currentUrl.contains("instagram.com")) {
+            Toast.makeText(this, "Toque em 'Aba Externa' acima se o Instagram barrar a senha", Toast.LENGTH_LONG).show();
+        }
 
         if (ephemeralMode) {
             wipeSandboxDataThenRun(() -> {
                 if (webView != null && !isFinishing() && !isDestroyed()) {
-                    webView.loadUrl(url);
+                    webView.loadUrl(currentUrl);
                 }
             });
         } else if (webView != null) {
-            webView.loadUrl(url);
+            webView.loadUrl(currentUrl);
         }
     }
 
     private void updateHostLabel(String url) {
         try {
+            currentUrl = url;
             Uri uri = Uri.parse(url);
             String host = uri.getHost();
             String modeSuffix = ephemeralMode ? " · Apaga ao fechar" : " · Login isolado";
