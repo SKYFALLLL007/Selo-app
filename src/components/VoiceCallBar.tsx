@@ -1,6 +1,5 @@
 import React from 'react';
-import { Mic, MicOff, ShieldCheck } from 'lucide-react';
-import { SeloVoiceIcon, SeloVoiceOffIcon } from './SeloVoiceIcons';
+import { Mic, MicOff, Phone, PhoneOff, ShieldCheck } from 'lucide-react';
 
 export type VoiceCallStatus =
   | 'idle'
@@ -57,7 +56,7 @@ export const VoiceCallBar: React.FC<VoiceCallBarProps> = ({
               : 'bg-teal-500/15 border-teal-400/35 text-teal-200 animate-pulse'
           }`}
         >
-          <SeloVoiceIcon className="w-5 h-5" />
+          <Phone className="w-5 h-5" />
           <span
             className={`absolute -top-1 -right-1 h-2.5 w-2.5 rounded-full border-2 border-slate-950 ${
               isLive ? 'bg-emerald-400' : 'bg-amber-400'
@@ -101,7 +100,7 @@ export const VoiceCallBar: React.FC<VoiceCallBarProps> = ({
             title="Atender"
             className="min-h-[42px] inline-flex items-center justify-center gap-1.5 rounded-2xl bg-emerald-600 px-3.5 py-2 text-[13px] leading-none font-semibold text-white hover:bg-emerald-500 transition-colors cursor-pointer"
           >
-            <SeloVoiceIcon className="w-4 h-4 shrink-0" />
+            <Phone className="w-4 h-4 shrink-0" />
             <span>Atender</span>
           </button>
           <button
@@ -111,7 +110,7 @@ export const VoiceCallBar: React.FC<VoiceCallBarProps> = ({
             title="Recusar"
             className="min-h-[42px] min-w-[44px] inline-flex items-center justify-center gap-1.5 rounded-2xl border border-red-500/45 bg-red-500/15 px-3 py-2 text-[13px] leading-none font-semibold text-white hover:bg-red-500/25 transition-colors cursor-pointer"
           >
-            <SeloVoiceOffIcon className="w-4 h-4 shrink-0 text-slate-100" />
+            <PhoneOff className="w-4 h-4 shrink-0 text-slate-100" />
             <span className="hidden sm:inline">Recusar</span>
           </button>
         </div>
@@ -137,7 +136,7 @@ export const VoiceCallBar: React.FC<VoiceCallBarProps> = ({
             title="Encerrar chamada"
             className="min-h-[42px] w-[48px] inline-flex items-center justify-center rounded-2xl border border-red-500/50 bg-red-500/15 text-slate-100 hover:bg-red-500/30 transition-colors cursor-pointer"
           >
-            <SeloVoiceOffIcon className="w-5 h-5" />
+            <PhoneOff className="w-5 h-5" />
           </button>
         </div>
       )}

@@ -6,6 +6,7 @@ import {
   Bell,
   Check,
   CheckCheck,
+  CheckSquare,
   ChevronRight,
   Download,
   Eraser,
@@ -22,6 +23,8 @@ import {
   MoreVertical,
   PackageCheck,
   Paperclip,
+  Phone,
+  PhoneOff,
   Play,
   Plus,
   Radio,
@@ -181,7 +184,6 @@ import { PinLockScreen } from './components/PinLockScreen';
 import { ProtectionSeal } from './components/ProtectionSeal';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { SafetyVerifyModal } from './components/SafetyVerifyModal';
-import { SeloVoiceIcon, SeloVoiceOffIcon } from './components/SeloVoiceIcons';
 import { SettingsModal } from './components/SettingsModal';
 import {
   TactilePulseModal,
@@ -327,6 +329,8 @@ export default function App() {
 
   const [showTactileModal, setShowTactileModal] = useState(false);
   const [sendingTactile, setSendingTactile] = useState(false);
+  const [isMultiSelectPulseMode, setIsMultiSelectPulseMode] = useState(false);
+  const [selectedPeerIdsForPulse, setSelectedPeerIdsForPulse] = useState<string[]>([]);
   const [recipientSecretPhoto, setRecipientSecretPhoto] = useState<string>(() =>
     loadRecipientSecretPhoto()
   );
@@ -3238,49 +3242,84 @@ export default function App() {
   };
 
   const handleSendTactilePulse = async (payload: TactilePulseSendPayload): Promise<boolean> => {
-    if (!identity || !activeContact || sendingTactile) return false;
+    if (!identity || sendingTactile) return false;
     if (connectionState !== 'connected') {
       setComposerError('Conecte-se à Rede Local para enviar um pulso tátil ao vivo.');
       return false;
     }
 
-    setSendingTactile(true);
-    try {
-      const latestContact =
-        contactsRef.current.find((c) => c.peerId === activeContact.peerId) || activeContact;
-      const effId = latestContact.myLocalIdentity || identity;
-      const liveKeyB64 = await deriveLivePulseKeyBase64(
-        effId.privateKeyJwk,
-        latestContact.publicKeyJwk
-      );
-      const envelope = await encryptLivePulseEnvelope(liveKeyB64, {
-        v: 1,
-        senderName: identity.displayName,
-        patternMs: payload.patternMs,
-        ...(payload.audioB64 ? { audioB64: payload.audioB64, audioMime: payload.audioMime } : {}),
-        ...(payload.photoB64 ? { photoB64: payload.photoB64, photoMime: payload.photoMime } : {}),
-        ...(payload.useRecipientPhoto ? { useRecipientPhoto: true } : {}),
-        sentAt: Date.now(),
-      });
-      const routingTarget = latestContact.theirAliasId || latestContact.peerId;
-      const fallbackTarget =
-        latestContact.theirAliasId && latestContact.theirAliasId !== latestContact.peerId
-          ? latestContact.peerId
-          : undefined;
+    const targetPeerIds =
+      selectedPeerIdsForPulse.length > 0
+        ? selectedPeerIdsForPulse
+        : activeContact
+        ? [activeContact.peerId]
+        : [];
 
-      return sendLivePulseRef.current({
-        id: crypto.randomUUID(),
-        toTargetId: routingTarget,
-        ...(fallbackTarget ? { fallbackToTargetId: fallbackTarget } : {}),
-        envelope,
-        timestamp: Date.now(),
-      });
+    if (targetPeerIds.length === 0) {
+      setComposerError('Nenhum contato selecionado para o pulso tátil.');
+      return false;
+    }
+
+    setSendingTactile(true);
+    let successCount = 0;
+    try {
+      for (const peerId of targetPeerIds) {
+        const targetContact =
+          contactsRef.current.find((c) => c.peerId === peerId);
+        if (!targetContact) continue;
+
+        const effId = targetContact.myLocalIdentity || identity;
+        const liveKeyB64 = await deriveLivePulseKeyBase64(
+          effId.privateKeyJwk,
+          targetContact.publicKeyJwk
+        );
+        const envelope = await encryptLivePulseEnvelope(liveKeyB64, {
+          v: 1,
+          senderName: identity.displayName,
+          patternMs: payload.patternMs,
+          ...(payload.audioB64 ? { audioB64: payload.audioB64, audioMime: payload.audioMime } : {}),
+          ...(payload.photoB64 ? { photoB64: payload.photoB64, photoMime: payload.photoMime } : {}),
+          ...(payload.useRecipientPhoto ? { useRecipientPhoto: true } : {}),
+          sentAt: Date.now(),
+        });
+        const routingTarget = targetContact.theirAliasId || targetContact.peerId;
+        const fallbackTarget =
+          targetContact.theirAliasId && targetContact.theirAliasId !== targetContact.peerId
+            ? targetContact.peerId
+            : undefined;
+
+        const sent = sendLivePulseRef.current({
+          id: crypto.randomUUID(),
+          toTargetId: routingTarget,
+          ...(fallbackTarget ? { fallbackToTargetId: fallbackTarget } : {}),
+          envelope,
+          timestamp: Date.now(),
+        });
+        if (sent) successCount++;
+      }
+      return successCount > 0;
     } catch {
       return false;
     } finally {
       setSendingTactile(false);
     }
   };
+
+  const tactileModalTargetNames = useMemo(() => {
+    const targetIds =
+      selectedPeerIdsForPulse.length > 0
+        ? selectedPeerIdsForPulse
+        : activeContact
+        ? [activeContact.peerId]
+        : [];
+    const matched = contacts.filter((c) => targetIds.includes(c.peerId));
+    if (matched.length === 0) return activeContact?.displayName || 'Contato';
+    if (matched.length === 1) return matched[0].displayName;
+    return `${matched.length} contatos selecionados (${matched
+      .map((m) => m.displayName)
+      .slice(0, 3)
+      .join(', ')}${matched.length > 3 ? '...' : ''})`;
+  }, [selectedPeerIdsForPulse, activeContact, contacts]);
 
   const handleStartVoiceCall = async () => {
     if (!identity || !activeContact || activeCallRef.current) return;
@@ -3700,6 +3739,8 @@ export default function App() {
     setYoutubeOpenByPeer({});
     setPinConfig(null);
     setIsAppLocked(false);
+    setIsMultiSelectPulseMode(false);
+    setSelectedPeerIdsForPulse([]);
     setShowWipeConfirm(false);
   };
 
@@ -3723,6 +3764,8 @@ export default function App() {
     setWatchSessions({});
     setYoutubeOpenByPeer({});
     setPinConfig(null);
+    setIsMultiSelectPulseMode(false);
+    setSelectedPeerIdsForPulse([]);
     setShowWipeConfirm(false);
 
     // Create a harmless decoy identity and innocuous conversation immediately
@@ -4218,7 +4261,67 @@ export default function App() {
                 </div>
               </div>
 
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsMultiSelectPulseMode((prev) => {
+                      const next = !prev;
+                      if (!next) {
+                        setSelectedPeerIdsForPulse([]);
+                      } else if (selectedPeerId && !selectedPeerIdsForPulse.includes(selectedPeerId)) {
+                        setSelectedPeerIdsForPulse([selectedPeerId]);
+                      }
+                      return next;
+                    });
+                  }}
+                  title={
+                    isMultiSelectPulseMode
+                      ? 'Desativar seleção de contatos'
+                      : 'Marcar contatos para enviar Pulso Tátil'
+                  }
+                  aria-label="Marcar contatos"
+                  className={`h-9 w-9 inline-flex items-center justify-center rounded-xl border transition-colors cursor-pointer ${
+                    isMultiSelectPulseMode
+                      ? 'border-teal-600 bg-teal-700 text-white shadow-xs'
+                      : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700'
+                  }`}
+                >
+                  <CheckSquare className="w-4 h-4" />
+                </button>
 
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (connectionState !== 'connected') {
+                      setComposerError('Conecte-se à Rede Local para enviar um Pulso Tátil.');
+                      return;
+                    }
+                    if (contacts.length === 0) {
+                      setComposerError('Adicione contatos antes de enviar um Pulso Tátil.');
+                      return;
+                    }
+                    if (selectedPeerIdsForPulse.length === 0) {
+                      if (selectedPeerId) {
+                        setSelectedPeerIdsForPulse([selectedPeerId]);
+                      } else if (contacts.length > 0) {
+                        setSelectedPeerIdsForPulse([contacts[0].peerId]);
+                      }
+                    }
+                    setShowTactileModal(true);
+                  }}
+                  disabled={connectionState !== 'connected'}
+                  title={
+                    connectionState !== 'connected'
+                      ? 'Conecte-se à Rede Local para enviar Pulso Tátil'
+                      : 'Enviar Pulso Tátil (vibração, áudio e foto cifrados)'
+                  }
+                  aria-label="Enviar Pulso Tátil"
+                  className="h-9 w-9 inline-flex items-center justify-center rounded-xl border border-teal-500/40 bg-teal-50 dark:bg-teal-950/80 text-teal-700 dark:text-teal-300 hover:bg-teal-100 dark:hover:bg-teal-900 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed shadow-xs"
+                >
+                  <Waves className="w-4 h-4" />
+                </button>
+              </div>
             </div>
 
             {/* Discoverable Toggle */}
@@ -4350,6 +4453,39 @@ export default function App() {
 
           {/* Contact List + Live Directory Results */}
           <div className="flex-1 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
+            {isMultiSelectPulseMode && contacts.length > 0 && (
+              <div className="px-3.5 py-2 bg-teal-50/90 dark:bg-teal-950/70 border-b border-teal-200/80 dark:border-teal-800/60 flex items-center justify-between text-xs font-medium text-teal-900 dark:text-teal-200">
+                <span className="truncate">
+                  {selectedPeerIdsForPulse.length} marcado{selectedPeerIdsForPulse.length === 1 ? '' : 's'} para pulso
+                </span>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (selectedPeerIdsForPulse.length === contacts.length) {
+                        setSelectedPeerIdsForPulse([]);
+                      } else {
+                        setSelectedPeerIdsForPulse(contacts.map((c) => c.peerId));
+                      }
+                    }}
+                    className="text-[11px] font-semibold text-teal-800 dark:text-teal-300 underline hover:opacity-80 cursor-pointer"
+                  >
+                    {selectedPeerIdsForPulse.length === contacts.length ? 'Desmarcar todos' : 'Marcar todos'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsMultiSelectPulseMode(false);
+                      setSelectedPeerIdsForPulse([]);
+                    }}
+                    className="text-[11px] text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer"
+                  >
+                    Fechar
+                  </button>
+                </div>
+              </div>
+            )}
+
             {filteredContacts.length === 0 &&
             directoryMatches.length === 0 &&
             !searchingDirectory ? (
@@ -4383,6 +4519,7 @@ export default function App() {
             ) : (
               filteredContacts.map((contact) => {
                 const isSelected = selectedPeerId === contact.peerId && activeView === 'chats';
+                const isPulseChecked = selectedPeerIdsForPulse.includes(contact.peerId);
                 const contactMsgs = messages.filter((m) => m.contactPeerId === contact.peerId);
                 const lastMsg = contactMsgs[contactMsgs.length - 1];
                 const isPeerOnline =
@@ -4393,6 +4530,14 @@ export default function App() {
                     key={contact.peerId}
                     type="button"
                     onClick={() => {
+                      if (isMultiSelectPulseMode) {
+                        setSelectedPeerIdsForPulse((prev) =>
+                          prev.includes(contact.peerId)
+                            ? prev.filter((id) => id !== contact.peerId)
+                            : [...prev, contact.peerId]
+                        );
+                        return;
+                      }
                       setSelectedPeerId(contact.peerId);
                       setShowChatManageMenu(false);
                       setShowDisappearMenu(false);
@@ -4401,9 +4546,30 @@ export default function App() {
                     className={`w-full min-h-[68px] px-4 py-3 flex items-center gap-3 text-left transition-colors cursor-pointer ${
                       isSelected
                         ? 'bg-teal-50/70 dark:bg-teal-950/50'
+                        : isPulseChecked
+                        ? 'bg-teal-50/40 dark:bg-teal-950/30'
                         : 'hover:bg-slate-50 dark:hover:bg-slate-800/60'
                     }`}
                   >
+                    {isMultiSelectPulseMode && (
+                      <div
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setSelectedPeerIdsForPulse((prev) =>
+                            prev.includes(contact.peerId)
+                              ? prev.filter((id) => id !== contact.peerId)
+                              : [...prev, contact.peerId]
+                          );
+                        }}
+                        className={`h-5 w-5 rounded-md border flex items-center justify-center shrink-0 transition-colors ${
+                          isPulseChecked
+                            ? 'bg-teal-700 border-teal-700 text-white'
+                            : 'border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800'
+                        }`}
+                      >
+                        {isPulseChecked && <Check className="w-3.5 h-3.5 stroke-[3]" />}
+                      </div>
+                    )}
                     <div className="relative shrink-0">
                       <div
                         className={`h-10 w-10 rounded-full text-sm font-semibold flex items-center justify-center ${
@@ -4719,25 +4885,10 @@ export default function App() {
                     }`}
                   >
                     {callState ? (
-                      <SeloVoiceOffIcon className="w-4 h-4" />
+                      <PhoneOff className="w-4 h-4 text-red-600 dark:text-red-400" />
                     ) : (
-                      <SeloVoiceIcon className="w-4 h-4" />
+                      <Phone className="w-4 h-4" />
                     )}
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setShowTactileModal(true)}
-                    disabled={connectionState !== 'connected'}
-                    aria-label="Enviar Pulso Tátil"
-                    title={
-                      connectionState !== 'connected'
-                        ? 'Conecte-se à Rede Local para enviar Pulso Tátil'
-                        : 'Pulso Tátil E2EE (vibração ao vivo sem deixar rastro)'
-                    }
-                    className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1.5 text-teal-700 dark:text-teal-400 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
-                  >
-                    <Waves className="w-4 h-4" />
                   </button>
 
                   <button
@@ -5470,9 +5621,9 @@ export default function App() {
 
 
 
-      {showTactileModal && activeContact && (
+      {showTactileModal && (
         <TactilePulseModal
-          contactName={activeContact.displayName}
+          contactName={tactileModalTargetNames}
           relayConnected={connectionState === 'connected'}
           sending={sendingTactile}
           onSendPulse={handleSendTactilePulse}
