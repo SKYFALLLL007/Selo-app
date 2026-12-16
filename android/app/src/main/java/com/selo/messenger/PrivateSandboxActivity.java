@@ -1,18 +1,23 @@
 package com.selo.messenger;
 
 import android.annotation.SuppressLint;
+import android.content.Context;
 import android.content.Intent;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Message;
+import android.text.InputType;
 import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputMethodManager;
 import android.webkit.CookieManager;
 import android.webkit.GeolocationPermissions;
 import android.webkit.PermissionRequest;
@@ -24,11 +29,16 @@ import android.webkit.WebStorage;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.Button;
+import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.TextView;
 import android.widget.Toast;
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.webkit.WebSettingsCompat;
+import androidx.webkit.WebViewFeature;
+import java.util.Collections;
+import java.util.Locale;
 
 public class PrivateSandboxActivity extends AppCompatActivity {
     public static final String EXTRA_SANDBOX_URL = "selo_sandbox_url";
@@ -36,12 +46,16 @@ public class PrivateSandboxActivity extends AppCompatActivity {
     public static final String EXTRA_SANDBOX_EPHEMERAL = "selo_sandbox_ephemeral";
     public static final String EXTRA_SANDBOX_WIPE_ONLY = "selo_sandbox_wipe_only";
 
+    private static final String DUCKDUCKGO_HOME = "https://duckduckgo.com/";
+    private static final String DUCKDUCKGO_SEARCH_PREFIX = "https://duckduckgo.com/?q=";
+
     private static boolean dataDirectoryConfigured = false;
 
     private WebView webView;
     private ProgressBar progressBar;
     private TextView titleView;
     private TextView hostView;
+    private EditText addressBar;
     private boolean ephemeralMode = true;
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -100,7 +114,7 @@ public class PrivateSandboxActivity extends AppCompatActivity {
         topBar.setOrientation(LinearLayout.HORIZONTAL);
         topBar.setGravity(Gravity.CENTER_VERTICAL);
         topBar.setBackgroundColor(Color.parseColor("#0F172A"));
-        topBar.setPadding(dp(10), dp(10), dp(10), dp(10));
+        topBar.setPadding(dp(10), dp(10), dp(10), dp(6));
 
         Button backBtn = createBarButton("Voltar", "#1E293B");
         backBtn.setOnClickListener(v -> {
@@ -119,8 +133,8 @@ public class PrivateSandboxActivity extends AppCompatActivity {
             LinearLayout.LayoutParams.WRAP_CONTENT,
             1f
         );
-        titleWrapLp.leftMargin = dp(10);
-        titleWrapLp.rightMargin = dp(8);
+        titleWrapLp.leftMargin = dp(8);
+        titleWrapLp.rightMargin = dp(6);
         titleWrap.setLayoutParams(titleWrapLp);
 
         titleView = new TextView(this);
@@ -140,9 +154,22 @@ public class PrivateSandboxActivity extends AppCompatActivity {
 
         topBar.addView(titleWrap);
 
+        Button ddgBtn = createBarButton("DDG", "#C2410C");
+        LinearLayout.LayoutParams ddgLp = (LinearLayout.LayoutParams) ddgBtn.getLayoutParams();
+        ddgLp.rightMargin = dp(5);
+        ddgBtn.setOnClickListener(v -> {
+            if (webView != null) {
+                titleView.setText("DuckDuckGo");
+                updateHostLabel(DUCKDUCKGO_HOME);
+                syncSearchInputWithUrl(DUCKDUCKGO_HOME);
+                webView.loadUrl(DUCKDUCKGO_HOME);
+            }
+        });
+        topBar.addView(ddgBtn);
+
         Button wipeBtn = createBarButton("Limpar", "#1E293B");
         LinearLayout.LayoutParams wipeLp = (LinearLayout.LayoutParams) wipeBtn.getLayoutParams();
-        wipeLp.rightMargin = dp(6);
+        wipeLp.rightMargin = dp(5);
         wipeBtn.setOnClickListener(v -> wipeSandboxDataThenRun(() -> {
             if (webView != null && !isFinishing() && !isDestroyed()) {
                 webView.reload();
@@ -156,6 +183,45 @@ public class PrivateSandboxActivity extends AppCompatActivity {
         topBar.addView(closeBtn);
 
         root.addView(topBar);
+
+        // Integrated DuckDuckGo search + safe address bar
+        LinearLayout searchBar = new LinearLayout(this);
+        searchBar.setOrientation(LinearLayout.HORIZONTAL);
+        searchBar.setGravity(Gravity.CENTER_VERTICAL);
+        searchBar.setBackgroundColor(Color.parseColor("#0F172A"));
+        searchBar.setPadding(dp(10), 0, dp(10), dp(8));
+
+        addressBar = new EditText(this);
+        addressBar.setHint("Pesquisar no DuckDuckGo ou site...");
+        addressBar.setHintTextColor(Color.parseColor("#64748B"));
+        addressBar.setTextColor(Color.WHITE);
+        addressBar.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        addressBar.setBackgroundColor(Color.parseColor("#1E293B"));
+        addressBar.setPadding(dp(10), dp(6), dp(10), dp(6));
+        addressBar.setSingleLine(true);
+        addressBar.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        addressBar.setImeOptions(EditorInfo.IME_ACTION_GO);
+        LinearLayout.LayoutParams addrLp = new LinearLayout.LayoutParams(
+            0,
+            dp(36),
+            1f
+        );
+        addrLp.rightMargin = dp(6);
+        addressBar.setLayoutParams(addrLp);
+        addressBar.setOnEditorActionListener((v, actionId, event) -> {
+            if (actionId == EditorInfo.IME_ACTION_GO || actionId == EditorInfo.IME_ACTION_SEARCH || actionId == EditorInfo.IME_ACTION_DONE) {
+                navigateFromBar(addressBar.getText() != null ? addressBar.getText().toString() : "");
+                return true;
+            }
+            return false;
+        });
+        searchBar.addView(addressBar);
+
+        Button goBtn = createBarButton("Ir", "#0F766E");
+        goBtn.setOnClickListener(v -> navigateFromBar(addressBar.getText() != null ? addressBar.getText().toString() : ""));
+        searchBar.addView(goBtn);
+
+        root.addView(searchBar);
 
         progressBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         progressBar.setMax(100);
@@ -173,6 +239,8 @@ public class PrivateSandboxActivity extends AppCompatActivity {
             0,
             1f
         ));
+        webView.setFocusable(true);
+        webView.setFocusableInTouchMode(true);
 
         WebSettings settings = webView.getSettings();
         settings.setJavaScriptEnabled(true);
@@ -181,27 +249,38 @@ public class PrivateSandboxActivity extends AppCompatActivity {
         settings.setGeolocationEnabled(false);
         settings.setAllowFileAccess(false);
         settings.setAllowContentAccess(false);
-        settings.setSupportMultipleWindows(false);
-        settings.setJavaScriptCanOpenWindowsAutomatically(false);
+        settings.setSupportMultipleWindows(true);
+        settings.setJavaScriptCanOpenWindowsAutomatically(true);
         settings.setLoadsImagesAutomatically(true);
         settings.setMediaPlaybackRequiresUserGesture(false);
         settings.setUseWideViewPort(true);
         settings.setLoadWithOverviewMode(true);
+        settings.setSupportZoom(true);
+        settings.setBuiltInZoomControls(true);
+        settings.setDisplayZoomControls(false);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
             settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         }
 
-        // Standard mobile browser user agent without WebView tokens (; wv / Version/4.0)
+        // Strip WebView markers from User-Agent and suppress X-Requested-With package header
         String baseUa = settings.getUserAgentString();
         if (baseUa != null) {
             String cleanUa = baseUa
                 .replace("; wv", "")
+                .replace("wv;", "")
                 .replace("wv)", ")")
                 .replace("Version/4.0 ", "")
                 .replace("Version/4.0", "")
                 .replace("  ", " ")
                 .trim();
             settings.setUserAgentString(cleanUa);
+        }
+
+        try {
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST)) {
+                setNoRequestedWithHeader(settings);
+            }
+        } catch (Throwable ignored) {
         }
 
         try {
@@ -228,8 +307,15 @@ public class PrivateSandboxActivity extends AppCompatActivity {
             @Override
             public void onPageFinished(WebView view, String url) {
                 super.onPageFinished(view, url);
-                if (url != null) {
+                if (url != null && !"about:blank".equals(url)) {
                     updateHostLabel(url);
+                    syncSearchInputWithUrl(url);
+                }
+                if (!ephemeralMode) {
+                    try {
+                        CookieManager.getInstance().flush();
+                    } catch (Throwable ignored) {
+                    }
                 }
             }
 
@@ -240,8 +326,13 @@ public class PrivateSandboxActivity extends AppCompatActivity {
                 WebResourceError error
             ) {
                 super.onReceivedError(view, request, error);
-                if (request != null && request.isForMainFrame()) {
-                    CharSequence desc = error != null ? error.getDescription() : null;
+                if (request != null && request.isForMainFrame() && error != null) {
+                    int code = error.getErrorCode();
+                    // Ignore aborted redirects and custom app-scheme jumps during login flows
+                    if (code == WebViewClient.ERROR_UNSUPPORTED_SCHEME || code == -3 || code == -1) {
+                        return;
+                    }
+                    CharSequence desc = error.getDescription();
                     showSandboxLoadError(desc != null ? desc.toString() : "Falha ao carregar");
                 }
             }
@@ -257,6 +348,68 @@ public class PrivateSandboxActivity extends AppCompatActivity {
                     progressBar.setVisibility(View.VISIBLE);
                     progressBar.setProgress(newProgress);
                 }
+            }
+
+            @Override
+            public boolean onCreateWindow(
+                WebView view,
+                boolean isDialog,
+                boolean isUserGesture,
+                Message resultMsg
+            ) {
+                if (resultMsg == null || !(resultMsg.obj instanceof WebView.WebViewTransport)) {
+                    return false;
+                }
+                WebView tempWebView = new WebView(view.getContext());
+                tempWebView.getSettings().setJavaScriptEnabled(true);
+                tempWebView.setWebViewClient(new WebViewClient() {
+                    private boolean routed = false;
+
+                    private void forwardAndDispose(WebView temp, String targetUrl) {
+                        if (routed) return;
+                        routed = true;
+                        if (isAllowedHttpUrl(targetUrl) && webView != null && !isFinishing() && !isDestroyed()) {
+                            updateHostLabel(targetUrl);
+                            webView.loadUrl(targetUrl);
+                        }
+                        try {
+                            temp.stopLoading();
+                            temp.destroy();
+                        } catch (Throwable ignored) {
+                        }
+                    }
+
+                    @Override
+                    public boolean shouldOverrideUrlLoading(WebView temp, WebResourceRequest req) {
+                        String u = (req != null && req.getUrl() != null) ? req.getUrl().toString() : null;
+                        forwardAndDispose(temp, u);
+                        return true;
+                    }
+
+                    @SuppressWarnings("deprecation")
+                    @Override
+                    public boolean shouldOverrideUrlLoading(WebView temp, String u) {
+                        forwardAndDispose(temp, u);
+                        return true;
+                    }
+
+                    @Override
+                    public void onPageStarted(WebView temp, String u, android.graphics.Bitmap favicon) {
+                        if (u != null && !"about:blank".equals(u)) {
+                            forwardAndDispose(temp, u);
+                        }
+                    }
+                });
+                tempWebView.postDelayed(() -> {
+                    try {
+                        tempWebView.destroy();
+                    } catch (Throwable ignored) {
+                    }
+                }, 15000);
+                WebView.WebViewTransport transport = (WebView.WebViewTransport) resultMsg.obj;
+                transport.setWebView(tempWebView);
+                resultMsg.sendToTarget();
+                return true;
             }
 
             @Override
@@ -281,6 +434,11 @@ public class PrivateSandboxActivity extends AppCompatActivity {
         setContentView(root);
     }
 
+    @SuppressWarnings("deprecation")
+    private static void setNoRequestedWithHeader(WebSettings settings) {
+        WebSettingsCompat.setRequestedWithHeaderOriginAllowList(settings, Collections.emptySet());
+    }
+
     private Button createBarButton(String label, String hexBg) {
         Button btn = new Button(this);
         btn.setText(label);
@@ -288,13 +446,68 @@ public class PrivateSandboxActivity extends AppCompatActivity {
         btn.setTextColor(Color.WHITE);
         btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         btn.setBackgroundColor(Color.parseColor(hexBg));
-        btn.setPadding(dp(12), dp(6), dp(12), dp(6));
+        btn.setPadding(dp(10), dp(4), dp(10), dp(4));
+        btn.setMinWidth(0);
+        btn.setMinimumWidth(0);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.WRAP_CONTENT,
-            dp(36)
+            dp(34)
         );
         btn.setLayoutParams(lp);
         return btn;
+    }
+
+    private void navigateFromBar(String rawInput) {
+        hideKeyboard();
+        if (webView == null) return;
+        String trimmed = rawInput != null ? rawInput.trim() : "";
+        String targetUrl;
+
+        if (trimmed.isEmpty()) {
+            targetUrl = DUCKDUCKGO_HOME;
+        } else if (looksLikeUrl(trimmed)) {
+            String candidate = trimmed.toLowerCase(Locale.US).startsWith("http://")
+                || trimmed.toLowerCase(Locale.US).startsWith("https://")
+                ? trimmed
+                : "https://" + trimmed;
+            if (!isAllowedHttpUrl(candidate)) {
+                Toast.makeText(this, "Endereço não permitido na sandbox", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            targetUrl = candidate;
+        } else {
+            targetUrl = DUCKDUCKGO_SEARCH_PREFIX + Uri.encode(trimmed);
+            titleView.setText("DuckDuckGo");
+        }
+
+        updateHostLabel(targetUrl);
+        syncSearchInputWithUrl(targetUrl);
+        webView.requestFocus();
+        webView.loadUrl(targetUrl);
+    }
+
+    private static boolean looksLikeUrl(String input) {
+        if (input.contains(" ")) return false;
+        String lower = input.toLowerCase(Locale.US);
+        if (lower.startsWith("http://") || lower.startsWith("https://")) return true;
+        int dot = input.indexOf('.');
+        return dot > 0 && dot < input.length() - 1;
+    }
+
+    private void syncSearchInputWithUrl(String url) {
+        if (addressBar == null || addressBar.hasFocus() || url == null) return;
+        addressBar.setText(url);
+    }
+
+    private void hideKeyboard() {
+        try {
+            InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+            View focused = getCurrentFocus();
+            if (imm != null && focused != null) {
+                imm.hideSoftInputFromWindow(focused.getWindowToken(), 0);
+            }
+        } catch (Throwable ignored) {
+        }
     }
 
     private boolean handleNavigationUrl(WebView view, String target) {
@@ -303,7 +516,7 @@ public class PrivateSandboxActivity extends AppCompatActivity {
             updateHostLabel(target);
             return false;
         }
-        if (target.toLowerCase().startsWith("intent://")) {
+        if (target.toLowerCase(Locale.US).startsWith("intent://")) {
             try {
                 Intent parsed = Intent.parseUri(target, Intent.URI_INTENT_SCHEME);
                 String fallback = parsed.getStringExtra("browser_fallback_url");
@@ -346,10 +559,11 @@ public class PrivateSandboxActivity extends AppCompatActivity {
         String safeTitle = (title != null && !title.trim().isEmpty()) ? title.trim() : "Espaço Privado";
         titleView.setText(safeTitle);
         updateHostLabel(url);
+        syncSearchInputWithUrl(url);
 
         if (ephemeralMode) {
             wipeSandboxDataThenRun(() -> {
-                if (webView != null) {
+                if (webView != null && !isFinishing() && !isDestroyed()) {
                     webView.loadUrl(url);
                 }
             });
@@ -362,10 +576,36 @@ public class PrivateSandboxActivity extends AppCompatActivity {
         try {
             Uri uri = Uri.parse(url);
             String host = uri.getHost();
-            String modeSuffix = ephemeralMode ? " · Sandbox apaga ao fechar" : " · Sandbox isolada";
+            String modeSuffix = ephemeralMode ? " · Apaga ao fechar" : " · Login isolado";
             hostView.setText((host != null ? host : "https") + modeSuffix);
         } catch (Throwable ignored) {
         }
+    }
+
+    private static boolean isPrivateOrLocalHost(String host) {
+        String lower = host.toLowerCase(Locale.US);
+        if (
+            "localhost".equals(lower) ||
+            lower.endsWith(".local") ||
+            "0.0.0.0".equals(lower) ||
+            "[::1]".equals(lower) ||
+            "::1".equals(lower)
+        ) {
+            return true;
+        }
+        String[] parts = lower.split("\\.");
+        if (parts.length == 4) {
+            try {
+                int a = Integer.parseInt(parts[0]);
+                int b = Integer.parseInt(parts[1]);
+                if (a == 10 || a == 127 || a == 0) return true;
+                if (a == 169 && b == 254) return true;
+                if (a == 192 && b == 168) return true;
+                if (a == 172 && b >= 16 && b <= 31) return true;
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        return false;
     }
 
     public static boolean isAllowedHttpUrl(String raw) {
@@ -377,7 +617,8 @@ public class PrivateSandboxActivity extends AppCompatActivity {
             String scheme = uri.getScheme();
             String host = uri.getHost();
             if (scheme == null || host == null || host.trim().isEmpty()) return false;
-            return "https".equalsIgnoreCase(scheme) || "http".equalsIgnoreCase(scheme);
+            if (!"https".equalsIgnoreCase(scheme) && !"http".equalsIgnoreCase(scheme)) return false;
+            return !isPrivateOrLocalHost(host.trim());
         } catch (Throwable ignored) {
             return false;
         }
@@ -448,6 +689,17 @@ public class PrivateSandboxActivity extends AppCompatActivity {
         } catch (Throwable ignored) {
             finish();
         }
+    }
+
+    @Override
+    protected void onPause() {
+        if (!ephemeralMode) {
+            try {
+                CookieManager.getInstance().flush();
+            } catch (Throwable ignored) {
+            }
+        }
+        super.onPause();
     }
 
     @SuppressWarnings("deprecation")

@@ -3902,7 +3902,7 @@ export default function App() {
                   setOnboardingName(e.target.value);
                   setOnboardingError('');
                 }}
-                placeholder="Ex: selo1, rafael..."
+                placeholder="Ex: selo"
                 className={`w-full h-12 rounded-xl border bg-slate-50 dark:bg-slate-950 px-3.5 text-base text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:bg-white dark:focus:bg-slate-950 ${
                   nameTakenOnServer || onboardingError
                     ? 'border-red-400 dark:border-red-500 focus:ring-red-500'

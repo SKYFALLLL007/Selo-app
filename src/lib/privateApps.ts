@@ -12,6 +12,13 @@ export const PRIVATE_SANDBOX_EPHEMERAL_KEY = 'selo_private_sandbox_ephemeral_v1'
 
 export const PRIVATE_APP_PRESETS: readonly PrivateSandboxApp[] = [
   {
+    id: 'duckduckgo',
+    name: 'DuckDuckGo',
+    url: 'https://duckduckgo.com/',
+    shortLabel: 'DD',
+    accentClass: 'bg-orange-600 text-white',
+  },
+  {
     id: 'instagram',
     name: 'Instagram',
     url: 'https://www.instagram.com/',
