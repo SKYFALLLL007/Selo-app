@@ -2,6 +2,7 @@ import type { VoiceMaskPreset } from '../types';
 
 export type ThemeMode = 'light' | 'dark';
 export type FontScale = 'normal' | 'large';
+export type BackgroundLiveAudioMode = 'always' | 'headset' | 'off';
 
 export interface AppearancePreferences {
   theme: ThemeMode;
@@ -10,6 +11,7 @@ export interface AppearancePreferences {
   stripMetadata?: boolean;
   voiceMask?: VoiceMaskPreset;
   sealedSender?: boolean;
+  backgroundLiveAudio?: BackgroundLiveAudioMode;
 }
 
 const PREFS_KEY = 'selo_appearance_prefs_v1';
@@ -21,6 +23,7 @@ const DEFAULT_PREFS: AppearancePreferences = {
   stripMetadata: true,
   voiceMask: 'off',
   sealedSender: true,
+  backgroundLiveAudio: 'always',
 };
 
 export function loadAppearancePreferences(): AppearancePreferences {
@@ -36,6 +39,10 @@ export function loadAppearancePreferences(): AppearancePreferences {
       parsed.voiceMask === 'agudo'
         ? parsed.voiceMask
         : 'off';
+    const validBgAudio: BackgroundLiveAudioMode =
+      parsed.backgroundLiveAudio === 'headset' || parsed.backgroundLiveAudio === 'off'
+        ? parsed.backgroundLiveAudio
+        : 'always';
     return {
       theme: parsed.theme === 'dark' ? 'dark' : 'light',
       fontScale:
@@ -46,6 +53,7 @@ export function loadAppearancePreferences(): AppearancePreferences {
       stripMetadata: parsed.stripMetadata !== false,
       voiceMask: validVoiceMask,
       sealedSender: parsed.sealedSender !== false,
+      backgroundLiveAudio: validBgAudio,
     };
   } catch {
     return DEFAULT_PREFS;

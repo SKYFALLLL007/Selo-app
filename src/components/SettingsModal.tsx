@@ -17,6 +17,7 @@ import {
   Sun,
   Type,
   UserX,
+  Waves,
   X,
 } from 'lucide-react';
 import {
@@ -30,7 +31,12 @@ import {
   type PinAutoLockMinutes,
   type PinLockConfig,
 } from '../lib/pinLock';
-import type { AppearancePreferences, FontScale, ThemeMode } from '../lib/preferences';
+import type {
+  AppearancePreferences,
+  BackgroundLiveAudioMode,
+  FontScale,
+  ThemeMode,
+} from '../lib/preferences';
 import {
   getBlindPushDiagnosticHint,
   hasNativeAndroidNotifications,
@@ -546,6 +552,49 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             )}
           </div>
         )}
+
+        {/* Background Live Audio Mode */}
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-3.5 space-y-2.5">
+          <div className="flex items-start gap-2.5 min-w-0">
+            <Waves className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0 mt-0.5" />
+            <div className="min-w-0">
+              <p className="text-sm font-semibold text-slate-900 dark:text-white">
+                Áudio rápido no Pulso Tátil (App fechado)
+              </p>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Define se um áudio curto enviado junto com o pulso pode tocar automaticamente quando o Selo estiver fechado no Android.
+              </p>
+            </div>
+          </div>
+          <div className="grid grid-cols-3 gap-1.5">
+            {(
+              [
+                { id: 'always', label: 'Tocar sempre' },
+                { id: 'headset', label: 'Só no fone' },
+                { id: 'off', label: 'Desligado' },
+              ] as const satisfies ReadonlyArray<{ id: BackgroundLiveAudioMode; label: string }>
+            ).map((opt) => {
+              const activeMode = appearance.backgroundLiveAudio ?? 'always';
+              const isSelected = activeMode === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() =>
+                    onChangeAppearance({ ...appearance, backgroundLiveAudio: opt.id })
+                  }
+                  className={`min-h-[38px] rounded-lg border px-2 py-1.5 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                    isSelected
+                      ? 'border-teal-700 bg-teal-700 text-white'
+                      : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
 
         {/* Name Directory Search Toggle */}
         {onToggleSearchable && (

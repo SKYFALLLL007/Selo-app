@@ -12,17 +12,29 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.media.AudioAttributes;
+import android.media.AudioDeviceInfo;
+import android.media.AudioManager;
+import android.media.MediaPlayer;
 import android.os.Build;
 import android.os.PowerManager;
+import android.util.Base64;
 import androidx.core.app.NotificationCompat;
 import androidx.core.app.NotificationManagerCompat;
 import androidx.core.content.ContextCompat;
 import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileOutputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import javax.crypto.Cipher;
+import javax.crypto.spec.GCMParameterSpec;
+import javax.crypto.spec.SecretKeySpec;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -33,6 +45,9 @@ public final class SeloNotificationHelper {
     public static final String KEY_ENABLED = "blind_alerts_enabled";
     public static final String KEY_LAST_ALERT_COUNT = "last_alert_count";
     public static final String KEY_LAST_WOKEN_CALL_ID = "last_woken_call_id";
+    public static final String KEY_LIVE_KEYS_JSON = "live_keys_json";
+    public static final String KEY_LIVE_AUDIO_MODE = "live_audio_mode";
+    public static final String KEY_SECRET_PHOTO_B64 = "secret_photo_b64";
     public static final String EXTRA_INCOMING_CALL_ID = "selo_incoming_call_id";
     public static final String EXTRA_INCOMING_CALLER = "selo_incoming_caller";
 
@@ -40,9 +55,11 @@ public final class SeloNotificationHelper {
     public static final String CHANNEL_ALERTS = "selo_alerts_channel";
     public static final String CHANNEL_SERVICE = "selo_service_channel";
     public static final String CHANNEL_CALLS = "selo_calls_channel";
+    public static final String CHANNEL_LIVE_FLASH = "selo_live_flash_channel";
     public static final int ALERT_NOTIF_ID = 7001;
     public static final int SERVICE_NOTIF_ID = 7002;
     public static final int CALL_NOTIF_ID = 7003;
+    public static final int LIVE_NOTIF_ID = 7004;
     public static final int JOB_ID = 7010;
 
     private SeloNotificationHelper() {}
@@ -87,6 +104,19 @@ public final class SeloNotificationHelper {
                 service.setShowBadge(false);
                 service.setSound(null, null);
                 nm.createNotificationChannel(service);
+            }
+
+            if (nm.getNotificationChannel(CHANNEL_LIVE_FLASH) == null) {
+                NotificationChannel flash = new NotificationChannel(
+                    CHANNEL_LIVE_FLASH,
+                    "Pulso e Flash ao vivo",
+                    NotificationManager.IMPORTANCE_HIGH
+                );
+                flash.setDescription("Exibe foto ou aviso rápido sem interferir no ritmo da vibração.");
+                flash.enableVibration(false);
+                flash.setSound(null, null);
+                flash.setLockscreenVisibility(Notification.VISIBILITY_PRIVATE);
+                nm.createNotificationChannel(flash);
             }
         } catch (Throwable ignored) {
             // Avoid OEM NotificationManager crashes
@@ -354,6 +384,11 @@ public final class SeloNotificationHelper {
             if (SeloNativeBridge.isForegroundActive) return;
 
             JSONObject resp = new JSONObject(sb.toString());
+            JSONArray livePulses = resp.optJSONArray("livePulses");
+            if (livePulses != null && livePulses.length() > 0) {
+                handleIncomingLivePulses(ctx, prefs, livePulses);
+            }
+
             JSONObject incomingCall = resp.optJSONObject("incomingCall");
             if (incomingCall != null) {
                 String callId = incomingCall.optString("callId", "");
@@ -385,6 +420,259 @@ public final class SeloNotificationHelper {
             if (conn != null) {
                 conn.disconnect();
             }
+        }
+    }
+
+    private static void handleIncomingLivePulses(
+        Context ctx,
+        SharedPreferences prefs,
+        JSONArray livePulses
+    ) {
+        try {
+            String rawKeys = prefs.getString(KEY_LIVE_KEYS_JSON, "[]");
+            JSONArray keysArr = new JSONArray(rawKeys);
+            if (keysArr.length() == 0) return;
+
+            String audioMode = prefs.getString(KEY_LIVE_AUDIO_MODE, "always");
+            String secretPhotoB64 = prefs.getString(KEY_SECRET_PHOTO_B64, "");
+
+            for (int p = 0; p < livePulses.length(); p++) {
+                JSONObject pulseObj = livePulses.optJSONObject(p);
+                if (pulseObj == null) continue;
+                String envelope = pulseObj.optString("envelope", "");
+                if (!envelope.startsWith("SELO-LP1:")) continue;
+
+                JSONObject decrypted = decryptLivePulse(envelope, keysArr);
+                if (decrypted == null) continue;
+
+                JSONArray patternMs = decrypted.optJSONArray("patternMs");
+                if (patternMs != null && patternMs.length() > 0) {
+                    SeloNativeBridge.triggerTactilePatternStatic(ctx, patternMs);
+                }
+
+                String senderName = decrypted.optString("senderName", "Contato");
+                String audioB64 = decrypted.optString("audioB64", "");
+                String audioMime = decrypted.optString("audioMime", "audio/webm");
+                String photoB64 = decrypted.optString("photoB64", "");
+                boolean useRecipientPhoto = decrypted.optBoolean("useRecipientPhoto", false);
+
+                if (!audioB64.isEmpty()) {
+                    boolean canAutoPlay = "always".equals(audioMode)
+                        || ("headset".equals(audioMode) && isAudioOutputHeadsetConnected(ctx));
+                    if (canAutoPlay) {
+                        playLiveAudioEphemeral(ctx, audioB64, audioMime);
+                    } else if (hasNotificationPermission(ctx)) {
+                        showSilentLiveFlashNotification(
+                            ctx,
+                            senderName,
+                            "Áudio rápido recebido · Abra o Selo para ouvir",
+                            null
+                        );
+                    }
+                }
+
+                String finalPhotoB64 = !photoB64.isEmpty()
+                    ? photoB64
+                    : (useRecipientPhoto && !secretPhotoB64.isEmpty() ? secretPhotoB64 : "");
+
+                if (!finalPhotoB64.isEmpty() && hasNotificationPermission(ctx)) {
+                    Bitmap bmp = decodeScaledBitmapFromBase64(finalPhotoB64);
+                    if (bmp != null) {
+                        showSilentLiveFlashNotification(
+                            ctx,
+                            senderName,
+                            "Foto ao vivo recebida",
+                            bmp
+                        );
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static JSONObject decryptLivePulse(String envelope, JSONArray keysArr) {
+        try {
+            String body = envelope.substring("SELO-LP1:".length());
+            int dotIdx = body.indexOf('.');
+            if (dotIdx <= 0) return null;
+            byte[] iv = Base64.decode(body.substring(0, dotIdx), Base64.DEFAULT);
+            byte[] ct = Base64.decode(body.substring(dotIdx + 1), Base64.DEFAULT);
+            if (iv.length != 12 || ct.length < 16) return null;
+
+            for (int i = 0; i < keysArr.length(); i++) {
+                JSONObject keyObj = keysArr.optJSONObject(i);
+                if (keyObj == null) continue;
+                String keyB64 = keyObj.optString("keyB64", "");
+                if (keyB64.isEmpty()) continue;
+                try {
+                    byte[] keyBytes = Base64.decode(keyB64, Base64.DEFAULT);
+                    if (keyBytes.length != 32) continue;
+                    Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+                    SecretKeySpec keySpec = new SecretKeySpec(keyBytes, "AES");
+                    GCMParameterSpec gcmSpec = new GCMParameterSpec(128, iv);
+                    cipher.init(Cipher.DECRYPT_MODE, keySpec, gcmSpec);
+                    byte[] plain = cipher.doFinal(ct);
+                    JSONObject parsed = new JSONObject(new String(plain, StandardCharsets.UTF_8));
+                    if (parsed.optInt("v", 0) == 1) {
+                        return parsed;
+                    }
+                } catch (Throwable ignoredKey) {
+                    // Try next contact key
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    private static boolean isAudioOutputHeadsetConnected(Context ctx) {
+        try {
+            AudioManager am = (AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE);
+            if (am == null) return false;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                AudioDeviceInfo[] devices = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS);
+                for (AudioDeviceInfo dev : devices) {
+                    int type = dev.getType();
+                    if (type == AudioDeviceInfo.TYPE_WIRED_HEADSET
+                        || type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES
+                        || type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP
+                        || type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+                        || type == AudioDeviceInfo.TYPE_USB_HEADSET) {
+                        return true;
+                    }
+                }
+                return false;
+            }
+            return am.isWiredHeadsetOn() || am.isBluetoothA2dpOn();
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static void playLiveAudioEphemeral(Context ctx, String audioB64, String mime) {
+        File tempFile = null;
+        try {
+            byte[] bytes = Base64.decode(audioB64, Base64.DEFAULT);
+            if (bytes.length == 0 || bytes.length > 520_000) return;
+
+            String ext = ".webm";
+            if (mime != null) {
+                String lower = mime.toLowerCase();
+                if (lower.contains("mp4") || lower.contains("aac") || lower.contains("m4a")) {
+                    ext = ".m4a";
+                } else if (lower.contains("ogg")) {
+                    ext = ".ogg";
+                }
+            }
+
+            tempFile = File.createTempFile("selo_live_", ext, ctx.getCacheDir());
+            try (FileOutputStream fos = new FileOutputStream(tempFile)) {
+                fos.write(bytes);
+                fos.flush();
+            }
+
+            final File cleanupFile = tempFile;
+            final MediaPlayer mp = new MediaPlayer();
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                mp.setAudioAttributes(
+                    new AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
+                );
+            }
+            mp.setDataSource(tempFile.getAbsolutePath());
+            mp.setOnCompletionListener(player -> {
+                try {
+                    player.release();
+                } catch (Throwable ignored) {}
+                try {
+                    cleanupFile.delete();
+                } catch (Throwable ignored) {}
+            });
+            mp.setOnErrorListener((player, what, extra) -> {
+                try {
+                    player.release();
+                } catch (Throwable ignored) {}
+                try {
+                    cleanupFile.delete();
+                } catch (Throwable ignored) {}
+                return true;
+            });
+            mp.prepare();
+            mp.start();
+        } catch (Throwable ignored) {
+            if (tempFile != null) {
+                try {
+                    tempFile.delete();
+                } catch (Throwable ignoredDel) {}
+            }
+        }
+    }
+
+    private static Bitmap decodeScaledBitmapFromBase64(String rawB64) {
+        try {
+            String clean = rawB64;
+            int commaIdx = clean.indexOf(',');
+            if (clean.startsWith("data:") && commaIdx > 0) {
+                clean = clean.substring(commaIdx + 1);
+            }
+            byte[] bytes = Base64.decode(clean, Base64.DEFAULT);
+            if (bytes.length == 0 || bytes.length > 450_000) return null;
+            Bitmap bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
+            if (bmp == null) return null;
+            int maxDim = 960;
+            int w = bmp.getWidth();
+            int h = bmp.getHeight();
+            if (w > maxDim || h > maxDim) {
+                float scale = Math.min((float) maxDim / w, (float) maxDim / h);
+                Bitmap scaled = Bitmap.createScaledBitmap(
+                    bmp,
+                    Math.max(1, Math.round(w * scale)),
+                    Math.max(1, Math.round(h * scale)),
+                    true
+                );
+                if (scaled != bmp) bmp.recycle();
+                return scaled;
+            }
+            return bmp;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static void showSilentLiveFlashNotification(
+        Context ctx,
+        String title,
+        String body,
+        Bitmap photo
+    ) {
+        try {
+            ensureChannels(ctx);
+            NotificationCompat.Builder builder = new NotificationCompat.Builder(ctx, CHANNEL_LIVE_FLASH)
+                .setSmallIcon(R.drawable.ic_selo_notif)
+                .setContentTitle(title != null && !title.isEmpty() ? title : "Selo")
+                .setContentText(body)
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setSilent(true)
+                .setAutoCancel(true)
+                .setTimeoutAfter(20_000L)
+                .setVisibility(NotificationCompat.VISIBILITY_PRIVATE);
+
+            if (photo != null) {
+                builder.setLargeIcon(photo);
+                builder.setStyle(
+                    new NotificationCompat.BigPictureStyle()
+                        .bigPicture(photo)
+                        .bigLargeIcon((Bitmap) null)
+                );
+            }
+            try {
+                builder.setContentIntent(createLaunchIntent(ctx));
+            } catch (Throwable ignored) {}
+            NotificationManagerCompat.from(ctx).notify(LIVE_NOTIF_ID, builder.build());
+        } catch (Throwable ignored) {
         }
     }
 }

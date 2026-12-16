@@ -28,8 +28,8 @@ public class SeloBackgroundService extends Service {
                     SeloNotificationHelper.checkPendingFromServer(getApplicationContext());
                 }
             },
+            1000L,
             1500L,
-            2500L,
             TimeUnit.MILLISECONDS
         );
     }

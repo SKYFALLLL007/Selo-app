@@ -41,6 +41,13 @@ export interface IncomingRelayRequest {
   timestamp: number;
 }
 
+export interface IncomingLivePulse {
+  id: string;
+  toTargetId: string;
+  envelope: string;
+  timestamp: number;
+}
+
 interface UseLocalRelayOptions {
   identity: UserIdentity | null;
   discoverable: boolean;
@@ -49,6 +56,7 @@ interface UseLocalRelayOptions {
   mailboxIds?: string[];
   onIncomingMessage: (msg: IncomingRelayMessage) => void;
   onIncomingSealedMessage?: (msg: IncomingSealedRelayMessage) => void;
+  onIncomingLivePulse?: (pulse: IncomingLivePulse) => void;
   onIncomingHandshake: (req: IncomingRelayRequest) => void;
   onDeliveryAck: (messageId: string, status: 'delivered' | 'queued' | 'peer_offline') => void;
   onIncomingCallSignal?: (signal: IncomingCallSignal) => void;
@@ -63,6 +71,7 @@ export function useLocalRelay({
   mailboxIds = [],
   onIncomingMessage,
   onIncomingSealedMessage,
+  onIncomingLivePulse,
   onIncomingHandshake,
   onDeliveryAck,
   onIncomingCallSignal,
@@ -87,6 +96,7 @@ export function useLocalRelay({
   const callbacksRef = useRef({
     onIncomingMessage,
     onIncomingSealedMessage,
+    onIncomingLivePulse,
     onIncomingHandshake,
     onDeliveryAck,
     onIncomingCallSignal,
@@ -101,6 +111,7 @@ export function useLocalRelay({
   callbacksRef.current = {
     onIncomingMessage,
     onIncomingSealedMessage,
+    onIncomingLivePulse,
     onIncomingHandshake,
     onDeliveryAck,
     onIncomingCallSignal,
@@ -265,6 +276,13 @@ export function useLocalRelay({
             id: String(data.id),
             toTargetId: String(data.toTargetId || ''),
             sealedEnvelope: String(data.sealedEnvelope || ''),
+            timestamp: Number(data.timestamp) || Date.now(),
+          });
+        } else if (data.type === 'relay:live-pulse') {
+          callbacksRef.current.onIncomingLivePulse?.({
+            id: String(data.id),
+            toTargetId: String(data.toTargetId || ''),
+            envelope: String(data.envelope || ''),
             timestamp: Number(data.timestamp) || Date.now(),
           });
         } else if (data.type === 'relay:message') {
@@ -638,6 +656,38 @@ export function useLocalRelay({
     });
   }, []);
 
+  const sendLivePulse = useCallback(
+    (payload: {
+      id: string;
+      toTargetId: string;
+      fallbackToTargetId?: string;
+      envelope: string;
+      timestamp: number;
+    }): boolean => {
+      const anonSocket = anonWsRef.current;
+      if (anonSocket && anonSocket.readyState === WebSocket.OPEN) {
+        anonSocket.send(
+          JSON.stringify({
+            type: 'relay:live-pulse',
+            ...payload,
+          })
+        );
+        return true;
+      }
+      connectAnonSender();
+      const socket = wsRef.current;
+      if (!socket || socket.readyState !== WebSocket.OPEN) return false;
+      socket.send(
+        JSON.stringify({
+          type: 'relay:live-pulse',
+          ...payload,
+        })
+      );
+      return true;
+    },
+    [connectAnonSender]
+  );
+
   return {
     connectionState,
     nearbyPeers,
@@ -645,6 +695,7 @@ export function useLocalRelay({
     sendRelayHandshake,
     sendEncryptedMessage,
     sendSealedMessage,
+    sendLivePulse,
     sendCallSignal,
     searchDirectory,
     reconnect: connect,

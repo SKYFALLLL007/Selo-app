@@ -67,6 +67,11 @@ import {
 } from './lib/crypto';
 import { EncryptedVoiceRelay } from './lib/encryptedVoiceRelay';
 import { deleteAttachmentBlob, saveAttachmentBlob } from './lib/fileStore';
+import {
+  decryptLivePulseEnvelope,
+  deriveLivePulseKeyBase64,
+  encryptLivePulseEnvelope,
+} from './lib/livePulseCrypto';
 import { sanitizeFileMetadata } from './lib/metadataSanitizer';
 import {
   disableBlindPush,
@@ -101,7 +106,13 @@ import {
   SERVER_ENDPOINT_CHANGED_EVENT,
 } from './lib/serverEndpoint';
 import { extractPacketFromPng } from './lib/steganography';
-import { playTactilePulse, type TactilePlaybackHandle } from './lib/tactilePulse';
+import {
+  loadRecipientSecretPhoto,
+  playBase64AudioClip,
+  playTactilePulse,
+  syncNativeLiveSignalConfig,
+  type TactilePlaybackHandle,
+} from './lib/tactilePulse';
 import {
   loadContacts,
   loadIdentity,
@@ -139,6 +150,7 @@ import {
 } from './lib/wirePayload';
 import {
   useLocalRelay,
+  type IncomingLivePulse,
   type IncomingRelayMessage,
   type IncomingRelayRequest,
   type IncomingSealedRelayMessage,
@@ -170,7 +182,11 @@ import { PWAInstallButton } from './components/PWAInstallButton';
 import { SafetyVerifyModal } from './components/SafetyVerifyModal';
 import { SeloVoiceIcon, SeloVoiceOffIcon } from './components/SeloVoiceIcons';
 import { SettingsModal } from './components/SettingsModal';
-import { TactilePulseModal, TactileVisualIndicator } from './components/TactilePulseModal';
+import {
+  TactilePulseModal,
+  TactileVisualIndicator,
+  type TactilePulseSendPayload,
+} from './components/TactilePulseModal';
 import { VaultModal } from './components/VaultModal';
 import { VoiceCallBar, type VoiceCallStatus } from './components/VoiceCallBar';
 import { YouTubeWatchPanel, type WatchTogetherState } from './components/YouTubeWatchPanel';
@@ -310,10 +326,15 @@ export default function App() {
   const [showWipeConfirm, setShowWipeConfirm] = useState(false);
   const [showTactileModal, setShowTactileModal] = useState(false);
   const [sendingTactile, setSendingTactile] = useState(false);
+  const [recipientSecretPhoto, setRecipientSecretPhoto] = useState<string>(() =>
+    loadRecipientSecretPhoto()
+  );
   const [incomingTactileOverlay, setIncomingTactileOverlay] = useState<{
     peerName: string;
     vibratingNow: boolean;
     hardwareTriggered: boolean;
+    hasAudio?: boolean;
+    photoDataUrl?: string;
   } | null>(null);
 
   const [isRecordingAudio, setIsRecordingAudio] = useState(false);
@@ -369,6 +390,11 @@ export default function App() {
     remoteOfferSdp?: string;
   } | null>(null);
   const tactilePlaybackRef = useRef<TactilePlaybackHandle | null>(null);
+  const liveAudioPlayerRef = useRef<HTMLAudioElement | null>(null);
+  const overlayHideTimerRef = useRef<number | null>(null);
+  const liveKeysRef = useRef<Array<{ peerId: string; label: string; keyB64: string }>>([]);
+  const recipientSecretPhotoRef = useRef(recipientSecretPhoto);
+  recipientSecretPhotoRef.current = recipientSecretPhoto;
   const hiddenAtRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -488,6 +514,15 @@ export default function App() {
       ephemeral?: boolean;
     }) => boolean
   >(() => false);
+  const sendLivePulseRef = useRef<
+    (payload: {
+      id: string;
+      toTargetId: string;
+      fallbackToTargetId?: string;
+      envelope: string;
+      timestamp: number;
+    }) => boolean
+  >(() => false);
   identityRef.current = identity;
   contactsRef.current = contacts;
   messagesRef.current = messages;
@@ -501,6 +536,93 @@ export default function App() {
   pinConfigRef.current = pinConfig;
   isOnlineRef.current = isOnline;
   isRecordingAudioRef.current = isRecordingAudio;
+
+  const dismissIncomingTactileOverlay = useCallback(() => {
+    if (overlayHideTimerRef.current !== null) {
+      window.clearTimeout(overlayHideTimerRef.current);
+      overlayHideTimerRef.current = null;
+    }
+    if (liveAudioPlayerRef.current) {
+      try {
+        liveAudioPlayerRef.current.pause();
+      } catch {
+        // Ignore
+      }
+      liveAudioPlayerRef.current = null;
+    }
+    tactilePlaybackRef.current?.cancel();
+    tactilePlaybackRef.current = null;
+    setIncomingTactileOverlay(null);
+  }, []);
+
+  const triggerLiveOverlayFeedback = useCallback(
+    (opts: {
+      peerName: string;
+      patternMs: number[];
+      audioB64?: string;
+      audioMime?: string;
+      photoB64?: string;
+      photoMime?: string;
+      useRecipientPhoto?: boolean;
+    }) => {
+      dismissIncomingTactileOverlay();
+
+      const photoDataUrl = opts.photoB64
+        ? `data:${opts.photoMime || 'image/jpeg'};base64,${opts.photoB64}`
+        : opts.useRecipientPhoto && recipientSecretPhotoRef.current
+          ? `data:image/jpeg;base64,${recipientSecretPhotoRef.current}`
+          : undefined;
+      const hasAudio = Boolean(opts.audioB64);
+      const patternDurationMs = opts.patternMs.reduce(
+        (acc, v) => acc + (Number.isFinite(v) && v > 0 ? v : 0),
+        0
+      );
+      const holdMs = Math.max(
+        patternDurationMs + 350,
+        photoDataUrl ? 7000 : 0,
+        hasAudio ? 6800 : 0
+      );
+
+      let hardwareTriggered = false;
+      const handle = playTactilePulse(opts.patternMs, {
+        onStepChange: (vibratingNow) => {
+          setIncomingTactileOverlay((prev) =>
+            prev
+              ? { ...prev, vibratingNow }
+              : {
+                  peerName: opts.peerName,
+                  vibratingNow,
+                  hardwareTriggered,
+                  hasAudio,
+                  photoDataUrl,
+                }
+          );
+        },
+      });
+      hardwareTriggered = handle.hardwareTriggered;
+      tactilePlaybackRef.current = handle;
+
+      if (opts.audioB64) {
+        liveAudioPlayerRef.current = playBase64AudioClip(
+          opts.audioB64,
+          opts.audioMime || 'audio/webm'
+        );
+      }
+
+      setIncomingTactileOverlay({
+        peerName: opts.peerName,
+        vibratingNow: opts.patternMs.length > 0,
+        hardwareTriggered,
+        hasAudio,
+        photoDataUrl,
+      });
+
+      overlayHideTimerRef.current = window.setTimeout(() => {
+        dismissIncomingTactileOverlay();
+      }, holdMs);
+    },
+    [dismissIncomingTactileOverlay]
+  );
 
   const enqueueOutboxItem = useCallback((item: QueuedOutboxItem) => {
     setOutbox((prev) => {
@@ -999,26 +1121,9 @@ export default function App() {
               }
 
               if (ev.action === 'tactile-pulse') {
-                tactilePlaybackRef.current?.cancel();
-                let hardwareTriggered = false;
-                const handle = playTactilePulse(ev.patternMs, {
-                  onStepChange: (vibratingNow) => {
-                    setIncomingTactileOverlay({
-                      peerName: latestContact.displayName,
-                      vibratingNow,
-                      hardwareTriggered,
-                    });
-                  },
-                  onComplete: () => {
-                    setIncomingTactileOverlay(null);
-                  },
-                });
-                hardwareTriggered = handle.hardwareTriggered;
-                tactilePlaybackRef.current = handle;
-                setIncomingTactileOverlay({
+                triggerLiveOverlayFeedback({
                   peerName: latestContact.displayName,
-                  vibratingNow: true,
-                  hardwareTriggered,
+                  patternMs: ev.patternMs,
                 });
                 return;
               }
@@ -1886,6 +1991,87 @@ export default function App() {
     };
   }, [blindPushEnabled, pushTargets]);
 
+  useEffect(() => {
+    const audioMode = appearance.backgroundLiveAudio ?? 'always';
+    if (!identity) {
+      liveKeysRef.current = [];
+      syncNativeLiveSignalConfig([], audioMode, recipientSecretPhoto);
+      return;
+    }
+
+    let cancelled = false;
+    void (async () => {
+      const derived: Array<{ peerId: string; label: string; keyB64: string }> = [];
+      for (const c of contacts) {
+        try {
+          const effId = c.myLocalIdentity || identity;
+          const keyB64 = await deriveLivePulseKeyBase64(effId.privateKeyJwk, c.publicKeyJwk);
+          derived.push({
+            peerId: c.peerId,
+            label: c.displayName || 'Contato',
+            keyB64,
+          });
+        } catch {
+          // Skip invalid key material
+        }
+      }
+      if (!cancelled) {
+        liveKeysRef.current = derived;
+        syncNativeLiveSignalConfig(derived, audioMode, recipientSecretPhoto);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [identity, contacts, appearance.backgroundLiveAudio, recipientSecretPhoto]);
+
+  const handleIncomingLivePulse = useCallback(
+    async (incoming: IncomingLivePulse) => {
+      const myId = identityRef.current;
+      if (!myId || !incoming.envelope || !incoming.envelope.startsWith('SELO-LP1:')) return;
+
+      let candidateKeys = liveKeysRef.current;
+      if (candidateKeys.length === 0 && contactsRef.current.length > 0) {
+        const derivedOnDemand: Array<{ peerId: string; label: string; keyB64: string }> = [];
+        for (const c of contactsRef.current) {
+          try {
+            const effId = c.myLocalIdentity || myId;
+            const keyB64 = await deriveLivePulseKeyBase64(effId.privateKeyJwk, c.publicKeyJwk);
+            derivedOnDemand.push({
+              peerId: c.peerId,
+              label: c.displayName || 'Contato',
+              keyB64,
+            });
+          } catch {
+            // Skip
+          }
+        }
+        liveKeysRef.current = derivedOnDemand;
+        candidateKeys = derivedOnDemand;
+      }
+
+      for (const entry of candidateKeys) {
+        try {
+          const decoded = await decryptLivePulseEnvelope(entry.keyB64, incoming.envelope);
+          triggerLiveOverlayFeedback({
+            peerName: entry.label || decoded.senderName,
+            patternMs: decoded.patternMs,
+            audioB64: decoded.audioB64,
+            audioMime: decoded.audioMime,
+            photoB64: decoded.photoB64,
+            photoMime: decoded.photoMime,
+            useRecipientPhoto: decoded.useRecipientPhoto,
+          });
+          return;
+        } catch {
+          // Try next contact key
+        }
+      }
+    },
+    [triggerLiveOverlayFeedback]
+  );
+
   const {
     connectionState,
     nearbyPeers,
@@ -1893,6 +2079,7 @@ export default function App() {
     sendRelayHandshake,
     sendEncryptedMessage,
     sendSealedMessage,
+    sendLivePulse,
     sendCallSignal,
     searchDirectory,
   } = useLocalRelay({
@@ -1903,6 +2090,7 @@ export default function App() {
     mailboxIds,
     onIncomingMessage: handleIncomingRelayMessage,
     onIncomingSealedMessage: handleIncomingSealedMessage,
+    onIncomingLivePulse: handleIncomingLivePulse,
     onIncomingHandshake: handleIncomingHandshake,
     onDeliveryAck: handleDeliveryAck,
     onIncomingCallSignal: handleIncomingCallSignal,
@@ -1917,6 +2105,7 @@ export default function App() {
   sendRelayHandshakeRef.current = sendRelayHandshake;
   sendEncryptedMessageRef.current = sendEncryptedMessage;
   sendSealedMessageRef.current = sendSealedMessage;
+  sendLivePulseRef.current = sendLivePulse;
 
   useEffect(() => {
     if (connectionState !== 'connected' || outboxHandshakesRef.current.length === 0) return;
@@ -2004,9 +2193,9 @@ export default function App() {
   useEffect(() => {
     return () => {
       cleanupVoiceCall();
-      tactilePlaybackRef.current?.cancel();
+      dismissIncomingTactileOverlay();
     };
-  }, [cleanupVoiceCall]);
+  }, [cleanupVoiceCall, dismissIncomingTactileOverlay]);
 
   useEffect(() => {
     if (!callState || callState.status !== 'connected' || !callState.startedAt) {
@@ -3019,7 +3208,7 @@ export default function App() {
     });
   };
 
-  const handleSendTactilePulse = async (patternMs: number[]): Promise<boolean> => {
+  const handleSendTactilePulse = async (payload: TactilePulseSendPayload): Promise<boolean> => {
     if (!identity || !activeContact || sendingTactile) return false;
     if (connectionState !== 'connected') {
       setComposerError('Conecte-se à Rede Local para enviar um pulso tátil ao vivo.');
@@ -3028,29 +3217,35 @@ export default function App() {
 
     setSendingTactile(true);
     try {
-      let delivered = false;
-      await withPeerLock(activeContact.peerId, async () => {
-        const latestContact =
-          contactsRef.current.find((c) => c.peerId === activeContact.peerId) || activeContact;
-        const effId = latestContact.myLocalIdentity || identity;
-        const wireBytes = padWirePayload(
-          encodeControlWirePayload({
-            action: 'tactile-pulse',
-            patternMs,
-            sentAt: Date.now(),
-          })
-        );
-        const res = await ratchetEncryptBytes(effId, latestContact, wireBytes);
-        updateContactRatchet(latestContact.peerId, res.nextRatchet);
-        delivered = await deliverRatchetPayload(
-          latestContact,
-          res.rawPacket,
-          res.envelope.id,
-          res.envelope.ts,
-          false
-        );
+      const latestContact =
+        contactsRef.current.find((c) => c.peerId === activeContact.peerId) || activeContact;
+      const effId = latestContact.myLocalIdentity || identity;
+      const liveKeyB64 = await deriveLivePulseKeyBase64(
+        effId.privateKeyJwk,
+        latestContact.publicKeyJwk
+      );
+      const envelope = await encryptLivePulseEnvelope(liveKeyB64, {
+        v: 1,
+        senderName: identity.displayName,
+        patternMs: payload.patternMs,
+        ...(payload.audioB64 ? { audioB64: payload.audioB64, audioMime: payload.audioMime } : {}),
+        ...(payload.photoB64 ? { photoB64: payload.photoB64, photoMime: payload.photoMime } : {}),
+        ...(payload.useRecipientPhoto ? { useRecipientPhoto: true } : {}),
+        sentAt: Date.now(),
       });
-      return delivered;
+      const routingTarget = latestContact.theirAliasId || latestContact.peerId;
+      const fallbackTarget =
+        latestContact.theirAliasId && latestContact.theirAliasId !== latestContact.peerId
+          ? latestContact.peerId
+          : undefined;
+
+      return sendLivePulseRef.current({
+        id: crypto.randomUUID(),
+        toTargetId: routingTarget,
+        ...(fallbackTarget ? { fallbackToTargetId: fallbackTarget } : {}),
+        envelope,
+        timestamp: Date.now(),
+      });
     } catch {
       return false;
     } finally {
@@ -5234,6 +5429,7 @@ export default function App() {
           relayConnected={connectionState === 'connected'}
           sending={sendingTactile}
           onSendPulse={handleSendTactilePulse}
+          onRecipientPhotoChanged={setRecipientSecretPhoto}
           onClose={() => setShowTactileModal(false)}
         />
       )}
@@ -5243,10 +5439,9 @@ export default function App() {
           peerName={incomingTactileOverlay.peerName}
           vibratingNow={incomingTactileOverlay.vibratingNow}
           hardwareTriggered={incomingTactileOverlay.hardwareTriggered}
-          onDismiss={() => {
-            tactilePlaybackRef.current?.cancel();
-            setIncomingTactileOverlay(null);
-          }}
+          hasAudio={incomingTactileOverlay.hasAudio}
+          photoDataUrl={incomingTactileOverlay.photoDataUrl}
+          onDismiss={dismissIncomingTactileOverlay}
         />
       )}
 

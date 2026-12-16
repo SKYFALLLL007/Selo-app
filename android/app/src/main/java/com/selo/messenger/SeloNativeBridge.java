@@ -313,9 +313,9 @@ public class SeloNativeBridge {
     }
 
     @SuppressWarnings("deprecation")
-    private Vibrator getVibratorInstance() {
+    private static Vibrator getVibratorInstance(Context ctx) {
         try {
-            Context ctx = activity.getApplicationContext();
+            if (ctx == null) return null;
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 VibratorManager vm = (VibratorManager) ctx.getSystemService(Context.VIBRATOR_MANAGER_SERVICE);
                 if (vm != null) {
@@ -331,7 +331,7 @@ public class SeloNativeBridge {
     @JavascriptInterface
     public boolean hasVibratorHardware() {
         try {
-            Vibrator vibrator = getVibratorInstance();
+            Vibrator vibrator = getVibratorInstance(activity.getApplicationContext());
             return vibrator != null && vibrator.hasVibrator();
         } catch (Throwable ignored) {
             return false;
@@ -339,18 +339,27 @@ public class SeloNativeBridge {
     }
 
     @JavascriptInterface
-    @SuppressWarnings("deprecation")
     public boolean triggerTactilePattern(String patternJson) {
         try {
-            Vibrator vibrator = getVibratorInstance();
-            if (vibrator == null || !vibrator.hasVibrator()) {
-                return false;
-            }
             if (patternJson == null || patternJson.trim().isEmpty()) {
                 return false;
             }
-
             JSONArray arr = new JSONArray(patternJson);
+            return triggerTactilePatternStatic(activity.getApplicationContext(), arr);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    public static boolean triggerTactilePatternStatic(Context ctx, JSONArray arr) {
+        try {
+            if (ctx == null || arr == null) return false;
+            Vibrator vibrator = getVibratorInstance(ctx.getApplicationContext());
+            if (vibrator == null || !vibrator.hasVibrator()) {
+                return false;
+            }
+
             int count = Math.min(arr.length(), 32);
             if (count <= 0) {
                 return false;
@@ -361,7 +370,8 @@ public class SeloNativeBridge {
             int validCount = 0;
             for (int i = 0; i < count; i++) {
                 long val = arr.optLong(i, 0L);
-                if (val < 15L) val = 15L;
+                long minStep = (i % 2 == 1) ? 140L : 40L;
+                if (val < minStep) val = minStep;
                 if (val > 1500L) val = 1500L;
                 if (totalMs + val > 12000L) break;
                 raw[validCount++] = val;
@@ -374,9 +384,12 @@ public class SeloNativeBridge {
 
             // Android waveform starts with initial delay = 0ms followed by [vibrate, pause, vibrate, ...]
             long[] timings = new long[validCount + 1];
+            int[] amplitudes = new int[validCount + 1];
             timings[0] = 0L;
+            amplitudes[0] = 0;
             for (int i = 0; i < validCount; i++) {
                 timings[i + 1] = raw[i];
+                amplitudes[i + 1] = (i % 2 == 0) ? 255 : 0;
             }
 
             try {
@@ -385,7 +398,7 @@ public class SeloNativeBridge {
             }
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                VibrationEffect effect = VibrationEffect.createWaveform(timings, -1);
+                VibrationEffect effect = VibrationEffect.createWaveform(timings, amplitudes, -1);
                 vibrator.vibrate(effect);
             } else {
                 vibrator.vibrate(timings, -1);
@@ -393,6 +406,29 @@ public class SeloNativeBridge {
             return true;
         } catch (Throwable ignored) {
             return false;
+        }
+    }
+
+    @JavascriptInterface
+    public void syncLiveSignalConfig(String liveKeysJson, String audioMode, String secretPhotoB64) {
+        try {
+            Context ctx = activity.getApplicationContext();
+            SharedPreferences prefs = ctx.getSharedPreferences(
+                SeloNotificationHelper.PREFS_NAME,
+                Context.MODE_PRIVATE
+            );
+            String cleanKeys = (liveKeysJson == null || liveKeysJson.trim().isEmpty()) ? "[]" : liveKeysJson;
+            String cleanMode = ("headset".equals(audioMode) || "off".equals(audioMode)) ? audioMode : "always";
+            String cleanPhoto = secretPhotoB64 != null ? secretPhotoB64 : "";
+            if (cleanPhoto.length() > 350000) {
+                cleanPhoto = "";
+            }
+            prefs.edit()
+                .putString(SeloNotificationHelper.KEY_LIVE_KEYS_JSON, cleanKeys)
+                .putString(SeloNotificationHelper.KEY_LIVE_AUDIO_MODE, cleanMode)
+                .putString(SeloNotificationHelper.KEY_SECRET_PHOTO_B64, cleanPhoto)
+                .apply();
+        } catch (Throwable ignored) {
         }
     }
 }

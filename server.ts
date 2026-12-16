@@ -864,6 +864,14 @@ async function startServer() {
     byteSize: number;
   }
 
+  interface QueuedLivePulse {
+    id: string;
+    toTargetId: string;
+    envelope: string;
+    timestamp: number;
+    expiresAt: number;
+  }
+
   const peers = new Map<string, ConnectedPeer>();
   const socketToPeerId = new Map<WebSocket, string>();
   const socketWatchList = new Map<WebSocket, Set<string>>();
@@ -876,6 +884,7 @@ async function startServer() {
   const recentBackgroundPollTargets = new Map<string, number>();
   const pendingMessages = new Map<string, QueuedRelayMessage[]>();
   const pendingSealedMessages = new Map<string, QueuedSealedMessage[]>();
+  const pendingLivePulses = new Map<string, QueuedLivePulse[]>();
   const pendingHandshakes = new Map<string, QueuedHandshake[]>();
   const pendingAcks = new Map<string, QueuedAck[]>();
   let totalPendingBytes = 0;
@@ -1293,6 +1302,8 @@ async function startServer() {
     const cleanTargets = targets.filter((t) => typeof t === 'string' && t.length > 0).slice(0, 200);
     const cleanSet = new Set(cleanTargets);
 
+    const livePulses: Array<{ id: string; toTargetId: string; envelope: string; timestamp: number }> = [];
+
     for (const targetId of cleanTargets) {
       recentBackgroundPollTargets.set(targetId, now);
       const sealed = pendingSealedMessages.get(targetId);
@@ -1301,6 +1312,21 @@ async function startServer() {
       if (sealed && sealed.length > 0) totalPending += sealed.length;
       if (direct && direct.length > 0) totalPending += direct.length;
       if (handshakes && handshakes.length > 0) totalPending += handshakes.length;
+
+      const queuedPulses = pendingLivePulses.get(targetId);
+      if (queuedPulses && queuedPulses.length > 0) {
+        pendingLivePulses.delete(targetId);
+        for (const pulse of queuedPulses) {
+          if (pulse.expiresAt > now) {
+            livePulses.push({
+              id: pulse.id,
+              toTargetId: pulse.toTargetId,
+              envelope: pulse.envelope,
+              timestamp: pulse.timestamp,
+            });
+          }
+        }
+      }
     }
 
     for (const [callId, call] of activeRingingCalls.entries()) {
@@ -1321,8 +1347,9 @@ async function startServer() {
     res.json({
       ok: true,
       count: totalPending,
-      hasPending: totalPending > 0 || incomingCall !== null,
+      hasPending: totalPending > 0 || incomingCall !== null || livePulses.length > 0,
       incomingCall,
+      livePulses,
     });
   });
 
@@ -1430,6 +1457,14 @@ async function startServer() {
     for (const [targetId, lastPoll] of recentBackgroundPollTargets.entries()) {
       if (lastPoll + 5 * 60_000 <= now) {
         recentBackgroundPollTargets.delete(targetId);
+      }
+    }
+    for (const [targetId, list] of pendingLivePulses.entries()) {
+      const kept = list.filter((p) => p.expiresAt > now);
+      if (kept.length > 0) {
+        pendingLivePulses.set(targetId, kept);
+      } else {
+        pendingLivePulses.delete(targetId);
       }
     }
   }
@@ -1752,6 +1787,72 @@ async function startServer() {
           type: 'relay:ack',
           messageId: msg.id,
           status: 'delivered',
+        });
+        return;
+      }
+
+      if (type === 'relay:live-pulse') {
+        if (
+          !isValidPeerId(msg.toTargetId) ||
+          typeof msg.id !== 'string' ||
+          msg.id.length > 80 ||
+          typeof msg.envelope !== 'string' ||
+          !msg.envelope.startsWith('SELO-LP1:') ||
+          msg.envelope.length > 900_000
+        ) {
+          return;
+        }
+
+        const msgTs = typeof msg.timestamp === 'number' ? msg.timestamp : Date.now();
+        const fallbackTarget = isValidPeerId(msg.fallbackToTargetId) ? msg.fallbackToTargetId : undefined;
+        const targetWs =
+          getTargetSocket(msg.toTargetId) ||
+          (fallbackTarget ? getTargetSocket(fallbackTarget) : null);
+
+        if (targetWs) {
+          sendJson(targetWs, {
+            type: 'relay:live-pulse',
+            id: msg.id,
+            toTargetId: msg.toTargetId,
+            envelope: msg.envelope,
+            timestamp: msgTs,
+          });
+          sendJson(ws, {
+            type: 'relay:ack',
+            messageId: msg.id,
+            status: 'delivered',
+          });
+          return;
+        }
+
+        const now = Date.now();
+        const storeTarget = msg.toTargetId;
+        const list = (pendingLivePulses.get(storeTarget) || []).filter((p) => p.expiresAt > now);
+        if (!list.some((p) => p.id === msg.id)) {
+          if (list.length >= 6) {
+            list.shift();
+          }
+          list.push({
+            id: msg.id,
+            toTargetId: storeTarget,
+            envelope: msg.envelope,
+            timestamp: msgTs,
+            expiresAt: now + 60_000,
+          });
+          pendingLivePulses.set(storeTarget, list);
+        }
+
+        const lastPollPrimary = recentBackgroundPollTargets.get(storeTarget) ?? 0;
+        const lastPollFallback = fallbackTarget ? recentBackgroundPollTargets.get(fallbackTarget) ?? 0 : 0;
+        const hasRecentNativePoller = Math.max(lastPollPrimary, lastPollFallback) + 20_000 > now;
+        if (!hasRecentNativePoller) {
+          triggerBlindPush(storeTarget);
+        }
+
+        sendJson(ws, {
+          type: 'relay:ack',
+          messageId: msg.id,
+          status: 'queued',
         });
         return;
       }
