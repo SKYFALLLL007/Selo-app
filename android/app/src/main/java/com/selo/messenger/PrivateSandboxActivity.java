@@ -17,6 +17,7 @@ import android.webkit.CookieManager;
 import android.webkit.GeolocationPermissions;
 import android.webkit.PermissionRequest;
 import android.webkit.WebChromeClient;
+import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebStorage;
@@ -142,13 +143,12 @@ public class PrivateSandboxActivity extends AppCompatActivity {
         Button wipeBtn = createBarButton("Limpar", "#1E293B");
         LinearLayout.LayoutParams wipeLp = (LinearLayout.LayoutParams) wipeBtn.getLayoutParams();
         wipeLp.rightMargin = dp(6);
-        wipeBtn.setOnClickListener(v -> {
-            wipeSandboxDataOnly();
-            if (webView != null) {
+        wipeBtn.setOnClickListener(v -> wipeSandboxDataThenRun(() -> {
+            if (webView != null && !isFinishing() && !isDestroyed()) {
                 webView.reload();
+                Toast.makeText(this, "Dados da sandbox apagados", Toast.LENGTH_SHORT).show();
             }
-            Toast.makeText(this, "Dados da sandbox apagados", Toast.LENGTH_SHORT).show();
-        });
+        }));
         topBar.addView(wipeBtn);
 
         Button closeBtn = createBarButton("Fechar", "#0F766E");
@@ -177,23 +177,31 @@ public class PrivateSandboxActivity extends AppCompatActivity {
         WebSettings settings = webView.getSettings();
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
-        settings.setDatabaseEnabled(false);
+        settings.setDatabaseEnabled(true);
         settings.setGeolocationEnabled(false);
         settings.setAllowFileAccess(false);
         settings.setAllowContentAccess(false);
         settings.setSupportMultipleWindows(false);
         settings.setJavaScriptCanOpenWindowsAutomatically(false);
         settings.setLoadsImagesAutomatically(true);
+        settings.setMediaPlaybackRequiresUserGesture(false);
         settings.setUseWideViewPort(true);
         settings.setLoadWithOverviewMode(true);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
             settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         }
 
-        // Standard mobile browser user agent so social sites render smoothly without wrapper errors
+        // Standard mobile browser user agent without WebView tokens (; wv / Version/4.0)
         String baseUa = settings.getUserAgentString();
         if (baseUa != null) {
-            settings.setUserAgentString(baseUa.replace("; wv", ""));
+            String cleanUa = baseUa
+                .replace("; wv", "")
+                .replace("wv)", ")")
+                .replace("Version/4.0 ", "")
+                .replace("Version/4.0", "")
+                .replace("  ", " ")
+                .trim();
+            settings.setUserAgentString(cleanUa);
         }
 
         try {
@@ -208,22 +216,13 @@ public class PrivateSandboxActivity extends AppCompatActivity {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 if (request == null || request.getUrl() == null) return true;
-                String target = request.getUrl().toString();
-                if (!isAllowedHttpUrl(target)) {
-                    return true;
-                }
-                updateHostLabel(target);
-                return false;
+                return handleNavigationUrl(view, request.getUrl().toString());
             }
 
             @SuppressWarnings("deprecation")
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, String url) {
-                if (!isAllowedHttpUrl(url)) {
-                    return true;
-                }
-                updateHostLabel(url);
-                return false;
+                return handleNavigationUrl(view, url);
             }
 
             @Override
@@ -231,6 +230,19 @@ public class PrivateSandboxActivity extends AppCompatActivity {
                 super.onPageFinished(view, url);
                 if (url != null) {
                     updateHostLabel(url);
+                }
+            }
+
+            @Override
+            public void onReceivedError(
+                WebView view,
+                WebResourceRequest request,
+                WebResourceError error
+            ) {
+                super.onReceivedError(view, request, error);
+                if (request != null && request.isForMainFrame()) {
+                    CharSequence desc = error != null ? error.getDescription() : null;
+                    showSandboxLoadError(desc != null ? desc.toString() : "Falha ao carregar");
                 }
             }
         });
@@ -285,6 +297,38 @@ public class PrivateSandboxActivity extends AppCompatActivity {
         return btn;
     }
 
+    private boolean handleNavigationUrl(WebView view, String target) {
+        if (target == null) return true;
+        if (isAllowedHttpUrl(target)) {
+            updateHostLabel(target);
+            return false;
+        }
+        if (target.toLowerCase().startsWith("intent://")) {
+            try {
+                Intent parsed = Intent.parseUri(target, Intent.URI_INTENT_SCHEME);
+                String fallback = parsed.getStringExtra("browser_fallback_url");
+                String candidate = isAllowedHttpUrl(fallback) ? fallback : parsed.getDataString();
+                if (isAllowedHttpUrl(candidate) && view != null) {
+                    updateHostLabel(candidate);
+                    view.loadUrl(candidate);
+                }
+            } catch (Throwable ignored) {
+            }
+            return true;
+        }
+        return true;
+    }
+
+    private void showSandboxLoadError(String reason) {
+        if (webView == null) return;
+        String safeReason = TextUtils.htmlEncode(reason != null ? reason : "Erro de rede");
+        String html = "<!doctype html><html><body style=\"background:#0f172a;color:#e2e8f0;font-family:sans-serif;padding:24px;text-align:center;\">"
+            + "<h3 style=\"margin-top:40px;\">Não foi possível carregar esta página na sandbox</h3>"
+            + "<p style=\"color:#94a3b8;font-size:14px;\">" + safeReason + "</p>"
+            + "</body></html>";
+        webView.loadDataWithBaseURL("about:blank", html, "text/html", "utf-8", null);
+    }
+
     private void loadFromIntent(Intent intent) {
         if (intent == null) {
             closeSandbox();
@@ -299,14 +343,19 @@ public class PrivateSandboxActivity extends AppCompatActivity {
             return;
         }
 
-        if (ephemeralMode) {
-            wipeSandboxDataOnly();
-        }
-
         String safeTitle = (title != null && !title.trim().isEmpty()) ? title.trim() : "Espaço Privado";
         titleView.setText(safeTitle);
         updateHostLabel(url);
-        webView.loadUrl(url);
+
+        if (ephemeralMode) {
+            wipeSandboxDataThenRun(() -> {
+                if (webView != null) {
+                    webView.loadUrl(url);
+                }
+            });
+        } else if (webView != null) {
+            webView.loadUrl(url);
+        }
     }
 
     private void updateHostLabel(String url) {
@@ -335,16 +384,10 @@ public class PrivateSandboxActivity extends AppCompatActivity {
     }
 
     private void wipeSandboxDataOnly() {
-        try {
-            CookieManager cm = CookieManager.getInstance();
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-                cm.removeAllCookies(null);
-                cm.flush();
-            } else {
-                cm.removeAllCookie();
-            }
-        } catch (Throwable ignored) {
-        }
+        wipeSandboxDataThenRun(null);
+    }
+
+    private void wipeSandboxDataThenRun(Runnable afterWipe) {
         try {
             WebStorage.getInstance().deleteAllData();
         } catch (Throwable ignored) {
@@ -356,6 +399,26 @@ public class PrivateSandboxActivity extends AppCompatActivity {
                 webView.clearFormData();
             } catch (Throwable ignored) {
             }
+        }
+        try {
+            CookieManager cm = CookieManager.getInstance();
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                cm.removeAllCookies(ignored -> {
+                    try {
+                        cm.flush();
+                    } catch (Throwable ignoredFlush) {
+                    }
+                    if (afterWipe != null) {
+                        runOnUiThread(afterWipe);
+                    }
+                });
+                return;
+            }
+            cm.removeAllCookie();
+        } catch (Throwable ignored) {
+        }
+        if (afterWipe != null) {
+            runOnUiThread(afterWipe);
         }
     }
 
