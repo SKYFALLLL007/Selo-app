@@ -1301,7 +1301,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 className="w-full min-h-[42px] inline-flex items-center justify-center gap-2 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-sm font-semibold px-4 py-2 transition-colors"
               >
                 <Download className="w-4 h-4" />
-                <span>Baixar Selo para Android (.apk)</span>
+                <span>Baixar APK no GitHub (Recomendado)</span>
               </a>
             </div>
           )}
