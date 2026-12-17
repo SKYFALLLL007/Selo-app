@@ -298,6 +298,83 @@ async function startServer() {
     res.json({ ok: true, mode: 'local-relay' });
   });
 
+  interface IceServerEntry {
+    urls: string | string[];
+    username?: string;
+    credential?: string;
+  }
+
+  let cachedIceConfig: { expiresAt: number; iceServers: IceServerEntry[] } | null = null;
+
+  app.get('/api/rtc/ice-config', async (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const now = Date.now();
+    if (cachedIceConfig && cachedIceConfig.expiresAt > now) {
+      res.json({ iceServers: cachedIceConfig.iceServers });
+      return;
+    }
+
+    const baseServers: IceServerEntry[] = [
+      { urls: 'stun:stun.l.google.com:19302' },
+      { urls: 'stun:stun1.l.google.com:19302' },
+      { urls: 'stun:stun.cloudflare.com:3478' },
+      { urls: 'stun:stun.nextcloud.com:443' },
+    ];
+
+    const turnUrlsRaw = process.env.TURN_URLS?.trim();
+    const turnUser = process.env.TURN_USERNAME?.trim();
+    const turnCred = process.env.TURN_CREDENTIAL?.trim();
+    if (turnUrlsRaw) {
+      const urls = turnUrlsRaw
+        .split(',')
+        .map((u) => u.trim())
+        .filter(Boolean);
+      if (urls.length > 0) {
+        baseServers.push({
+          urls,
+          ...(turnUser ? { username: turnUser } : {}),
+          ...(turnCred ? { credential: turnCred } : {}),
+        });
+      }
+    }
+
+    const cfTokenId = process.env.CLOUDFLARE_TURN_TOKEN_ID?.trim();
+    const cfApiToken = process.env.CLOUDFLARE_TURN_API_TOKEN?.trim();
+    if (cfTokenId && cfApiToken) {
+      try {
+        const cfRes = await fetch(
+          `https://rtc.live.cloudflare.com/v1/turn/keys/${encodeURIComponent(cfTokenId)}/credentials/generate-ice-servers`,
+          {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${cfApiToken}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({ ttl: 3600 }),
+            signal: AbortSignal.timeout(4000),
+          }
+        );
+        if (cfRes.ok) {
+          const cfJson = (await cfRes.json()) as { iceServers?: IceServerEntry | IceServerEntry[] };
+          const list = Array.isArray(cfJson.iceServers)
+            ? cfJson.iceServers
+            : cfJson.iceServers
+            ? [cfJson.iceServers]
+            : [];
+          baseServers.push(...list);
+        }
+      } catch {
+        // Fallback cleanly to configured STUN/TURN servers
+      }
+    }
+
+    cachedIceConfig = {
+      expiresAt: now + 5 * 60_000,
+      iceServers: baseServers,
+    };
+    res.json({ iceServers: baseServers });
+  });
+
   app.get('/api/push/vapid-public-key', (_req, res) => {
     res.json({ publicKey: vapidConfig.publicKey });
   });

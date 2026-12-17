@@ -434,8 +434,15 @@ export function useLocalRelay({
       setConnectionState('disconnected');
     };
 
+    let lastPingSentAt = 0;
     const pingInterval = window.setInterval(() => {
       if (isNativeHiddenWithoutCall()) return;
+      const inCall = Boolean((window as unknown as { __seloActiveVoiceCall?: boolean }).__seloActiveVoiceCall);
+      const now = Date.now();
+      const intervalMs = inCall ? 3500 : 15_000;
+      if (now - lastPingSentAt < intervalMs - 150) return;
+      lastPingSentAt = now;
+
       const socket = wsRef.current;
       if (socket && socket.readyState === WebSocket.OPEN) {
         socket.send(JSON.stringify({ type: 'ping' }));
@@ -448,13 +455,13 @@ export function useLocalRelay({
             setConnectionState('disconnected');
             connect();
           }
-        }, 4000);
+        }, inCall ? 2800 : 4000);
       }
       const anonSocket = anonWsRef.current;
-      if (anonSocket && anonSocket.readyState === WebSocket.OPEN) {
+      if (!inCall && anonSocket && anonSocket.readyState === WebSocket.OPEN) {
         anonSocket.send(JSON.stringify({ type: 'ping' }));
       }
-    }, 15_000);
+    }, 1750);
 
     const handleEndpointChanged = () => {
       if (reconnectTimerRef.current) window.clearTimeout(reconnectTimerRef.current);
@@ -598,6 +605,12 @@ export function useLocalRelay({
     [connectAnonSender]
   );
 
+  const getRelayBufferedAmount = useCallback((): number => {
+    const socket = wsRef.current;
+    if (!socket || socket.readyState !== WebSocket.OPEN) return 0;
+    return socket.bufferedAmount;
+  }, []);
+
   const sendCallSignal = useCallback(
     (payload: {
       callId: string;
@@ -615,6 +628,10 @@ export function useLocalRelay({
     }): boolean => {
       const socket = wsRef.current;
       if (!socket || socket.readyState !== WebSocket.OPEN) return false;
+      if (payload.signalType === 'call:audio' && socket.bufferedAmount > 22_000) {
+        // Avoid TCP head-of-line backlog when mobile/long-distance link stalls briefly
+        return false;
+      }
       socket.send(
         JSON.stringify({
           type: 'relay:call',
@@ -697,6 +714,7 @@ export function useLocalRelay({
     sendSealedMessage,
     sendLivePulse,
     sendCallSignal,
+    getRelayBufferedAmount,
     searchDirectory,
     reconnect: connect,
   };

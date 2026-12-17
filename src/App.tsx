@@ -88,6 +88,7 @@ import {
   isBlindPushSupported,
   loadBlindPushEnabled,
   resetNativePendingBadge,
+  reassertNativeVoiceCallAudioRouting,
   setNativeVoiceCallAudioMode,
   setNativeVoiceCallSpeakerphone,
   showSeloNotification,
@@ -114,6 +115,7 @@ import {
 } from './lib/ratchet';
 import { sealMessageForRecipient, unsealMessageEnvelope } from './lib/sealedSender';
 import {
+  buildApiUrl,
   isNativeCapacitorRuntime,
   isRelayServerAvailable,
   SERVER_ENDPOINT_CHANGED_EVENT,
@@ -411,6 +413,9 @@ export default function App() {
   const recVoiceMaskPipelineRef = useRef<VoiceMaskPipeline | null>(null);
   const p2pFallbackTimerRef = useRef<number | null>(null);
   const p2pDisconnectTimerRef = useRef<number | null>(null);
+  const p2pQualityTimerRef = useRef<number | null>(null);
+  const iceServersCacheRef = useRef<{ expiresAt: number; servers: RTCIceServer[] } | null>(null);
+  const getRelayBufferedAmountRef = useRef<() => number>(() => 0);
   const callMutedRef = useRef<boolean>(false);
   const acceptingCallIdRef = useRef<string | null>(null);
   const activeCallRef = useRef<{
@@ -1741,6 +1746,10 @@ export default function App() {
       window.clearTimeout(p2pDisconnectTimerRef.current);
       p2pDisconnectTimerRef.current = null;
     }
+    if (p2pQualityTimerRef.current !== null) {
+      window.clearInterval(p2pQualityTimerRef.current);
+      p2pQualityTimerRef.current = null;
+    }
   }, []);
 
   const ensureUnlockedAudioContext = useCallback((): AudioContext => {
@@ -1928,12 +1937,14 @@ export default function App() {
           if (voiceRelayRef.current) {
             voiceRelayRef.current.stop();
           }
+          reassertNativeVoiceCallAudioRouting();
           voiceRelayRef.current = new EncryptedVoiceRelay({
             callId,
             stream: activeStream,
             aesKey,
             audioCtx,
             isMuted: () => callMutedRef.current,
+            getBufferedAmount: () => getRelayBufferedAmountRef.current(),
             onSendEncryptedFrame: (audioData) => {
               if (!activeCallRef.current || activeCallRef.current.callId !== callId) return;
               sendCallSignalRef.current({
@@ -1991,32 +2002,151 @@ export default function App() {
     [activateRelayFallback]
   );
 
+  const fetchCallIceServers = useCallback(async (): Promise<RTCIceServer[]> => {
+    const fallbackServers: RTCIceServer[] = [
+      { urls: 'stun:stun.l.google.com:19302' },
+      { urls: 'stun:stun1.l.google.com:19302' },
+      { urls: 'stun:stun.cloudflare.com:3478' },
+      { urls: 'stun:stun.nextcloud.com:443' },
+    ];
+    const now = Date.now();
+    if (iceServersCacheRef.current && iceServersCacheRef.current.expiresAt > now) {
+      return iceServersCacheRef.current.servers;
+    }
+    try {
+      const res = await fetch(buildApiUrl('/api/rtc/ice-config'), {
+        cache: 'no-store',
+        signal: AbortSignal.timeout(1200),
+      });
+      if (res.ok) {
+        const data = (await res.json()) as { iceServers?: RTCIceServer[] };
+        if (Array.isArray(data.iceServers) && data.iceServers.length > 0) {
+          iceServersCacheRef.current = {
+            expiresAt: now + 3 * 60_000,
+            servers: data.iceServers,
+          };
+          return data.iceServers;
+        }
+      }
+    } catch {
+      // Fallback cleanly to STUN pool
+    }
+    return fallbackServers;
+  }, []);
+
   const createVoicePeerConnection = useCallback(
     (
       callId: string,
       toTargetId: string,
       stream: MediaStream,
       fromAliasId?: string,
-      fallbackToTargetId?: string
+      fallbackToTargetId?: string,
+      iceServersOverride?: RTCIceServer[]
     ) => {
-      const iceServers: RTCIceServer[] = [
-        { urls: 'stun:stun.l.google.com:19302' },
-        { urls: 'stun:stun1.l.google.com:19302' },
-        { urls: 'stun:stun2.l.google.com:19302' },
-        { urls: 'stun:stun.cloudflare.com:3478' },
-        { urls: 'stun:stun.stunprotocol.org:3478' },
-      ];
+      const iceServers: RTCIceServer[] =
+        iceServersOverride && iceServersOverride.length > 0
+          ? iceServersOverride
+          : [
+              { urls: 'stun:stun.l.google.com:19302' },
+              { urls: 'stun:stun1.l.google.com:19302' },
+              { urls: 'stun:stun.cloudflare.com:3478' },
+              { urls: 'stun:stun.nextcloud.com:443' },
+            ];
       const pc = new RTCPeerConnection({
         iceServers,
         iceCandidatePoolSize: 4,
         bundlePolicy: 'max-bundle',
       });
-      stream.getTracks().forEach((track) => pc.addTrack(track, stream));
+      stream.getTracks().forEach((track) => {
+        const sender = pc.addTrack(track, stream);
+        try {
+          const params = sender.getParameters();
+          if (params.encodings && params.encodings.length > 0) {
+            params.encodings[0].maxBitrate = 26000;
+            void sender.setParameters(params).catch(() => {});
+          }
+        } catch {
+          // Ignore unsupported RTCRtpSender encoding parameters
+        }
+      });
+
+      const startP2pQualityWatchdog = () => {
+        if (p2pQualityTimerRef.current !== null) {
+          window.clearInterval(p2pQualityTimerRef.current);
+        }
+        let lastBytesReceived = -1;
+        let lastPacketsLost = 0;
+        let lastPacketsRecv = 0;
+        let stallTicks = 0;
+        let highLossTicks = 0;
+        const connectedAt = Date.now();
+
+        p2pQualityTimerRef.current = window.setInterval(async () => {
+          if (
+            relayActiveCallIdRef.current === callId ||
+            activeCallRef.current?.callId !== callId ||
+            pcRef.current !== pc
+          ) {
+            if (p2pQualityTimerRef.current !== null) {
+              window.clearInterval(p2pQualityTimerRef.current);
+              p2pQualityTimerRef.current = null;
+            }
+            return;
+          }
+          if (connectionStateRef.current !== 'connected') return;
+
+          try {
+            const stats = await pc.getStats();
+            let currentBytes = -1;
+            let currentLost = 0;
+            let currentRecv = 0;
+            stats.forEach((report) => {
+              if (report.type === 'inbound-rtp' && report.kind === 'audio') {
+                currentBytes = typeof report.bytesReceived === 'number' ? report.bytesReceived : currentBytes;
+                currentLost = typeof report.packetsLost === 'number' ? report.packetsLost : currentLost;
+                currentRecv = typeof report.packetsReceived === 'number' ? report.packetsReceived : currentRecv;
+              }
+            });
+
+            if (currentBytes >= 0) {
+              if (lastBytesReceived >= 0 && Date.now() - connectedAt > 3500) {
+                const deltaBytes = currentBytes - lastBytesReceived;
+                if (deltaBytes < 60) {
+                  stallTicks++;
+                } else {
+                  stallTicks = 0;
+                }
+
+                const deltaLost = Math.max(0, currentLost - lastPacketsLost);
+                const deltaRecv = Math.max(0, currentRecv - lastPacketsRecv);
+                const totalDelta = deltaLost + deltaRecv;
+                if (totalDelta >= 20 && deltaLost / totalDelta > 0.22) {
+                  highLossTicks++;
+                } else {
+                  highLossTicks = 0;
+                }
+
+                if (stallTicks >= 2 || highLossTicks >= 2) {
+                  // Seamless automatic failover to ADPCM encrypted relay when P2P chokes at distance
+                  void activateRelayFallback(callId, true);
+                  return;
+                }
+              }
+              lastBytesReceived = currentBytes;
+              lastPacketsLost = currentLost;
+              lastPacketsRecv = currentRecv;
+            }
+          } catch {
+            // Ignore getStats error
+          }
+        }, 2000);
+      };
 
       const markP2pConnected = () => {
         if (relayActiveCallIdRef.current === callId) return;
         if (activeCallRef.current?.callId !== callId) return;
         clearP2pTimers();
+        reassertNativeVoiceCallAudioRouting();
         activeCallRef.current.status = 'connected';
         setCallState((prev) =>
           prev && prev.callId === callId
@@ -2028,6 +2158,7 @@ export default function App() {
               }
             : prev
         );
+        startP2pQualityWatchdog();
       };
 
       const scheduleDisconnectFallback = () => {
@@ -2044,7 +2175,7 @@ export default function App() {
           ) {
             void activateRelayFallback(callId, true);
           }
-        }, 2000);
+        }, 1600);
       };
 
       pc.onicecandidate = (ev) => {
@@ -2066,6 +2197,7 @@ export default function App() {
 
       pc.ontrack = (ev) => {
         if (relayActiveCallIdRef.current === callId) return;
+        reassertNativeVoiceCallAudioRouting();
         const audioEl = remoteAudioRef.current;
         if (audioEl) {
           audioEl.muted = false;
@@ -2410,6 +2542,7 @@ export default function App() {
     sendSealedMessage,
     sendLivePulse,
     sendCallSignal,
+    getRelayBufferedAmount,
     searchDirectory,
   } = useLocalRelay({
     identity,
@@ -2431,6 +2564,7 @@ export default function App() {
   });
   connectionStateRef.current = connectionState;
   sendCallSignalRef.current = sendCallSignal;
+  getRelayBufferedAmountRef.current = getRelayBufferedAmount;
   sendRelayHandshakeRef.current = sendRelayHandshake;
   sendEncryptedMessageRef.current = sendEncryptedMessage;
   sendSealedMessageRef.current = sendSealedMessage;
@@ -3832,10 +3966,12 @@ export default function App() {
         if (!res.includes('usedtx=')) res += ';usedtx=1';
         if (!res.includes('useinbandfec=')) res += ';useinbandfec=1';
         if (!res.includes('stereo=')) res += ';stereo=0;sprop-stereo=0';
+        if (!res.includes('cbr=')) res += ';cbr=0';
+        if (!res.includes('maxplaybackrate=')) res += ';maxplaybackrate=16000';
         if (!res.includes('maxaveragebitrate=')) {
-          res += ';maxaveragebitrate=32000';
+          res += ';maxaveragebitrate=24000';
         } else {
-          res = res.replace(/maxaveragebitrate=\d+/i, 'maxaveragebitrate=32000');
+          res = res.replace(/maxaveragebitrate=\d+/i, 'maxaveragebitrate=24000');
         }
         return res;
       }
@@ -3942,12 +4078,16 @@ export default function App() {
       // Ativa MODE_IN_COMMUNICATION e fone de ouvido antes de abrir o microfone para o AEC de hardware acoplar corretamente
       setNativeVoiceCallAudioMode(true);
       setIsSpeakerOn(false);
-      const rawStream = await acquireCleanVoiceStream();
+      const [rawStream, iceServers] = await Promise.all([
+        acquireCleanVoiceStream(),
+        fetchCallIceServers(),
+      ]);
       if (activeCallRef.current) {
         rawStream.getTracks().forEach((track) => track.stop());
         setNativeVoiceCallAudioMode(false);
         return;
       }
+      reassertNativeVoiceCallAudioRouting();
 
       localCallStreamRef.current = rawStream;
       pendingIceRef.current = [];
@@ -3999,7 +4139,8 @@ export default function App() {
         targetRoutingId,
         maskedStream,
         fromAlias,
-        fallbackRoutingId
+        fallbackRoutingId,
+        iceServers
       );
       const offer = await pc.createOffer();
       if (activeCallRef.current?.callId !== callId) return;
@@ -4047,12 +4188,16 @@ export default function App() {
     try {
       setNativeVoiceCallAudioMode(true);
       setIsSpeakerOn(false);
-      const rawStream = await acquireCleanVoiceStream();
+      const [rawStream, iceServers] = await Promise.all([
+        acquireCleanVoiceStream(),
+        fetchCallIceServers(),
+      ]);
       if (activeCallRef.current?.callId !== active.callId) {
         rawStream.getTracks().forEach((track) => track.stop());
         setNativeVoiceCallAudioMode(false);
         return;
       }
+      reassertNativeVoiceCallAudioRouting();
 
       localCallStreamRef.current = rawStream;
       callMutedRef.current = false;
@@ -4086,7 +4231,8 @@ export default function App() {
         targetRoutingId,
         maskedStream,
         fromAlias,
-        fallbackRoutingId
+        fallbackRoutingId,
+        iceServers
       );
       await pc.setRemoteDescription({ type: 'offer', sdp: active.remoteOfferSdp });
       if (activeCallRef.current?.callId !== active.callId) return;

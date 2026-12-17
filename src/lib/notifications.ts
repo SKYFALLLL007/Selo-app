@@ -16,6 +16,7 @@ interface SeloAndroidNativeBridge {
   syncBlindConfig: (serverUrl: string, targetsJson: string, enabled: boolean) => void;
   setVoiceCallAudioMode?: (active: boolean) => void;
   setVoiceCallSpeakerphone?: (enabled: boolean) => void;
+  reassertVoiceCallAudioRouting?: () => void;
 }
 
 function getNativeAndroidBridge(): SeloAndroidNativeBridge | null {
@@ -52,6 +53,14 @@ export function setNativeVoiceCallAudioMode(active: boolean): void {
 export function setNativeVoiceCallSpeakerphone(enabled: boolean): void {
   try {
     getNativeAndroidBridge()?.setVoiceCallSpeakerphone?.(enabled);
+  } catch {
+    // Ignore native bridge error
+  }
+}
+
+export function reassertNativeVoiceCallAudioRouting(): void {
+  try {
+    getNativeAndroidBridge()?.reassertVoiceCallAudioRouting?.();
   } catch {
     // Ignore native bridge error
   }

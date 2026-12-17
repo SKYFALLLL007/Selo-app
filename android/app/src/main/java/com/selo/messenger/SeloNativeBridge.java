@@ -10,6 +10,8 @@ import android.media.AudioDeviceInfo;
 import android.media.AudioFocusRequest;
 import android.media.AudioManager;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.os.VibratorManager;
@@ -29,8 +31,23 @@ public class SeloNativeBridge {
     public static volatile boolean isForegroundActive = true;
 
     private final MainActivity activity;
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private AudioFocusRequest voiceCallFocusRequest;
+    private volatile boolean voiceCallActive = false;
+    private volatile boolean desiredSpeakerOn = false;
     private final AudioManager.OnAudioFocusChangeListener noopFocusListener = focusChange -> {};
+    private final Runnable reassertRoutingTask = () -> {
+        if (!voiceCallActive) return;
+        try {
+            AudioManager am = (AudioManager) activity.getApplicationContext().getSystemService(Context.AUDIO_SERVICE);
+            if (am == null) return;
+            if (am.getMode() != AudioManager.MODE_IN_COMMUNICATION) {
+                am.setMode(AudioManager.MODE_IN_COMMUNICATION);
+            }
+            applyVoiceCallRouting(am, desiredSpeakerOn);
+        } catch (Throwable ignored) {
+        }
+    };
 
     public SeloNativeBridge(MainActivity activity) {
         this.activity = activity;
@@ -312,6 +329,7 @@ public class SeloNativeBridge {
     private void applyVoiceCallRouting(AudioManager am, boolean speakerEnabled) {
         if (am == null) return;
         try {
+            boolean routedViaCommunicationDevice = false;
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 List<AudioDeviceInfo> devices = am.getAvailableCommunicationDevices();
                 AudioDeviceInfo target = null;
@@ -342,69 +360,106 @@ public class SeloNativeBridge {
                     }
                 }
                 if (target != null) {
-                    am.setCommunicationDevice(target);
+                    routedViaCommunicationDevice = am.setCommunicationDevice(target);
                 }
             }
-            am.setSpeakerphoneOn(speakerEnabled);
+            if (!routedViaCommunicationDevice) {
+                am.setSpeakerphoneOn(speakerEnabled);
+            }
         } catch (Throwable ignored) {
         }
+    }
+
+    private void scheduleRoutingReassertions() {
+        mainHandler.removeCallbacks(reassertRoutingTask);
+        if (!voiceCallActive) return;
+        mainHandler.postDelayed(reassertRoutingTask, 220L);
+        mainHandler.postDelayed(reassertRoutingTask, 750L);
+        mainHandler.postDelayed(reassertRoutingTask, 1600L);
     }
 
     @SuppressWarnings("deprecation")
     @JavascriptInterface
     public void setVoiceCallAudioMode(boolean active) {
-        try {
-            AudioManager am = (AudioManager) activity.getApplicationContext().getSystemService(Context.AUDIO_SERVICE);
-            if (am == null) return;
-            if (active) {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    AudioAttributes attrs = new AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                        .build();
-                    voiceCallFocusRequest = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
-                        .setAudioAttributes(attrs)
-                        .setAcceptsDelayedFocusGain(false)
-                        .setOnAudioFocusChangeListener(noopFocusListener)
-                        .build();
-                    am.requestAudioFocus(voiceCallFocusRequest);
+        voiceCallActive = active;
+        if (!active) {
+            desiredSpeakerOn = false;
+        }
+        mainHandler.removeCallbacks(reassertRoutingTask);
+        mainHandler.post(() -> {
+            try {
+                activity.setVolumeControlStream(
+                    active ? AudioManager.STREAM_VOICE_CALL : AudioManager.USE_DEFAULT_STREAM_TYPE
+                );
+                AudioManager am = (AudioManager) activity.getApplicationContext().getSystemService(Context.AUDIO_SERVICE);
+                if (am == null) return;
+                if (active) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        AudioAttributes attrs = new AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build();
+                        voiceCallFocusRequest = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                            .setAudioAttributes(attrs)
+                            .setAcceptsDelayedFocusGain(false)
+                            .setOnAudioFocusChangeListener(noopFocusListener)
+                            .build();
+                        am.requestAudioFocus(voiceCallFocusRequest);
+                    } else {
+                        am.requestAudioFocus(
+                            noopFocusListener,
+                            AudioManager.STREAM_VOICE_CALL,
+                            AudioManager.AUDIOFOCUS_GAIN_TRANSIENT
+                        );
+                    }
+                    am.setMode(AudioManager.MODE_IN_COMMUNICATION);
+                    applyVoiceCallRouting(am, desiredSpeakerOn);
+                    scheduleRoutingReassertions();
                 } else {
-                    am.requestAudioFocus(
-                        noopFocusListener,
-                        AudioManager.STREAM_VOICE_CALL,
-                        AudioManager.AUDIOFOCUS_GAIN_TRANSIENT
-                    );
-                }
-                am.setMode(AudioManager.MODE_IN_COMMUNICATION);
-                applyVoiceCallRouting(am, false);
-            } else {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    try {
-                        am.clearCommunicationDevice();
-                    } catch (Throwable ignored) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        try {
+                            am.clearCommunicationDevice();
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                    am.setSpeakerphoneOn(false);
+                    am.setMode(AudioManager.MODE_NORMAL);
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && voiceCallFocusRequest != null) {
+                        am.abandonAudioFocusRequest(voiceCallFocusRequest);
+                        voiceCallFocusRequest = null;
+                    } else {
+                        am.abandonAudioFocus(noopFocusListener);
                     }
                 }
-                am.setSpeakerphoneOn(false);
-                am.setMode(AudioManager.MODE_NORMAL);
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && voiceCallFocusRequest != null) {
-                    am.abandonAudioFocusRequest(voiceCallFocusRequest);
-                    voiceCallFocusRequest = null;
-                } else {
-                    am.abandonAudioFocus(noopFocusListener);
-                }
+            } catch (Throwable ignored) {
             }
-        } catch (Throwable ignored) {
-        }
+        });
+    }
+
+    @JavascriptInterface
+    public void reassertVoiceCallAudioRouting() {
+        if (!voiceCallActive) return;
+        mainHandler.post(() -> {
+            reassertRoutingTask.run();
+            scheduleRoutingReassertions();
+        });
     }
 
     @JavascriptInterface
     public void setVoiceCallSpeakerphone(boolean enabled) {
-        try {
-            AudioManager am = (AudioManager) activity.getApplicationContext().getSystemService(Context.AUDIO_SERVICE);
-            if (am == null) return;
-            applyVoiceCallRouting(am, enabled);
-        } catch (Throwable ignored) {
-        }
+        desiredSpeakerOn = enabled;
+        mainHandler.post(() -> {
+            try {
+                AudioManager am = (AudioManager) activity.getApplicationContext().getSystemService(Context.AUDIO_SERVICE);
+                if (am == null) return;
+                if (voiceCallActive && am.getMode() != AudioManager.MODE_IN_COMMUNICATION) {
+                    am.setMode(AudioManager.MODE_IN_COMMUNICATION);
+                }
+                applyVoiceCallRouting(am, enabled);
+                scheduleRoutingReassertions();
+            } catch (Throwable ignored) {
+            }
+        });
     }
 
     @SuppressWarnings("deprecation")
