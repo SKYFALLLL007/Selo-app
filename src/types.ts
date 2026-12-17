@@ -176,6 +176,28 @@ export interface YouTubeSyncEvent {
   title?: string;
 }
 
+export type GameSyncAction =
+  | 'invite'
+  | 'accept'
+  | 'decline'
+  | 'move'
+  | 'chat'
+  | 'resign'
+  | 'rematch'
+  | 'close';
+
+export interface GameSyncEvent {
+  game: 'checkers';
+  gameId: string;
+  action: GameSyncAction;
+  from?: [number, number];
+  to?: [number, number];
+  seq?: number;
+  text?: string;
+  msgId?: string;
+  sentAt: number;
+}
+
 export interface NearbyPeer {
   peerId: string;
   displayName: string;

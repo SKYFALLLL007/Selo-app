@@ -14,6 +14,7 @@ import {
   EyeOff,
   FileKey2,
   Flame,
+  Gamepad2,
   ImagePlus,
   KeyRound,
   Lock,
@@ -146,12 +147,14 @@ import {
   decodeWirePayload,
   encodeControlWirePayload,
   encodeFileWirePayload,
+  encodeGameWirePayload,
   encodeTextWireBytes,
   encodeYouTubeWirePayload,
   MAX_ATTACHMENT_BYTES,
   padWirePayload,
   sanitizeFileName,
 } from './lib/wirePayload';
+import { applyCheckersMove, createInitialCheckersState } from './lib/checkersEngine';
 import {
   useLocalRelay,
   type IncomingLivePulse,
@@ -164,6 +167,7 @@ import type {
   ChatMessage,
   Contact,
   DirectoryPeer,
+  GameSyncEvent,
   IncomingCallSignal,
   MessageTransport,
   PendingAliasRecord,
@@ -190,6 +194,10 @@ import {
   TactileVisualIndicator,
   type TactilePulseSendPayload,
 } from './components/TactilePulseModal';
+import {
+  GamesSandboxModal,
+  type OnlineCheckersSession,
+} from './components/GamesSandboxModal';
 import { VaultModal } from './components/VaultModal';
 import { VoiceCallBar, type VoiceCallStatus } from './components/VoiceCallBar';
 import { YouTubeWatchPanel, type WatchTogetherState } from './components/YouTubeWatchPanel';
@@ -341,6 +349,14 @@ export default function App() {
     hasAudio?: boolean;
     photoDataUrl?: string;
   } | null>(null);
+
+  const [showGamesModal, setShowGamesModal] = useState(false);
+  const [gameSession, setGameSession] = useState<OnlineCheckersSession | null>(null);
+  const gameSessionRef = useRef<OnlineCheckersSession | null>(null);
+  gameSessionRef.current = gameSession;
+  const [pendingGameInvites, setPendingGameInvites] = useState<
+    Array<{ gameId: string; peerId: string; peerName: string; receivedAt: number }>
+  >([]);
 
   const [isRecordingAudio, setIsRecordingAudio] = useState(false);
   const [recordingSeconds, setRecordingSeconds] = useState(0);
@@ -1075,6 +1091,241 @@ export default function App() {
                       : 'Compartilhou um vídeo do YouTube para assistirem juntos'
                   );
                 }
+              }
+              return;
+            }
+
+            if (decoded.kind === 'game') {
+              const ev = decoded.event;
+              if (ev.action === 'invite') {
+                setPendingGameInvites((prev) => {
+                  const filtered = prev.filter(
+                    (inv) => inv.gameId !== ev.gameId && inv.peerId !== latestContact.peerId
+                  );
+                  return [
+                    {
+                      gameId: ev.gameId,
+                      peerId: latestContact.peerId,
+                      peerName: latestContact.displayName,
+                      receivedAt: ev.sentAt || Date.now(),
+                    },
+                    ...filtered,
+                  ].slice(0, 10);
+                });
+                notifyIfNeeded(
+                  latestContact.displayName,
+                  latestContact.peerId,
+                  'Convidou você para jogar Damas no Selo'
+                );
+                return;
+              }
+
+              if (ev.action === 'accept') {
+                setGameSession((prev) => {
+                  if (
+                    !prev ||
+                    prev.mode !== 'online' ||
+                    prev.gameId !== ev.gameId ||
+                    prev.peerId !== latestContact.peerId
+                  ) {
+                    return prev;
+                  }
+                  return {
+                    ...prev,
+                    status: 'playing',
+                    gameState: createInitialCheckersState(),
+                    seq: 0,
+                    chat: [
+                      {
+                        id: crypto.randomUUID(),
+                        sender: 'system',
+                        senderName: 'Selo',
+                        text: 'Partida iniciada! Você joga com as peças claras.',
+                        timestamp: Date.now(),
+                      },
+                    ],
+                  };
+                });
+                return;
+              }
+
+              if (ev.action === 'decline') {
+                setPendingGameInvites((prev) => prev.filter((inv) => inv.gameId !== ev.gameId));
+                if (
+                  gameSessionRef.current?.gameId === ev.gameId &&
+                  gameSessionRef.current?.peerId === latestContact.peerId &&
+                  gameSessionRef.current?.status === 'waiting'
+                ) {
+                  setGameSession(null);
+                  setComposerError(`${latestContact.displayName} recusou o convite de Damas.`);
+                }
+                return;
+              }
+
+              if (ev.action === 'move' && ev.from && ev.to) {
+                const fromCoord = ev.from;
+                const toCoord = ev.to;
+                setGameSession((prev) => {
+                  if (
+                    !prev ||
+                    prev.mode !== 'online' ||
+                    prev.gameId !== ev.gameId ||
+                    prev.peerId !== latestContact.peerId ||
+                    prev.status !== 'playing'
+                  ) {
+                    return prev;
+                  }
+                  if (prev.gameState.turn === prev.myColor) {
+                    return prev;
+                  }
+                  const applied = applyCheckersMove(prev.gameState, fromCoord, toCoord);
+                  if (!applied) return prev;
+                  return {
+                    ...prev,
+                    gameState: applied.nextState,
+                    status: applied.nextState.winner ? 'finished' : 'playing',
+                    seq: (prev.seq || 0) + 1,
+                  };
+                });
+                return;
+              }
+
+              if (ev.action === 'chat' && ev.text) {
+                const msgId = ev.msgId || incoming.id;
+                const msgText = ev.text;
+                const msgTs = ev.sentAt || incoming.timestamp || Date.now();
+                setGameSession((prev) => {
+                  if (
+                    !prev ||
+                    prev.mode !== 'online' ||
+                    prev.gameId !== ev.gameId ||
+                    prev.peerId !== latestContact.peerId
+                  ) {
+                    return prev;
+                  }
+                  if (prev.chat.some((m) => m.id === msgId)) {
+                    return prev;
+                  }
+                  return {
+                    ...prev,
+                    chat: [
+                      ...prev.chat,
+                      {
+                        id: msgId,
+                        sender: 'peer' as const,
+                        senderName: latestContact.displayName,
+                        text: msgText,
+                        timestamp: msgTs,
+                      },
+                    ].slice(-120),
+                  };
+                });
+                return;
+              }
+
+              if (ev.action === 'resign') {
+                setGameSession((prev) => {
+                  if (
+                    !prev ||
+                    prev.mode !== 'online' ||
+                    prev.gameId !== ev.gameId ||
+                    prev.peerId !== latestContact.peerId ||
+                    prev.status !== 'playing'
+                  ) {
+                    return prev;
+                  }
+                  return {
+                    ...prev,
+                    status: 'finished',
+                    gameState: {
+                      ...prev.gameState,
+                      winner: prev.myColor,
+                      winReason: 'resign',
+                    },
+                    chat: [
+                      ...prev.chat,
+                      {
+                        id: crypto.randomUUID(),
+                        sender: 'system',
+                        senderName: 'Selo',
+                        text: `${latestContact.displayName} desistiu da partida.`,
+                        timestamp: Date.now(),
+                      },
+                    ],
+                  };
+                });
+                return;
+              }
+
+              if (ev.action === 'rematch') {
+                setGameSession((prev) => {
+                  if (
+                    !prev ||
+                    prev.mode !== 'online' ||
+                    prev.gameId !== ev.gameId ||
+                    prev.peerId !== latestContact.peerId
+                  ) {
+                    return prev;
+                  }
+                  const nextColor = prev.myColor === 'light' ? 'dark' : 'light';
+                  return {
+                    ...prev,
+                    myColor: nextColor,
+                    status: 'playing',
+                    gameState: createInitialCheckersState(),
+                    seq: 0,
+                    chat: [
+                      ...prev.chat,
+                      {
+                        id: crypto.randomUUID(),
+                        sender: 'system' as const,
+                        senderName: 'Selo',
+                        text: `Revanche iniciada! Você agora joga com as ${nextColor === 'light' ? 'claras' : 'escuras'}.`,
+                        timestamp: Date.now(),
+                      },
+                    ].slice(-120),
+                  };
+                });
+                return;
+              }
+
+              if (ev.action === 'close') {
+                setPendingGameInvites((prev) => prev.filter((inv) => inv.gameId !== ev.gameId));
+                setGameSession((prev) => {
+                  if (
+                    !prev ||
+                    prev.mode !== 'online' ||
+                    prev.gameId !== ev.gameId ||
+                    prev.peerId !== latestContact.peerId
+                  ) {
+                    return prev;
+                  }
+                  if (prev.status === 'waiting') {
+                    return null;
+                  }
+                  return {
+                    ...prev,
+                    status: 'finished',
+                    gameState:
+                      prev.gameState.winner === null
+                        ? {
+                            ...prev.gameState,
+                            winner: prev.myColor,
+                            winReason: 'resign',
+                          }
+                        : prev.gameState,
+                    chat: [
+                      ...prev.chat,
+                      {
+                        id: crypto.randomUUID(),
+                        sender: 'system' as const,
+                        senderName: 'Selo',
+                        text: `${latestContact.displayName} saiu da mesa.`,
+                        timestamp: Date.now(),
+                      },
+                    ].slice(-120),
+                  };
+                });
               }
               return;
             }
@@ -2962,6 +3213,293 @@ export default function App() {
     });
   };
 
+  const sendGameSyncEvent = useCallback(
+    async (targetPeerId: string, event: GameSyncEvent): Promise<boolean> => {
+      if (!identityRef.current || connectionStateRef.current !== 'connected') return false;
+      const wireBytes = padWirePayload(encodeGameWirePayload(event));
+      return withPeerLock(targetPeerId, async () => {
+        const myId = identityRef.current;
+        const latestContact = contactsRef.current.find((c) => c.peerId === targetPeerId);
+        if (!myId || !latestContact) return false;
+        const effId = latestContact.myLocalIdentity || myId;
+        const res = await ratchetEncryptBytes(effId, latestContact, wireBytes);
+        updateContactRatchet(latestContact.peerId, res.nextRatchet);
+        return deliverRatchetPayload(
+          latestContact,
+          res.rawPacket,
+          res.envelope.id,
+          res.envelope.ts,
+          true
+        );
+      });
+    },
+    [deliverRatchetPayload, updateContactRatchet, withPeerLock]
+  );
+
+  const handleInviteToGame = useCallback(
+    (contact: Contact) => {
+      if (!identityRef.current || connectionStateRef.current !== 'connected') {
+        setComposerError('Conecte-se à Rede Local para enviar convites de jogo.');
+        return;
+      }
+      const gameId = crypto.randomUUID();
+      setGameSession({
+        gameId,
+        mode: 'online',
+        peerId: contact.peerId,
+        peerName: contact.displayName,
+        myColor: 'light',
+        status: 'waiting',
+        gameState: createInitialCheckersState(),
+        seq: 0,
+        chat: [],
+      });
+      void sendGameSyncEvent(contact.peerId, {
+        game: 'checkers',
+        gameId,
+        action: 'invite',
+        sentAt: Date.now(),
+      });
+    },
+    [sendGameSyncEvent]
+  );
+
+  const handleStartLocalCheckers = useCallback(() => {
+    setGameSession({
+      gameId: crypto.randomUUID(),
+      mode: 'local',
+      peerId: 'local',
+      peerName: 'Jogador 2',
+      myColor: 'light',
+      status: 'playing',
+      gameState: createInitialCheckersState(),
+      seq: 0,
+      chat: [],
+    });
+  }, []);
+
+  const handleAcceptGameInvite = useCallback(
+    (gameId: string, peerId: string) => {
+      setPendingGameInvites((prev) => prev.filter((inv) => inv.gameId !== gameId));
+      const contact = contactsRef.current.find((c) => c.peerId === peerId);
+      if (!contact) return;
+      setGameSession({
+        gameId,
+        mode: 'online',
+        peerId: contact.peerId,
+        peerName: contact.displayName,
+        myColor: 'dark',
+        status: 'playing',
+        gameState: createInitialCheckersState(),
+        seq: 0,
+        chat: [
+          {
+            id: crypto.randomUUID(),
+            sender: 'system',
+            senderName: 'Selo',
+            text: 'Partida iniciada! Você joga com as peças escuras.',
+            timestamp: Date.now(),
+          },
+        ],
+      });
+      void sendGameSyncEvent(contact.peerId, {
+        game: 'checkers',
+        gameId,
+        action: 'accept',
+        sentAt: Date.now(),
+      });
+    },
+    [sendGameSyncEvent]
+  );
+
+  const handleDeclineGameInvite = useCallback(
+    (gameId: string, peerId: string) => {
+      setPendingGameInvites((prev) => prev.filter((inv) => inv.gameId !== gameId));
+      void sendGameSyncEvent(peerId, {
+        game: 'checkers',
+        gameId,
+        action: 'decline',
+        sentAt: Date.now(),
+      });
+    },
+    [sendGameSyncEvent]
+  );
+
+  const handleCancelGameInvite = useCallback(() => {
+    const curr = gameSessionRef.current;
+    if (curr && curr.mode === 'online') {
+      void sendGameSyncEvent(curr.peerId, {
+        game: 'checkers',
+        gameId: curr.gameId,
+        action: 'close',
+        sentAt: Date.now(),
+      });
+    }
+    setGameSession(null);
+  }, [sendGameSyncEvent]);
+
+  const handleGameMove = useCallback(
+    (from: [number, number], to: [number, number]) => {
+      const curr = gameSessionRef.current;
+      if (!curr || curr.status !== 'playing') return;
+      if (curr.mode === 'online' && curr.gameState.turn !== curr.myColor) return;
+      const applied = applyCheckersMove(curr.gameState, from, to);
+      if (!applied) return;
+      const nextSeq = (curr.seq || 0) + 1;
+      setGameSession((prev) => {
+        if (!prev || prev.gameId !== curr.gameId) return prev;
+        return {
+          ...prev,
+          gameState: applied.nextState,
+          status: applied.nextState.winner ? 'finished' : 'playing',
+          seq: nextSeq,
+        };
+      });
+      if (curr.mode === 'online') {
+        void sendGameSyncEvent(curr.peerId, {
+          game: 'checkers',
+          gameId: curr.gameId,
+          action: 'move',
+          from,
+          to,
+          seq: nextSeq,
+          sentAt: Date.now(),
+        });
+      }
+    },
+    [sendGameSyncEvent]
+  );
+
+  const handleGameChat = useCallback(
+    (text: string) => {
+      const curr = gameSessionRef.current;
+      if (!curr || curr.mode !== 'online') return;
+      const clean = text.trim().slice(0, 300);
+      if (!clean) return;
+      const msgId = crypto.randomUUID();
+      const sentAt = Date.now();
+      const myName = identityRef.current?.displayName || 'Você';
+      setGameSession((prev) => {
+        if (!prev || prev.gameId !== curr.gameId) return prev;
+        return {
+          ...prev,
+          chat: [
+            ...prev.chat,
+            {
+              id: msgId,
+              sender: 'me' as const,
+              senderName: myName,
+              text: clean,
+              timestamp: sentAt,
+            },
+          ].slice(-120),
+        };
+      });
+      void sendGameSyncEvent(curr.peerId, {
+        game: 'checkers',
+        gameId: curr.gameId,
+        action: 'chat',
+        text: clean,
+        msgId,
+        sentAt,
+      });
+    },
+    [sendGameSyncEvent]
+  );
+
+  const handleGameResign = useCallback(() => {
+    const curr = gameSessionRef.current;
+    if (!curr || curr.status !== 'playing') return;
+    const winnerColor = curr.myColor === 'light' ? 'dark' : 'light';
+    setGameSession((prev) => {
+      if (!prev || prev.gameId !== curr.gameId) return prev;
+      return {
+        ...prev,
+        status: 'finished',
+        gameState: {
+          ...prev.gameState,
+          winner: winnerColor,
+          winReason: 'resign',
+        },
+        chat: [
+          ...prev.chat,
+          {
+            id: crypto.randomUUID(),
+            sender: 'system' as const,
+            senderName: 'Selo',
+            text: 'Você desistiu da partida.',
+            timestamp: Date.now(),
+          },
+        ].slice(-120),
+      };
+    });
+    if (curr.mode === 'online') {
+      void sendGameSyncEvent(curr.peerId, {
+        game: 'checkers',
+        gameId: curr.gameId,
+        action: 'resign',
+        sentAt: Date.now(),
+      });
+    }
+  }, [sendGameSyncEvent]);
+
+  const handleGameRematch = useCallback(() => {
+    const curr = gameSessionRef.current;
+    if (!curr) return;
+    if (curr.mode === 'local') {
+      setGameSession((prev) => {
+        if (!prev || prev.gameId !== curr.gameId) return prev;
+        return {
+          ...prev,
+          status: 'playing',
+          gameState: createInitialCheckersState(),
+          seq: 0,
+        };
+      });
+      return;
+    }
+    const nextColor = curr.myColor === 'light' ? 'dark' : 'light';
+    setGameSession((prev) => {
+      if (!prev || prev.gameId !== curr.gameId) return prev;
+      return {
+        ...prev,
+        myColor: nextColor,
+        status: 'playing',
+        gameState: createInitialCheckersState(),
+        seq: 0,
+        chat: [
+          ...prev.chat,
+          {
+            id: crypto.randomUUID(),
+            sender: 'system' as const,
+            senderName: 'Selo',
+            text: `Revanche iniciada! Você agora joga com as ${nextColor === 'light' ? 'claras' : 'escuras'}.`,
+            timestamp: Date.now(),
+          },
+        ].slice(-120),
+      };
+    });
+    void sendGameSyncEvent(curr.peerId, {
+      game: 'checkers',
+      gameId: curr.gameId,
+      action: 'rematch',
+      sentAt: Date.now(),
+    });
+  }, [sendGameSyncEvent]);
+
+  const handleLeaveGame = useCallback(() => {
+    const curr = gameSessionRef.current;
+    if (curr && curr.mode === 'online') {
+      void sendGameSyncEvent(curr.peerId, {
+        game: 'checkers',
+        gameId: curr.gameId,
+        action: 'close',
+        sentAt: Date.now(),
+      });
+    }
+    setGameSession(null);
+  }, [sendGameSyncEvent]);
+
   const cleanupAudioRecorder = useCallback(() => {
     if (recordingTimerRef.current !== null) {
       window.clearInterval(recordingTimerRef.current);
@@ -3321,8 +3859,9 @@ export default function App() {
       .join(', ')}${matched.length > 3 ? '...' : ''})`;
   }, [selectedPeerIdsForPulse, activeContact, contacts]);
 
-  const handleStartVoiceCall = async () => {
-    if (!identity || !activeContact || activeCallRef.current) return;
+  const handleStartVoiceCall = async (targetContactOverride?: Contact) => {
+    const targetContact = targetContactOverride || activeContact;
+    if (!identity || !targetContact || activeCallRef.current) return;
     if (connectionState !== 'connected') {
       setComposerError('Conecte-se à Rede Local para fazer ligação de voz criptografada.');
       return;
@@ -3375,11 +3914,11 @@ export default function App() {
       }
 
       const callId = crypto.randomUUID();
-      const targetPeerId = activeContact.peerId;
-      const targetRoutingId = activeContact.theirAliasId || activeContact.peerId;
+      const targetPeerId = targetContact.peerId;
+      const targetRoutingId = targetContact.theirAliasId || targetContact.peerId;
       const fallbackRoutingId = targetRoutingId !== targetPeerId ? targetPeerId : undefined;
-      const fromAlias = activeContact.myLocalIdentity?.peerId;
-      const targetName = activeContact.displayName;
+      const fromAlias = targetContact.myLocalIdentity?.peerId;
+      const targetName = targetContact.displayName;
       activeCallRef.current = {
         callId,
         peerId: targetPeerId,
@@ -3686,6 +4225,10 @@ export default function App() {
         delete next[peerId];
         return next;
       });
+      setPendingGameInvites((prev) => prev.filter((inv) => inv.peerId !== peerId));
+      if (gameSessionRef.current?.mode === 'online' && gameSessionRef.current?.peerId === peerId) {
+        setGameSession(null);
+      }
       if (selectedPeerIdRef.current === peerId) {
         setSelectedPeerId(null);
       }
@@ -3741,6 +4284,9 @@ export default function App() {
     setIsAppLocked(false);
     setIsMultiSelectPulseMode(false);
     setSelectedPeerIdsForPulse([]);
+    setShowGamesModal(false);
+    setGameSession(null);
+    setPendingGameInvites([]);
     setShowWipeConfirm(false);
   };
 
@@ -3766,6 +4312,9 @@ export default function App() {
     setPinConfig(null);
     setIsMultiSelectPulseMode(false);
     setSelectedPeerIdsForPulse([]);
+    setShowGamesModal(false);
+    setGameSession(null);
+    setPendingGameInvites([]);
     setShowWipeConfirm(false);
 
     // Create a harmless decoy identity and innocuous conversation immediately
@@ -4262,6 +4811,26 @@ export default function App() {
               </div>
 
               <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setShowGamesModal(true)}
+                  title="Sandbox de Jogos (Damas online com chat e voz)"
+                  aria-label="Abrir Sandbox de Jogos"
+                  className={`relative h-9 w-9 inline-flex items-center justify-center rounded-xl border transition-colors cursor-pointer ${
+                    showGamesModal || gameSession?.status === 'playing'
+                      ? 'border-teal-600 bg-teal-700 text-white shadow-xs'
+                      : pendingGameInvites.length > 0
+                      ? 'border-amber-400 bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300'
+                      : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700'
+                  }`}
+                >
+                  <Gamepad2 className="w-4 h-4" />
+                  {pendingGameInvites.length > 0 && (
+                    <span className="absolute -top-1 -right-1 h-4 min-w-4 px-1 rounded-full bg-amber-500 text-[10px] font-bold text-slate-950 flex items-center justify-center tabular-nums">
+                      {pendingGameInvites.length}
+                    </span>
+                  )}
+                </button>
                 <button
                   type="button"
                   onClick={() => {
@@ -5629,6 +6198,39 @@ export default function App() {
           onSendPulse={handleSendTactilePulse}
           onRecipientPhotoChanged={setRecipientSecretPhoto}
           onClose={() => setShowTactileModal(false)}
+        />
+      )}
+
+      {showGamesModal && (
+        <GamesSandboxModal
+          myName={identity.displayName}
+          contacts={contacts}
+          onlinePeers={onlinePeers}
+          relayConnected={connectionState === 'connected'}
+          session={gameSession}
+          pendingInvites={pendingGameInvites}
+          callState={callState}
+          callDurationSec={callDurationSec}
+          onInviteContact={handleInviteToGame}
+          onStartLocalMatch={handleStartLocalCheckers}
+          onAcceptInvite={handleAcceptGameInvite}
+          onDeclineInvite={handleDeclineGameInvite}
+          onCancelInvite={handleCancelGameInvite}
+          onMakeMove={handleGameMove}
+          onSendChat={handleGameChat}
+          onResign={handleGameResign}
+          onRematch={handleGameRematch}
+          onLeaveMatch={handleLeaveGame}
+          onStartVoiceCall={(contact) => {
+            void handleStartVoiceCall(contact);
+          }}
+          onAcceptVoiceCall={() => {
+            void handleAcceptVoiceCall();
+          }}
+          onRejectVoiceCall={handleRejectVoiceCall}
+          onHangupVoiceCall={handleHangupVoiceCall}
+          onToggleCallMute={handleToggleCallMute}
+          onClose={() => setShowGamesModal(false)}
         />
       )}
 

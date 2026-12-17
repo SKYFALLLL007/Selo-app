@@ -1,5 +1,7 @@
 import type {
   ControlSyncEvent,
+  GameSyncAction,
+  GameSyncEvent,
   MessageAttachmentMeta,
   YouTubeSyncAction,
   YouTubeSyncEvent,
@@ -14,6 +16,7 @@ const KIND_FILE = 0x01;
 const KIND_YOUTUBE = 0x02;
 const KIND_CONTROL = 0x03;
 const KIND_PADDED = 0x04;
+const KIND_GAME = 0x05;
 
 export const MAX_ATTACHMENT_BYTES = 4 * 1024 * 1024; // 4 MB raw file max
 
@@ -234,11 +237,72 @@ function sanitizeTactilePattern(raw: unknown): number[] {
   return out;
 }
 
+const VALID_GAME_ACTIONS = new Set<GameSyncAction>([
+  'invite',
+  'accept',
+  'decline',
+  'move',
+  'chat',
+  'resign',
+  'rematch',
+  'close',
+]);
+
+function isBoardCoord(val: unknown): val is [number, number] {
+  return (
+    Array.isArray(val) &&
+    val.length === 2 &&
+    typeof val[0] === 'number' &&
+    typeof val[1] === 'number' &&
+    Number.isInteger(val[0]) &&
+    Number.isInteger(val[1]) &&
+    val[0] >= 0 &&
+    val[0] <= 7 &&
+    val[1] >= 0 &&
+    val[1] <= 7
+  );
+}
+
+export function encodeGameWirePayload(event: GameSyncEvent): Uint8Array {
+  const cleanGameId = String(event.gameId || '')
+    .replace(/[^a-zA-Z0-9_-]/g, '')
+    .slice(0, 64);
+  if (!cleanGameId) {
+    throw new Error('ID da partida inválido.');
+  }
+
+  const clean: GameSyncEvent = {
+    game: 'checkers',
+    gameId: cleanGameId,
+    action: event.action,
+    sentAt: Number.isFinite(event.sentAt) ? event.sentAt : Date.now(),
+    ...(isBoardCoord(event.from) ? { from: [event.from[0], event.from[1]] } : {}),
+    ...(isBoardCoord(event.to) ? { to: [event.to[0], event.to[1]] } : {}),
+    ...(typeof event.seq === 'number' && Number.isInteger(event.seq) && event.seq >= 0
+      ? { seq: event.seq }
+      : {}),
+    ...(typeof event.text === 'string' && event.text.trim()
+      ? { text: event.text.trim().slice(0, 300) }
+      : {}),
+    ...(typeof event.msgId === 'string' && event.msgId.trim()
+      ? { msgId: event.msgId.trim().slice(0, 64) }
+      : {}),
+  };
+
+  const jsonBytes = encoder.encode(JSON.stringify(clean));
+  const out = new Uint8Array(6 + jsonBytes.length);
+  out.set(WIRE_MAGIC, 0);
+  out[5] = KIND_GAME;
+  out.set(jsonBytes, 6);
+  return out;
+}
+
 export type DecodedWirePayload =
   | { kind: 'text'; text: string }
   | { kind: 'file'; meta: MessageAttachmentMeta; fileBytes: Uint8Array }
   | { kind: 'youtube'; event: YouTubeSyncEvent }
-  | { kind: 'control'; event: ControlSyncEvent };
+  | { kind: 'control'; event: ControlSyncEvent }
+  | { kind: 'game'; event: GameSyncEvent };
 
 const VALID_YT_ACTIONS = new Set<YouTubeSyncAction>(['load', 'play', 'pause', 'seek', 'close']);
 
@@ -392,6 +456,44 @@ export function decodeWirePayload(bytes: Uint8Array): DecodedWirePayload {
     }
 
     throw new Error('Evento de controle inválido.');
+  }
+
+  if (kind === KIND_GAME) {
+    const rawJson = JSON.parse(decoder.decode(bytes.subarray(6))) as Record<string, unknown>;
+    const action = rawJson.action as GameSyncAction;
+    if (rawJson.game !== 'checkers' || !VALID_GAME_ACTIONS.has(action)) {
+      throw new Error('Evento de jogo inválido.');
+    }
+    const gameId =
+      typeof rawJson.gameId === 'string'
+        ? rawJson.gameId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64)
+        : '';
+    if (!gameId) {
+      throw new Error('ID de partida inválido.');
+    }
+    const sentAt =
+      typeof rawJson.sentAt === 'number' && Number.isFinite(rawJson.sentAt)
+        ? rawJson.sentAt
+        : Date.now();
+
+    const event: GameSyncEvent = {
+      game: 'checkers',
+      gameId,
+      action,
+      sentAt,
+      ...(isBoardCoord(rawJson.from) ? { from: [rawJson.from[0], rawJson.from[1]] } : {}),
+      ...(isBoardCoord(rawJson.to) ? { to: [rawJson.to[0], rawJson.to[1]] } : {}),
+      ...(typeof rawJson.seq === 'number' && Number.isInteger(rawJson.seq) && rawJson.seq >= 0
+        ? { seq: rawJson.seq }
+        : {}),
+      ...(typeof rawJson.text === 'string' && rawJson.text.trim()
+        ? { text: rawJson.text.trim().slice(0, 300) }
+        : {}),
+      ...(typeof rawJson.msgId === 'string' && rawJson.msgId.trim()
+        ? { msgId: rawJson.msgId.trim().slice(0, 64) }
+        : {}),
+    };
+    return { kind: 'game', event };
   }
 
   throw new Error('Tipo de pacote desconhecido.');
