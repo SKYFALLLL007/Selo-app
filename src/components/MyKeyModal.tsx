@@ -9,7 +9,6 @@ import {
 } from '../lib/crypto';
 import type { PendingAliasRecord, UserIdentity } from '../types';
 import { QRCodeView } from './QRCodeView';
-import { PWAInstallButton } from './PWAInstallButton';
 
 interface MyKeyModalProps {
   identity: UserIdentity;
@@ -322,8 +321,6 @@ export const MyKeyPanel: React.FC<MyKeyModalProps> = ({
           </div>
         )}
       </div>
-
-      <PWAInstallButton />
     </div>
   );
 };

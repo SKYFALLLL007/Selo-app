@@ -17,6 +17,7 @@ import {
   ShieldAlert,
   Smartphone,
   Sun,
+  Trash2,
   Type,
   UserX,
   Volume2,
@@ -92,6 +93,7 @@ interface SettingsModalProps {
   apkUpdateStatus?: ApkUpdateStatusDetail | null;
   checkingUpdates?: boolean;
   onCheckUpdates?: () => void;
+  onWipeAllLocalData?: () => void;
   onClose: () => void;
 }
 
@@ -116,8 +118,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   apkUpdateStatus = null,
   checkingUpdates = false,
   onCheckUpdates,
+  onWipeAllLocalData,
   onClose,
 }) => {
+  const [confirmingWipe, setConfirmingWipe] = useState(false);
   const [pinMode, setPinMode] = useState<'idle' | 'setup' | 'disable' | 'duress-setup' | 'duress-disable'>('idle');
   const [currentPin, setCurrentPin] = useState('');
   const [newPin, setNewPin] = useState('');
@@ -329,6 +333,55 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           >
             <X className="w-5 h-5" />
           </button>
+        </div>
+
+        {/* Wipe Local Keys & History */}
+        <div className="rounded-2xl border border-red-200 dark:border-red-900/60 bg-red-50/60 dark:bg-red-950/25 p-3.5 sm:p-4 space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="flex items-center gap-2 text-sm font-semibold text-red-900 dark:text-red-200">
+              <Trash2 className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0" />
+              <span>Apagar Chaves e Histórico Local</span>
+            </span>
+          </div>
+          <p className="text-xs text-red-700/90 dark:text-red-300/80 leading-relaxed">
+            Apaga permanentemente sua identidade, chaves criptográficas, contatos e mensagens deste aparelho para você começar do zero.
+          </p>
+          {!confirmingWipe ? (
+            <button
+              type="button"
+              onClick={() => setConfirmingWipe(true)}
+              className="w-full min-h-[42px] inline-flex items-center justify-center gap-2 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs sm:text-sm font-semibold px-4 py-2 transition-colors cursor-pointer"
+            >
+              <Trash2 className="w-4 h-4 shrink-0" />
+              <span>Apagar Chaves e Histórico Local</span>
+            </button>
+          ) : (
+            <div className="space-y-2 pt-1">
+              <p className="text-xs font-semibold text-red-900 dark:text-red-100">
+                Tem certeza? Esta ação apagará tudo deste dispositivo e não pode ser desfeita.
+              </p>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setConfirmingWipe(false);
+                    onWipeAllLocalData?.();
+                  }}
+                  className="flex-1 min-h-[42px] inline-flex items-center justify-center gap-1.5 rounded-xl bg-red-700 hover:bg-red-800 text-white text-xs sm:text-sm font-bold px-3 py-2 cursor-pointer transition-colors"
+                >
+                  <Trash2 className="w-4 h-4 shrink-0" />
+                  <span>Sim, Apagar Tudo</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmingWipe(false)}
+                  className="min-h-[42px] inline-flex items-center justify-center rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs sm:text-sm font-medium px-4 py-2 cursor-pointer transition-colors"
+                >
+                  Cancelar
+                </button>
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Theme Mode */}

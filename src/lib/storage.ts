@@ -151,16 +151,26 @@ export function saveRevokedPeers(peerIds: string[]): void {
 }
 
 export function wipeAllLocalData(): void {
-  localStorage.removeItem(IDENTITY_KEY);
-  localStorage.removeItem(CONTACTS_KEY);
-  localStorage.removeItem(MESSAGES_KEY);
-  localStorage.removeItem(OUTBOX_KEY);
-  localStorage.removeItem(OUTBOX_HANDSHAKES_KEY);
-  localStorage.removeItem(SEARCHABLE_KEY);
-  localStorage.removeItem(PENDING_ALIASES_KEY);
-  localStorage.removeItem(REVOKED_PEERS_KEY);
-  localStorage.removeItem('selo_notifications_enabled_v1');
-  localStorage.removeItem('selo_blind_push_enabled_v1');
-  localStorage.removeItem('selo_pin_lock_v1');
+  try {
+    localStorage.clear();
+  } catch {
+    localStorage.removeItem(IDENTITY_KEY);
+    localStorage.removeItem(CONTACTS_KEY);
+    localStorage.removeItem(MESSAGES_KEY);
+    localStorage.removeItem(OUTBOX_KEY);
+    localStorage.removeItem(OUTBOX_HANDSHAKES_KEY);
+    localStorage.removeItem(SEARCHABLE_KEY);
+    localStorage.removeItem(PENDING_ALIASES_KEY);
+    localStorage.removeItem(REVOKED_PEERS_KEY);
+    localStorage.removeItem('selo_notifications_enabled_v1');
+    localStorage.removeItem('selo_blind_push_enabled_v1');
+    localStorage.removeItem('selo_pin_lock_v1');
+  }
+  try {
+    sessionStorage.clear();
+  } catch {
+    // Ignore storage errors
+  }
   void clearAllAttachments();
 }
+

@@ -204,7 +204,6 @@ import { OfflineIndicator } from './components/OfflineIndicator';
 import { PacketExportModal, type ExportModalTab } from './components/PacketExportModal';
 import { PinLockScreen } from './components/PinLockScreen';
 import { ProtectionSeal } from './components/ProtectionSeal';
-import { PWAInstallButton } from './components/PWAInstallButton';
 import { SafetyVerifyModal } from './components/SafetyVerifyModal';
 import { SettingsModal } from './components/SettingsModal';
 import {
@@ -4899,8 +4898,6 @@ export default function App() {
             <p>· Troque pacotes cifrados offline (<span className="font-mono">.msg</span>) ou converse e ligue pela rede Wi-Fi local.</p>
           </div>
 
-          <PWAInstallButton />
-
           {!isNativeCapacitorRuntime() && (
             <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/70 p-3.5 space-y-2.5">
               <div className="flex items-center justify-between gap-2">
@@ -4960,6 +4957,7 @@ export default function App() {
             apkUpdateStatus={apkUpdateStatus}
             checkingUpdates={checkingUpdates}
             onCheckUpdates={() => void handleCheckUpdates()}
+            onWipeAllLocalData={handleWipeAll}
             onClose={() => setShowSettingsModal(false)}
           />
         )}
@@ -5577,9 +5575,8 @@ export default function App() {
             )}
           </div>
 
-          {/* Sidebar Footer: PWA Install + Lock Now + Panic Wipe */}
+          {/* Sidebar Footer: Lock Now + Panic Wipe */}
           <div className="p-3 border-t border-slate-200 dark:border-slate-800 space-y-2 pb-20 md:pb-3">
-            <PWAInstallButton compact />
             {pinConfig?.enabled && (
               <button
                 type="button"
@@ -5996,24 +5993,6 @@ export default function App() {
                               }`}
                             >
                               {viewOnceDraft ? '1x Ativa' : 'Off'}
-                            </span>
-                          </button>
-
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setShowChatManageMenu(false);
-                              setShowDisappearMenu(false);
-                              setShowTactileModal(true);
-                            }}
-                            className="w-full min-h-[38px] flex items-center justify-between gap-2.5 rounded-xl px-3 py-2 text-xs sm:text-sm font-medium text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer text-left"
-                          >
-                            <span className="flex items-center gap-2.5 min-w-0">
-                              <Waves className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
-                              <span className="truncate">Pulso Tátil</span>
-                            </span>
-                            <span className="text-[11px] font-semibold text-teal-700 dark:text-teal-400 shrink-0">
-                              Sem rastro
                             </span>
                           </button>
 
@@ -6556,6 +6535,7 @@ export default function App() {
           apkUpdateStatus={apkUpdateStatus}
           checkingUpdates={checkingUpdates}
           onCheckUpdates={() => void handleCheckUpdates()}
+          onWipeAllLocalData={handleWipeAll}
           onClose={() => setShowSettingsModal(false)}
         />
       )}
