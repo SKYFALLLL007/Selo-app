@@ -81,18 +81,26 @@ import {
 } from './lib/livePulseCrypto';
 import { sanitizeFileMetadata } from './lib/metadataSanitizer';
 import {
+  addNativeVoiceCallIceCandidate,
   disableBlindPush,
   enableAndSyncBlindPush,
+  endNativeVoiceCall,
+  ensureNativeRecordAudioPermission,
   getNotificationPermission,
+  handleNativeVoiceCallAnswer,
   hasNativeAndroidNotifications,
+  hasNativeVoiceEngine,
   isBlindPushSupported,
   loadBlindPushEnabled,
   resetNativePendingBadge,
   reassertNativeVoiceCallAudioRouting,
   setNativeVoiceCallAudioMode,
+  setNativeVoiceCallMuted,
   setNativeVoiceCallSpeakerphone,
   showSeloNotification,
+  startNativeVoiceCall,
   syncBlindPushTargets,
+  type NativeVoiceCallEvent,
   type SeloNotificationPermission,
 } from './lib/notifications';
 import {
@@ -418,6 +426,13 @@ export default function App() {
   const getRelayBufferedAmountRef = useRef<() => number>(() => 0);
   const callMutedRef = useRef<boolean>(false);
   const acceptingCallIdRef = useRef<string | null>(null);
+  const nativeVoiceCallIdRef = useRef<string | null>(null);
+  const nativeCallRoutingRef = useRef<{
+    callId: string;
+    toTargetId: string;
+    fallbackToTargetId?: string;
+    fromAliasId?: string;
+  } | null>(null);
   const activeCallRef = useRef<{
     callId: string;
     peerId: string;
@@ -1822,6 +1837,11 @@ export default function App() {
     acceptingCallIdRef.current = null;
     relayActiveCallIdRef.current = null;
     relayInitPromiseRef.current = null;
+    if (nativeVoiceCallIdRef.current) {
+      endNativeVoiceCall(nativeVoiceCallIdRef.current);
+      nativeVoiceCallIdRef.current = null;
+    }
+    nativeCallRoutingRef.current = null;
     callMutedRef.current = false;
     setIsSpeakerOn(false);
     setNativeVoiceCallAudioMode(false);
@@ -1859,12 +1879,20 @@ export default function App() {
         return;
       }
 
+      const wasNativeEngine = nativeVoiceCallIdRef.current === callId;
+      if (wasNativeEngine) {
+        endNativeVoiceCall(callId);
+        nativeVoiceCallIdRef.current = null;
+      }
       relayActiveCallIdRef.current = callId;
       clearP2pTimers();
       closePeerConnectionSafely();
 
       const initPromise = (async () => {
         try {
+          if (wasNativeEngine) {
+            await new Promise((resolve) => window.setTimeout(resolve, 150));
+          }
           const currentIdentity = identityRef.current;
           const active = activeCallRef.current;
           if (!currentIdentity || !active || active.callId !== callId) return;
@@ -2001,6 +2029,89 @@ export default function App() {
     },
     [activateRelayFallback]
   );
+
+  useEffect(() => {
+    const onNativeCallEvent = (ev: Event) => {
+      const detail = (ev as CustomEvent<NativeVoiceCallEvent>).detail;
+      if (!detail || !detail.callId) return;
+      if (
+        activeCallRef.current?.callId !== detail.callId ||
+        nativeVoiceCallIdRef.current !== detail.callId ||
+        relayActiveCallIdRef.current === detail.callId
+      ) {
+        return;
+      }
+      const routing = nativeCallRoutingRef.current;
+      if (!routing || routing.callId !== detail.callId) return;
+
+      if (detail.type === 'offer') {
+        const ok = sendCallSignalRef.current({
+          callId: detail.callId,
+          toPeerId: routing.toTargetId,
+          fallbackToPeerId: routing.fallbackToTargetId,
+          fromAliasId: routing.fromAliasId,
+          signalType: 'call:offer',
+          sdp: detail.sdp,
+        });
+        if (!ok) {
+          cleanupVoiceCall();
+          setComposerError('Não foi possível sinalizar a chamada. Verifique a Rede Local.');
+        }
+        return;
+      }
+
+      if (detail.type === 'answer') {
+        sendCallSignalRef.current({
+          callId: detail.callId,
+          toPeerId: routing.toTargetId,
+          fallbackToPeerId: routing.fallbackToTargetId,
+          fromAliasId: routing.fromAliasId,
+          signalType: 'call:answer',
+          sdp: detail.sdp,
+        });
+        scheduleP2pFallback(detail.callId);
+        return;
+      }
+
+      if (detail.type === 'ice') {
+        sendCallSignalRef.current({
+          callId: detail.callId,
+          toPeerId: routing.toTargetId,
+          fallbackToPeerId: routing.fallbackToTargetId,
+          fromAliasId: routing.fromAliasId,
+          signalType: 'call:ice',
+          candidate: detail.candidate,
+        });
+        return;
+      }
+
+      if (detail.type === 'connected') {
+        clearP2pTimers();
+        reassertNativeVoiceCallAudioRouting();
+        activeCallRef.current.status = 'connected';
+        setCallState((prev) =>
+          prev && prev.callId === detail.callId
+            ? {
+                ...prev,
+                status: 'connected',
+                startedAt: prev.startedAt ?? Date.now(),
+                transportMode: 'p2p',
+              }
+            : prev
+        );
+        return;
+      }
+
+      if (detail.type === 'failed') {
+        void activateRelayFallback(detail.callId, true);
+      }
+    };
+
+    window.addEventListener('selo:native-call-event', onNativeCallEvent);
+    return () => {
+      window.removeEventListener('selo:native-call-event', onNativeCallEvent);
+    };
+  }, [activateRelayFallback, cleanupVoiceCall, clearP2pTimers, scheduleP2pFallback]);
 
   const fetchCallIceServers = useCallback(async (): Promise<RTCIceServer[]> => {
     const fallbackServers: RTCIceServer[] = [
@@ -2300,6 +2411,18 @@ export default function App() {
       }
 
       if (sig.signalType === 'call:answer') {
+        if (nativeVoiceCallIdRef.current === sig.callId) {
+          if (!sig.sdp || relayActiveCallIdRef.current === sig.callId) return;
+          handleNativeVoiceCallAnswer(sig.callId, sig.sdp);
+          if (activeCallRef.current?.callId === sig.callId) {
+            activeCallRef.current.status = 'connecting';
+            setCallState((prev) =>
+              prev && prev.callId === sig.callId ? { ...prev, status: 'connecting' } : prev
+            );
+            scheduleP2pFallback(sig.callId);
+          }
+          return;
+        }
         const pc = pcRef.current;
         if (!pc || !sig.sdp || relayActiveCallIdRef.current === sig.callId) return;
         try {
@@ -2324,6 +2447,10 @@ export default function App() {
 
       if (sig.signalType === 'call:ice' && sig.candidate) {
         if (relayActiveCallIdRef.current === sig.callId) return;
+        if (nativeVoiceCallIdRef.current === sig.callId) {
+          addNativeVoiceCallIceCandidate(sig.callId, sig.candidate);
+          return;
+        }
         const pc = pcRef.current;
         if (pc && pc.remoteDescription) {
           await pc.addIceCandidate(sig.candidate).catch(() => {});
@@ -4066,7 +4193,13 @@ export default function App() {
       setComposerError('Conecte-se à Rede Local para fazer ligação de voz criptografada.');
       return;
     }
-    if (!navigator.mediaDevices?.getUserMedia || typeof RTCPeerConnection === 'undefined') {
+
+    const useNativeEngine =
+      hasNativeVoiceEngine() && (appearanceRef.current.voiceMask ?? 'off') === 'off';
+    const hasWebRtcFallback =
+      Boolean(navigator.mediaDevices?.getUserMedia) && typeof RTCPeerConnection !== 'undefined';
+
+    if (!useNativeEngine && !hasWebRtcFallback) {
       setComposerError('Seu navegador não suporta ligações de voz WebRTC.');
       return;
     }
@@ -4075,6 +4208,64 @@ export default function App() {
     void remoteAudioRef.current?.play().catch(() => {});
 
     try {
+      if (useNativeEngine) {
+        const [micOk, iceServers] = await Promise.all([
+          ensureNativeRecordAudioPermission(),
+          fetchCallIceServers(),
+        ]);
+        if (activeCallRef.current) return;
+        if (!micOk) {
+          setComposerError('Permita o uso do microfone nas configurações para fazer ligações.');
+          return;
+        }
+
+        const callId = crypto.randomUUID();
+        const targetPeerId = targetContact.peerId;
+        const targetRoutingId = targetContact.theirAliasId || targetContact.peerId;
+        const fallbackRoutingId = targetRoutingId !== targetPeerId ? targetPeerId : undefined;
+        const fromAlias = targetContact.myLocalIdentity?.peerId;
+        const targetName = targetContact.displayName;
+
+        pendingIceRef.current = [];
+        callMutedRef.current = false;
+        setIsSpeakerOn(false);
+        activeCallRef.current = {
+          callId,
+          peerId: targetPeerId,
+          peerName: targetName,
+          status: 'outgoing',
+        };
+        setCallState({
+          callId,
+          peerId: targetPeerId,
+          peerName: targetName,
+          status: 'outgoing',
+          startedAt: null,
+          isMuted: false,
+        });
+        nativeVoiceCallIdRef.current = callId;
+        nativeCallRoutingRef.current = {
+          callId,
+          toTargetId: targetRoutingId,
+          fallbackToTargetId: fallbackRoutingId,
+          fromAliasId: fromAlias,
+        };
+
+        const started = startNativeVoiceCall(callId, true, '', iceServers);
+        if (started) {
+          return;
+        }
+
+        nativeVoiceCallIdRef.current = null;
+        nativeCallRoutingRef.current = null;
+        activeCallRef.current = null;
+        setCallState(null);
+        if (!hasWebRtcFallback) {
+          setComposerError('Não foi possível iniciar o motor nativo de voz.');
+          return;
+        }
+      }
+
       // Ativa MODE_IN_COMMUNICATION e fone de ouvido antes de abrir o microfone para o AEC de hardware acoplar corretamente
       setNativeVoiceCallAudioMode(true);
       setIsSpeakerOn(false);
@@ -4170,7 +4361,13 @@ export default function App() {
     const active = activeCallRef.current;
     if (!active || active.status !== 'incoming' || !active.remoteOfferSdp) return;
     if (acceptingCallIdRef.current === active.callId) return;
-    if (!navigator.mediaDevices?.getUserMedia || typeof RTCPeerConnection === 'undefined') {
+
+    const useNativeEngine =
+      hasNativeVoiceEngine() && (appearanceRef.current.voiceMask ?? 'off') === 'off';
+    const hasWebRtcFallback =
+      Boolean(navigator.mediaDevices?.getUserMedia) && typeof RTCPeerConnection !== 'undefined';
+
+    if (!useNativeEngine && !hasWebRtcFallback) {
       cleanupVoiceCall();
       setComposerError('Seu navegador não suporta ligações de voz WebRTC.');
       return;
@@ -4186,6 +4383,58 @@ export default function App() {
     void remoteAudioRef.current?.play().catch(() => {});
 
     try {
+      if (useNativeEngine) {
+        const [micOk, iceServers] = await Promise.all([
+          ensureNativeRecordAudioPermission(),
+          fetchCallIceServers(),
+        ]);
+        if (activeCallRef.current?.callId !== active.callId) return;
+        if (!micOk) {
+          throw new Error('mic_permission_denied');
+        }
+
+        callMutedRef.current = false;
+        setIsSpeakerOn(false);
+        active.status = 'connecting';
+        setCallState((prev) =>
+          prev && prev.callId === active.callId ? { ...prev, status: 'connecting' } : prev
+        );
+        nativeVoiceCallIdRef.current = active.callId;
+        nativeCallRoutingRef.current = {
+          callId: active.callId,
+          toTargetId: targetRoutingId,
+          fallbackToTargetId: fallbackRoutingId,
+          fromAliasId: fromAlias,
+        };
+
+        const started = startNativeVoiceCall(
+          active.callId,
+          false,
+          active.remoteOfferSdp,
+          iceServers
+        );
+        if (started) {
+          const queued = pendingIceRef.current;
+          pendingIceRef.current = [];
+          for (const candidate of queued) {
+            if (candidate.candidate) {
+              addNativeVoiceCallIceCandidate(active.callId, {
+                candidate: candidate.candidate,
+                sdpMid: candidate.sdpMid ?? null,
+                sdpMLineIndex: candidate.sdpMLineIndex ?? null,
+              });
+            }
+          }
+          return;
+        }
+
+        nativeVoiceCallIdRef.current = null;
+        nativeCallRoutingRef.current = null;
+        if (!hasWebRtcFallback) {
+          throw new Error('native_engine_start_failed');
+        }
+      }
+
       setNativeVoiceCallAudioMode(true);
       setIsSpeakerOn(false);
       const [rawStream, iceServers] = await Promise.all([
@@ -4312,6 +4561,9 @@ export default function App() {
   const handleToggleCallMute = () => {
     const nextMuted = !(callState?.isMuted ?? false);
     callMutedRef.current = nextMuted;
+    if (nativeVoiceCallIdRef.current) {
+      setNativeVoiceCallMuted(nextMuted);
+    }
     const stream = localCallStreamRef.current;
     if (stream) {
       stream.getAudioTracks().forEach((track) => {

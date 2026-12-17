@@ -1144,11 +1144,10 @@ async function startServer() {
     return { ok: true, displayName };
   }
 
-  function writeRelayStateSync() {
-    if (persistTimer) {
-      clearTimeout(persistTimer);
-      persistTimer = null;
-    }
+  let isAsyncPersistRunning = false;
+  let pendingAsyncPersist = false;
+
+  function buildRelayStateJson(): string {
     const payload: PersistedRelayState = {
       v: 2,
       directory: Array.from(directory.entries()),
@@ -1162,7 +1161,15 @@ async function startServer() {
         Array.from(map.entries()),
       ]),
     };
-    const json = JSON.stringify(payload);
+    return JSON.stringify(payload);
+  }
+
+  function writeRelayStateSync() {
+    if (persistTimer) {
+      clearTimeout(persistTimer);
+      persistTimer = null;
+    }
+    const json = buildRelayStateJson();
     for (const candidate of [activeStateFile, STATE_FILE_FALLBACK]) {
       try {
         const tmpFile = `${candidate}.tmp`;
@@ -1176,12 +1183,40 @@ async function startServer() {
     }
   }
 
+  async function writeRelayStateAsync() {
+    if (isAsyncPersistRunning) {
+      pendingAsyncPersist = true;
+      return;
+    }
+    isAsyncPersistRunning = true;
+    try {
+      const json = buildRelayStateJson();
+      for (const candidate of [activeStateFile, STATE_FILE_FALLBACK]) {
+        try {
+          const tmpFile = `${candidate}.tmp`;
+          await fs.promises.writeFile(tmpFile, json, { encoding: 'utf8', mode: 0o600 });
+          await fs.promises.rename(tmpFile, candidate);
+          activeStateFile = candidate;
+          return;
+        } catch {
+          // Try fallback path
+        }
+      }
+    } finally {
+      isAsyncPersistRunning = false;
+      if (pendingAsyncPersist) {
+        pendingAsyncPersist = false;
+        schedulePersistState();
+      }
+    }
+  }
+
   function schedulePersistState() {
     if (persistTimer) return;
     persistTimer = setTimeout(() => {
       persistTimer = null;
-      writeRelayStateSync();
-    }, 350);
+      void writeRelayStateAsync();
+    }, 500);
     persistTimer.unref();
   }
 
@@ -1836,8 +1871,24 @@ async function startServer() {
     }
   }
 
+  const VALID_CALL_SIGNALS = new Set([
+    'call:offer',
+    'call:answer',
+    'call:ice',
+    'call:hangup',
+    'call:reject',
+    'call:busy',
+    'call:relay-fallback',
+    'call:audio',
+  ]);
+  const MAX_CALL_AUDIO_RELAY_BUFFERED_BYTES = 24_000;
+
   wss.on('connection', (ws, req) => {
     req.socket?.setNoDelay?.(true);
+    req.socket?.setKeepAlive?.(true, 15_000);
+    ws.on('error', () => {
+      // Prevent unhandled socket error crashes on abrupt mobile disconnects
+    });
     ws.on('message', (rawData) => {
       let msg: Record<string, unknown>;
       try {
@@ -2355,16 +2406,6 @@ async function startServer() {
       }
 
       if (type === 'relay:call') {
-        const VALID_CALL_SIGNALS = new Set([
-          'call:offer',
-          'call:answer',
-          'call:ice',
-          'call:hangup',
-          'call:reject',
-          'call:busy',
-          'call:relay-fallback',
-          'call:audio',
-        ]);
         const signalType = msg.signalType;
         if (
           !isValidPeerId(msg.toPeerId) ||
@@ -2471,6 +2512,11 @@ async function startServer() {
               });
             }
           }
+          return;
+        }
+
+        if (signalType === 'call:audio' && targetWs.bufferedAmount > MAX_CALL_AUDIO_RELAY_BUFFERED_BYTES) {
+          // Drop stale real-time audio packets instead of building a multi-second TCP backlog
           return;
         }
 

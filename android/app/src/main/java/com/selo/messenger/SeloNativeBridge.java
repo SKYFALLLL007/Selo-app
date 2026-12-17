@@ -28,10 +28,12 @@ import org.json.JSONObject;
 
 public class SeloNativeBridge {
     public static final int REQ_POST_NOTIFICATIONS = 9042;
+    public static final int REQ_RECORD_AUDIO = 9044;
     public static volatile boolean isForegroundActive = true;
 
     private final MainActivity activity;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final SeloNativeVoiceEngine nativeVoiceEngine;
     private AudioFocusRequest voiceCallFocusRequest;
     private volatile boolean voiceCallActive = false;
     private volatile boolean desiredSpeakerOn = false;
@@ -45,6 +47,7 @@ public class SeloNativeBridge {
 
     public SeloNativeBridge(MainActivity activity) {
         this.activity = activity;
+        this.nativeVoiceEngine = new SeloNativeVoiceEngine(activity, this);
     }
 
     public static void ensureBackgroundWorkersIfEnabled(Context ctx) {
@@ -472,6 +475,98 @@ public class SeloNativeBridge {
             } catch (Throwable ignored) {
             }
         });
+    }
+
+    @JavascriptInterface
+    public boolean hasRecordAudioPermission() {
+        try {
+            return ContextCompat.checkSelfPermission(activity, Manifest.permission.RECORD_AUDIO)
+                == PackageManager.PERMISSION_GRANTED;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    @JavascriptInterface
+    public void requestRecordAudioPermission() {
+        try {
+            activity.runOnUiThread(() -> {
+                try {
+                    if (ContextCompat.checkSelfPermission(activity, Manifest.permission.RECORD_AUDIO)
+                        == PackageManager.PERMISSION_GRANTED) {
+                        activity.dispatchAudioPermissionResult("granted");
+                        return;
+                    }
+                    ActivityCompat.requestPermissions(
+                        activity,
+                        new String[] { Manifest.permission.RECORD_AUDIO },
+                        REQ_RECORD_AUDIO
+                    );
+                } catch (Throwable ignored) {
+                    activity.dispatchAudioPermissionResult("denied");
+                }
+            });
+        } catch (Throwable ignored) {
+        }
+    }
+
+    @JavascriptInterface
+    public boolean isNativeVoiceEngineAvailable() {
+        return nativeVoiceEngine != null;
+    }
+
+    @JavascriptInterface
+    public boolean startNativeVoiceCall(
+        String callId,
+        boolean isOfferer,
+        String remoteOfferSdp,
+        String iceServersJson
+    ) {
+        try {
+            if (!hasRecordAudioPermission()) {
+                return false;
+            }
+            return nativeVoiceEngine.startCall(callId, isOfferer, remoteOfferSdp, iceServersJson);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    @JavascriptInterface
+    public void handleNativeVoiceCallAnswer(String callId, String answerSdp) {
+        try {
+            nativeVoiceEngine.handleAnswer(callId, answerSdp);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    @JavascriptInterface
+    public void addNativeVoiceCallIceCandidate(
+        String callId,
+        String sdpMid,
+        int sdpMLineIndex,
+        String candidateSdp
+    ) {
+        try {
+            nativeVoiceEngine.addIceCandidate(callId, sdpMid, sdpMLineIndex, candidateSdp);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    @JavascriptInterface
+    public void setNativeVoiceCallMuted(boolean muted) {
+        try {
+            nativeVoiceEngine.setMuted(muted);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    @JavascriptInterface
+    public void endNativeVoiceCall(String callId) {
+        try {
+            nativeVoiceEngine.endCall(callId);
+        } catch (Throwable ignored) {
+        }
     }
 
     @SuppressWarnings("deprecation")

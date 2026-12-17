@@ -136,6 +136,11 @@ public class MainActivity extends BridgeActivity {
             dispatchNotificationPermissionResult(granted ? "granted" : "denied");
             return;
         }
+        if (requestCode == SeloNativeBridge.REQ_RECORD_AUDIO) {
+            boolean granted = grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED;
+            dispatchAudioPermissionResult(granted ? "granted" : "denied");
+            return;
+        }
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
     }
 
@@ -147,6 +152,19 @@ public class MainActivity extends BridgeActivity {
         webView.post(() ->
             webView.evaluateJavascript(
                 "window.dispatchEvent(new CustomEvent('selo:native-notif-perm', { detail: '" + safeStatus + "' }));",
+                null
+            )
+        );
+    }
+
+    public void dispatchAudioPermissionResult(String status) {
+        if (this.bridge == null) return;
+        WebView webView = this.bridge.getWebView();
+        if (webView == null) return;
+        String safeStatus = "granted".equals(status) ? "granted" : "denied";
+        webView.post(() ->
+            webView.evaluateJavascript(
+                "window.dispatchEvent(new CustomEvent('selo:native-audio-perm', { detail: '" + safeStatus + "' }));",
                 null
             )
         );

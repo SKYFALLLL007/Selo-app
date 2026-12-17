@@ -439,7 +439,7 @@ export function useLocalRelay({
       if (isNativeHiddenWithoutCall()) return;
       const inCall = Boolean((window as unknown as { __seloActiveVoiceCall?: boolean }).__seloActiveVoiceCall);
       const now = Date.now();
-      const intervalMs = inCall ? 3500 : 15_000;
+      const intervalMs = inCall ? 5000 : 15_000;
       if (now - lastPingSentAt < intervalMs - 150) return;
       lastPingSentAt = now;
 
@@ -455,7 +455,7 @@ export function useLocalRelay({
             setConnectionState('disconnected');
             connect();
           }
-        }, inCall ? 2800 : 4000);
+        }, inCall ? 6500 : 4000);
       }
       const anonSocket = anonWsRef.current;
       if (!inCall && anonSocket && anonSocket.readyState === WebSocket.OPEN) {
