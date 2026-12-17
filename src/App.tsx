@@ -4194,12 +4194,7 @@ export default function App() {
       return;
     }
 
-    const useNativeEngine =
-      hasNativeVoiceEngine() && (appearanceRef.current.voiceMask ?? 'off') === 'off';
-    const hasWebRtcFallback =
-      Boolean(navigator.mediaDevices?.getUserMedia) && typeof RTCPeerConnection !== 'undefined';
-
-    if (!useNativeEngine && !hasWebRtcFallback) {
+    if (!navigator.mediaDevices?.getUserMedia || typeof RTCPeerConnection === 'undefined') {
       setComposerError('Seu navegador não suporta ligações de voz WebRTC.');
       return;
     }
@@ -4208,63 +4203,6 @@ export default function App() {
     void remoteAudioRef.current?.play().catch(() => {});
 
     try {
-      if (useNativeEngine) {
-        const [micOk, iceServers] = await Promise.all([
-          ensureNativeRecordAudioPermission(),
-          fetchCallIceServers(),
-        ]);
-        if (activeCallRef.current) return;
-        if (!micOk) {
-          setComposerError('Permita o uso do microfone nas configurações para fazer ligações.');
-          return;
-        }
-
-        const callId = crypto.randomUUID();
-        const targetPeerId = targetContact.peerId;
-        const targetRoutingId = targetContact.theirAliasId || targetContact.peerId;
-        const fallbackRoutingId = targetRoutingId !== targetPeerId ? targetPeerId : undefined;
-        const fromAlias = targetContact.myLocalIdentity?.peerId;
-        const targetName = targetContact.displayName;
-
-        pendingIceRef.current = [];
-        callMutedRef.current = false;
-        setIsSpeakerOn(false);
-        activeCallRef.current = {
-          callId,
-          peerId: targetPeerId,
-          peerName: targetName,
-          status: 'outgoing',
-        };
-        setCallState({
-          callId,
-          peerId: targetPeerId,
-          peerName: targetName,
-          status: 'outgoing',
-          startedAt: null,
-          isMuted: false,
-        });
-        nativeVoiceCallIdRef.current = callId;
-        nativeCallRoutingRef.current = {
-          callId,
-          toTargetId: targetRoutingId,
-          fallbackToTargetId: fallbackRoutingId,
-          fromAliasId: fromAlias,
-        };
-
-        const started = startNativeVoiceCall(callId, true, '', iceServers);
-        if (started) {
-          return;
-        }
-
-        nativeVoiceCallIdRef.current = null;
-        nativeCallRoutingRef.current = null;
-        activeCallRef.current = null;
-        setCallState(null);
-        if (!hasWebRtcFallback) {
-          setComposerError('Não foi possível iniciar o motor nativo de voz.');
-          return;
-        }
-      }
 
       // Ativa MODE_IN_COMMUNICATION e fone de ouvido antes de abrir o microfone para o AEC de hardware acoplar corretamente
       setNativeVoiceCallAudioMode(true);
@@ -4362,12 +4300,7 @@ export default function App() {
     if (!active || active.status !== 'incoming' || !active.remoteOfferSdp) return;
     if (acceptingCallIdRef.current === active.callId) return;
 
-    const useNativeEngine =
-      hasNativeVoiceEngine() && (appearanceRef.current.voiceMask ?? 'off') === 'off';
-    const hasWebRtcFallback =
-      Boolean(navigator.mediaDevices?.getUserMedia) && typeof RTCPeerConnection !== 'undefined';
-
-    if (!useNativeEngine && !hasWebRtcFallback) {
+    if (!navigator.mediaDevices?.getUserMedia || typeof RTCPeerConnection === 'undefined') {
       cleanupVoiceCall();
       setComposerError('Seu navegador não suporta ligações de voz WebRTC.');
       return;
@@ -4383,57 +4316,6 @@ export default function App() {
     void remoteAudioRef.current?.play().catch(() => {});
 
     try {
-      if (useNativeEngine) {
-        const [micOk, iceServers] = await Promise.all([
-          ensureNativeRecordAudioPermission(),
-          fetchCallIceServers(),
-        ]);
-        if (activeCallRef.current?.callId !== active.callId) return;
-        if (!micOk) {
-          throw new Error('mic_permission_denied');
-        }
-
-        callMutedRef.current = false;
-        setIsSpeakerOn(false);
-        active.status = 'connecting';
-        setCallState((prev) =>
-          prev && prev.callId === active.callId ? { ...prev, status: 'connecting' } : prev
-        );
-        nativeVoiceCallIdRef.current = active.callId;
-        nativeCallRoutingRef.current = {
-          callId: active.callId,
-          toTargetId: targetRoutingId,
-          fallbackToTargetId: fallbackRoutingId,
-          fromAliasId: fromAlias,
-        };
-
-        const started = startNativeVoiceCall(
-          active.callId,
-          false,
-          active.remoteOfferSdp,
-          iceServers
-        );
-        if (started) {
-          const queued = pendingIceRef.current;
-          pendingIceRef.current = [];
-          for (const candidate of queued) {
-            if (candidate.candidate) {
-              addNativeVoiceCallIceCandidate(active.callId, {
-                candidate: candidate.candidate,
-                sdpMid: candidate.sdpMid ?? null,
-                sdpMLineIndex: candidate.sdpMLineIndex ?? null,
-              });
-            }
-          }
-          return;
-        }
-
-        nativeVoiceCallIdRef.current = null;
-        nativeCallRoutingRef.current = null;
-        if (!hasWebRtcFallback) {
-          throw new Error('native_engine_start_failed');
-        }
-      }
 
       setNativeVoiceCallAudioMode(true);
       setIsSpeakerOn(false);
