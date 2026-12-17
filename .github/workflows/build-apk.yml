@@ -76,22 +76,37 @@ jobs:
           SELO_KEY_ALIAS: ${{ secrets.SELO_KEY_ALIAS }}
           SELO_KEY_PASSWORD: ${{ secrets.SELO_KEY_PASSWORD }}
         run: |
+          set -o pipefail
           cd android
           chmod +x gradlew
           mkdir -p out
+
+          run_gradle_release() {
+            rm -f gradle-build.log
+            if ./gradlew assembleRelease --no-daemon --stacktrace 2>&1 | tee gradle-build.log; then
+              return 0
+            fi
+            echo "Primeira tentativa do Gradle falhou; limpando cache incremental e tentando novamente..."
+            ./gradlew --stop >/dev/null 2>&1 || true
+            rm -rf app/build/.transforms ~/.gradle/caches/build-cache-1/*.lock 2>/dev/null || true
+            if ./gradlew clean assembleRelease --no-daemon --stacktrace --refresh-dependencies 2>&1 | tee gradle-build.log; then
+              return 0
+            fi
+            ERR_SUMMARY=$(grep -E "FAILURE:|What went wrong:|error:|Execution failed" gradle-build.log | head -n 6 | tr '\n' ' ' | sed 's/%/%25/g; s/\r/%0D/g' || true)
+            if [ -n "$ERR_SUMMARY" ]; then
+              echo "::error title=Falha ao compilar APK::$ERR_SUMMARY"
+            fi
+            return 1
+          }
+
           if [ -n "$KEYSTORE_B64" ] && [ -n "$SELO_KEYSTORE_PASSWORD" ]; then
             echo "Assinando versao Release com o certificado dos Secrets..."
             echo "$KEYSTORE_B64" | tr -d '[:space:]' | base64 -d > app/selo-release.keystore
             export SELO_KEYSTORE_PATH="$(pwd)/app/selo-release.keystore"
             export SELO_KEY_ALIAS="${SELO_KEY_ALIAS:-selo}"
             export SELO_KEY_PASSWORD="${SELO_KEY_PASSWORD:-$SELO_KEYSTORE_PASSWORD}"
-            ./gradlew assembleRelease --no-daemon --stacktrace || ./gradlew assembleRelease --no-daemon --stacktrace
+            run_gradle_release
             rm -f app/selo-release.keystore
-            if [ -f app/build/outputs/apk/release/app-release.apk ]; then
-              cp app/build/outputs/apk/release/app-release.apk out/Selo.apk
-            else
-              find app/build/outputs -name "*.apk" -exec cp {} out/Selo.apk \;
-            fi
           else
             echo "Usando certificado Release persistente em cache..."
             mkdir -p ~/.selo-ci
@@ -125,12 +140,21 @@ jobs:
             export SELO_KEYSTORE_PASSWORD="$KS_PASS"
             export SELO_KEY_ALIAS="selo"
             export SELO_KEY_PASSWORD="$KS_PASS"
-            ./gradlew assembleRelease --no-daemon --stacktrace || ./gradlew assembleRelease --no-daemon --stacktrace
-            if [ -f app/build/outputs/apk/release/app-release.apk ]; then
-              cp app/build/outputs/apk/release/app-release.apk out/Selo.apk
-            else
-              find app/build/outputs -name "*.apk" -exec cp {} out/Selo.apk \;
+            run_gradle_release
+          fi
+
+          if [ -f app/build/outputs/apk/release/app-release.apk ]; then
+            cp app/build/outputs/apk/release/app-release.apk out/Selo.apk
+          else
+            FOUND_APK=$(find app/build/outputs -name "*.apk" 2>/dev/null | head -n1 || true)
+            if [ -n "$FOUND_APK" ]; then
+              cp "$FOUND_APK" out/Selo.apk
             fi
+          fi
+          rm -f gradle-build.log
+          if [ ! -s out/Selo.apk ]; then
+            echo "::error title=APK nao encontrado::Compilacao terminou sem gerar out/Selo.apk"
+            exit 1
           fi
 
       - name: Verificar Assinatura e Alinhamento do APK

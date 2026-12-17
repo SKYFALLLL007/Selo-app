@@ -36,16 +36,10 @@ public class SeloNativeBridge {
     private volatile boolean voiceCallActive = false;
     private volatile boolean desiredSpeakerOn = false;
     private final AudioManager.OnAudioFocusChangeListener noopFocusListener = focusChange -> {};
-    private final Runnable reassertRoutingTask = () -> {
-        if (!voiceCallActive) return;
-        try {
-            AudioManager am = (AudioManager) activity.getApplicationContext().getSystemService(Context.AUDIO_SERVICE);
-            if (am == null) return;
-            if (am.getMode() != AudioManager.MODE_IN_COMMUNICATION) {
-                am.setMode(AudioManager.MODE_IN_COMMUNICATION);
-            }
-            applyVoiceCallRouting(am, desiredSpeakerOn);
-        } catch (Throwable ignored) {
+    private final Runnable reassertRoutingTask = new Runnable() {
+        @Override
+        public void run() {
+            reassertRoutingNow();
         }
     };
 
@@ -332,40 +326,55 @@ public class SeloNativeBridge {
             boolean routedViaCommunicationDevice = false;
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 List<AudioDeviceInfo> devices = am.getAvailableCommunicationDevices();
-                AudioDeviceInfo target = null;
-                if (speakerEnabled) {
-                    for (AudioDeviceInfo dev : devices) {
-                        if (dev.getType() == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) {
-                            target = dev;
-                            break;
-                        }
-                    }
-                } else {
-                    int[] preferredTypes = new int[] {
-                        AudioDeviceInfo.TYPE_BLE_HEADSET,
-                        AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
-                        AudioDeviceInfo.TYPE_USB_HEADSET,
-                        AudioDeviceInfo.TYPE_WIRED_HEADSET,
-                        AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
-                        AudioDeviceInfo.TYPE_BUILTIN_EARPIECE,
-                    };
-                    for (int prefType : preferredTypes) {
+                if (devices != null) {
+                    AudioDeviceInfo target = null;
+                    if (speakerEnabled) {
                         for (AudioDeviceInfo dev : devices) {
-                            if (dev.getType() == prefType) {
+                            if (dev.getType() == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) {
                                 target = dev;
                                 break;
                             }
                         }
-                        if (target != null) break;
+                    } else {
+                        int[] preferredTypes = new int[] {
+                            AudioDeviceInfo.TYPE_BLE_HEADSET,
+                            AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
+                            AudioDeviceInfo.TYPE_USB_HEADSET,
+                            AudioDeviceInfo.TYPE_WIRED_HEADSET,
+                            AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+                            AudioDeviceInfo.TYPE_BUILTIN_EARPIECE,
+                        };
+                        for (int prefType : preferredTypes) {
+                            for (AudioDeviceInfo dev : devices) {
+                                if (dev.getType() == prefType) {
+                                    target = dev;
+                                    break;
+                                }
+                            }
+                            if (target != null) break;
+                        }
                     }
-                }
-                if (target != null) {
-                    routedViaCommunicationDevice = am.setCommunicationDevice(target);
+                    if (target != null) {
+                        routedViaCommunicationDevice = am.setCommunicationDevice(target);
+                    }
                 }
             }
             if (!routedViaCommunicationDevice) {
                 am.setSpeakerphoneOn(speakerEnabled);
             }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void reassertRoutingNow() {
+        if (!voiceCallActive) return;
+        try {
+            AudioManager am = (AudioManager) activity.getApplicationContext().getSystemService(Context.AUDIO_SERVICE);
+            if (am == null) return;
+            if (am.getMode() != AudioManager.MODE_IN_COMMUNICATION) {
+                am.setMode(AudioManager.MODE_IN_COMMUNICATION);
+            }
+            applyVoiceCallRouting(am, desiredSpeakerOn);
         } catch (Throwable ignored) {
         }
     }
@@ -388,9 +397,12 @@ public class SeloNativeBridge {
         mainHandler.removeCallbacks(reassertRoutingTask);
         mainHandler.post(() -> {
             try {
-                activity.setVolumeControlStream(
-                    active ? AudioManager.STREAM_VOICE_CALL : AudioManager.USE_DEFAULT_STREAM_TYPE
-                );
+                try {
+                    activity.setVolumeControlStream(
+                        active ? AudioManager.STREAM_VOICE_CALL : AudioManager.USE_DEFAULT_STREAM_TYPE
+                    );
+                } catch (Throwable ignored) {
+                }
                 AudioManager am = (AudioManager) activity.getApplicationContext().getSystemService(Context.AUDIO_SERVICE);
                 if (am == null) return;
                 if (active) {
@@ -440,7 +452,7 @@ public class SeloNativeBridge {
     public void reassertVoiceCallAudioRouting() {
         if (!voiceCallActive) return;
         mainHandler.post(() -> {
-            reassertRoutingTask.run();
+            reassertRoutingNow();
             scheduleRoutingReassertions();
         });
     }
