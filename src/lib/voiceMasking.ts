@@ -40,11 +40,11 @@ function presetParams(preset: VoiceMaskPreset): {
 } {
   switch (preset) {
     case 'neutro':
-      return { semitones: -2.4, lowGainDb: 1.5, midGainDb: 2.5, highGainDb: -2.0 };
+      return { semitones: -2.2, lowGainDb: 1.0, midGainDb: 1.5, highGainDb: -2.5 };
     case 'grave':
-      return { semitones: -4.5, lowGainDb: 4.5, midGainDb: -1.5, highGainDb: -4.0 };
+      return { semitones: -4.2, lowGainDb: 3.5, midGainDb: -1.5, highGainDb: -4.0 };
     case 'agudo':
-      return { semitones: 4.2, lowGainDb: -4.5, midGainDb: 1.5, highGainDb: 3.5 };
+      return { semitones: 3.8, lowGainDb: -4.0, midGainDb: 1.5, highGainDb: 1.0 };
     default:
       return { semitones: 0, lowGainDb: 0, midGainDb: 0, highGainDb: 0 };
   }
@@ -67,7 +67,7 @@ export function createVoiceMaskPipeline(
     (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
 
   const ownsCtx = !externalAudioCtx;
-  const ctx = externalAudioCtx || new AudioCtxCtor();
+  const ctx = externalAudioCtx || new AudioCtxCtor({ latencyHint: 'interactive' });
   if (ctx.state === 'suspended') {
     void ctx.resume().catch(() => {});
   }
@@ -75,12 +75,14 @@ export function createVoiceMaskPipeline(
   const source = ctx.createMediaStreamSource(rawStream);
   const destination = ctx.createMediaStreamDestination();
 
-  // Dual-delay-line granular OLA pitch shifter (constant latency ~21ms, zero cloud calls)
+  // Dual-delay-line granular OLA pitch shifter with Hann crossfade & noise gate (zero cloud calls)
   const BUFFER_SIZE = 4096;
   const WINDOW_SIZE = 1024;
   const ring = new Float32Array(BUFFER_SIZE);
   let writeIdx = 0;
   let phase = 0;
+  let gateGain = 1;
+  let gateHoldUntil = 0;
   let currentPreset: VoiceMaskPreset = initialPreset;
   let pitchRatio = Math.pow(2, presetParams(initialPreset).semitones / 12);
 
@@ -93,10 +95,25 @@ export function createVoiceMaskPipeline(
       return;
     }
 
+    let sumSq = 0;
+    for (let i = 0; i < input.length; i++) {
+      sumSq += input[i] * input[i];
+    }
+    const rms = Math.sqrt(sumSq / Math.max(1, input.length));
+    const now = performance.now();
+    if (rms >= 0.0038) {
+      gateHoldUntil = now + 180;
+    }
+    const targetGate = now <= gateHoldUntil ? 1.0 : 0.0;
+    gateGain =
+      targetGate > gateGain
+        ? gateGain * 0.2 + targetGate * 0.8
+        : gateGain * 0.65 + targetGate * 0.35;
+
     const phaseStep = (1 - pitchRatio) / WINDOW_SIZE;
 
     for (let i = 0; i < input.length; i++) {
-      ring[writeIdx] = input[i];
+      ring[writeIdx] = input[i] * gateGain;
 
       const delay1 = phase * WINDOW_SIZE;
       const phase2 = (phase + 0.5) % 1;
@@ -114,7 +131,8 @@ export function createVoiceMaskPipeline(
       const frac2 = idx2Float - idx2A;
       const s2 = ring[idx2A] * (1 - frac2) + ring[idx2B] * frac2;
 
-      const w1 = 1 - Math.abs(2 * phase - 1);
+      // Hann window guarantees smooth constant-sum grain crossfade without triangle clicks
+      const w1 = 0.5 * (1 - Math.cos(2 * Math.PI * phase));
       const w2 = 1 - w1;
       output[i] = s1 * w1 + s2 * w2;
 
@@ -125,8 +143,8 @@ export function createVoiceMaskPipeline(
 
   const preHighPass = ctx.createBiquadFilter();
   preHighPass.type = 'highpass';
-  preHighPass.frequency.value = 95;
-  preHighPass.Q.value = 0.7;
+  preHighPass.frequency.value = 120;
+  preHighPass.Q.value = 0.707;
 
   const lowShelf = ctx.createBiquadFilter();
   lowShelf.type = 'lowshelf';
@@ -135,18 +153,24 @@ export function createVoiceMaskPipeline(
   const midPeak = ctx.createBiquadFilter();
   midPeak.type = 'peaking';
   midPeak.frequency.value = 1350;
-  midPeak.Q.value = 1.1;
+  midPeak.Q.value = 1.0;
 
   const highShelf = ctx.createBiquadFilter();
   highShelf.type = 'highshelf';
   highShelf.frequency.value = 2600;
 
+  // 4.8kHz safety low-pass eliminates high-pitched acoustic feedback whistles
+  const safetyLowPass = ctx.createBiquadFilter();
+  safetyLowPass.type = 'lowpass';
+  safetyLowPass.frequency.value = 4800;
+  safetyLowPass.Q.value = 0.707;
+
   const compressor = ctx.createDynamicsCompressor();
-  compressor.threshold.value = -14;
-  compressor.knee.value = 18;
-  compressor.ratio.value = 3;
-  compressor.attack.value = 0.005;
-  compressor.release.value = 0.12;
+  compressor.threshold.value = -8;
+  compressor.knee.value = 12;
+  compressor.ratio.value = 8;
+  compressor.attack.value = 0.003;
+  compressor.release.value = 0.09;
 
   let graphMode: 'bypass' | 'dsp' | null = null;
 
@@ -168,6 +192,7 @@ export function createVoiceMaskPipeline(
       lowShelf.disconnect();
       midPeak.disconnect();
       highShelf.disconnect();
+      safetyLowPass.disconnect();
       compressor.disconnect();
     } catch {
       // Ignore initial disconnect
@@ -183,7 +208,8 @@ export function createVoiceMaskPipeline(
       processor.connect(lowShelf);
       lowShelf.connect(midPeak);
       midPeak.connect(highShelf);
-      highShelf.connect(compressor);
+      highShelf.connect(safetyLowPass);
+      safetyLowPass.connect(compressor);
       compressor.connect(destination);
     }
     graphMode = targetMode;
@@ -209,6 +235,7 @@ export function createVoiceMaskPipeline(
         lowShelf.disconnect();
         midPeak.disconnect();
         highShelf.disconnect();
+        safetyLowPass.disconnect();
         compressor.disconnect();
         destination.disconnect();
       } catch {

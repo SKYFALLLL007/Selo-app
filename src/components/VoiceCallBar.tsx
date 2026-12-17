@@ -1,5 +1,5 @@
 import React from 'react';
-import { Mic, MicOff, Phone, PhoneOff, ShieldCheck } from 'lucide-react';
+import { Mic, MicOff, Phone, PhoneOff, ShieldCheck, Volume2 } from 'lucide-react';
 
 export type VoiceCallStatus =
   | 'idle'
@@ -13,11 +13,13 @@ interface VoiceCallBarProps {
   status: VoiceCallStatus;
   durationSec: number;
   isMuted: boolean;
+  isSpeakerOn?: boolean;
   transportMode?: 'p2p' | 'relay';
   onAccept: () => void;
   onReject: () => void;
   onHangup: () => void;
   onToggleMute: () => void;
+  onToggleSpeaker?: () => void;
 }
 
 function formatCallDuration(totalSeconds: number): string {
@@ -32,11 +34,13 @@ export const VoiceCallBar: React.FC<VoiceCallBarProps> = ({
   status,
   durationSec,
   isMuted,
+  isSpeakerOn = false,
   transportMode = 'p2p',
   onAccept,
   onReject,
   onHangup,
   onToggleMute,
+  onToggleSpeaker,
 }) => {
   if (status === 'idle') return null;
 
@@ -116,6 +120,21 @@ export const VoiceCallBar: React.FC<VoiceCallBarProps> = ({
         </div>
       ) : (
         <div className="flex items-center gap-2 shrink-0">
+          {onToggleSpeaker && (
+            <button
+              type="button"
+              onClick={onToggleSpeaker}
+              aria-label={isSpeakerOn ? 'Desativar viva-voz' : 'Ativar viva-voz'}
+              title={isSpeakerOn ? 'Viva-voz ativo (toque para voltar ao fone)' : 'Ativar viva-voz'}
+              className={`min-h-[42px] w-[44px] inline-flex items-center justify-center rounded-2xl border transition-colors cursor-pointer ${
+                isSpeakerOn
+                  ? 'border-teal-400/70 bg-teal-500 text-slate-950 hover:bg-teal-400'
+                  : 'border-white/15 bg-white/10 text-white hover:bg-white/20'
+              }`}
+            >
+              <Volume2 className="w-4 h-4" />
+            </button>
+          )}
           <button
             type="button"
             onClick={onToggleMute}

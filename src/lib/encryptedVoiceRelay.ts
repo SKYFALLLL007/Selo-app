@@ -5,7 +5,8 @@ const RING_CAPACITY_SAMPLES = TARGET_SAMPLE_RATE * 2; // 2.0s continuous FIFO
 const MIN_START_BUFFER_SAMPLES = Math.round(TARGET_SAMPLE_RATE * 0.08); // 80ms jitter target
 const TARGET_OVERFLOW_RESET_SAMPLES = Math.round(TARGET_SAMPLE_RATE * 0.14);
 const MAX_BUFFER_SAMPLES = Math.round(TARGET_SAMPLE_RATE * 0.45);
-const FADE_IN_OUTPUT_SAMPLES = 128; // ~2.7ms smooth ramp at 48kHz
+const FADE_IN_OUTPUT_SAMPLES = 160;
+const NOISE_GATE_THRESHOLD = 0.0042;
 const encoder = new TextEncoder();
 
 function bytesToBase64(bytes: Uint8Array): string {
@@ -28,23 +29,34 @@ function base64ToBytes(b64: string): Uint8Array {
 }
 
 function softLimit(sample: number): number {
-  if (sample > 0.92 || sample < -0.92) {
+  if (sample > 0.88 || sample < -0.88) {
     return Math.tanh(sample);
   }
   return sample;
 }
 
+function computeRms(samples: Float32Array): number {
+  let sumSq = 0;
+  for (let i = 0; i < samples.length; i++) {
+    const v = samples[i];
+    sumSq += v * v;
+  }
+  return Math.sqrt(sumSq / Math.max(1, samples.length));
+}
+
 /**
  * Downsamples pre-filtered WebAudio float PCM (48kHz/44.1kHz -> 16kHz)
- * with continuous linear interpolation and soft limiting.
- * The WebAudio graph cascades a 24dB/oct Butterworth lowpass at 6.2kHz
- * and a 95Hz highpass prior to this step so high-frequency sibilants never alias.
+ * using box-averaged anti-alias decimation and soft limiting.
  */
-function downsampleToInt16(input: Float32Array, inputSampleRate: number): Int16Array {
+function downsampleToInt16(
+  input: Float32Array,
+  inputSampleRate: number,
+  gainMultiplier: number
+): Int16Array {
   if (inputSampleRate === TARGET_SAMPLE_RATE) {
     const out = new Int16Array(input.length);
     for (let i = 0; i < input.length; i++) {
-      const s = softLimit(input[i]);
+      const s = softLimit(input[i] * gainMultiplier);
       out[i] = s < 0 ? Math.round(s * 0x8000) : Math.round(s * 0x7fff);
     }
     return out;
@@ -53,15 +65,17 @@ function downsampleToInt16(input: Float32Array, inputSampleRate: number): Int16A
   const ratio = inputSampleRate / TARGET_SAMPLE_RATE;
   const outputLength = Math.max(1, Math.floor(input.length / ratio));
   const out = new Int16Array(outputLength);
-  const lastIdx = input.length - 1;
+  const len = input.length;
 
   for (let i = 0; i < outputLength; i++) {
-    const exact = i * ratio;
-    const idx0 = Math.min(lastIdx, Math.floor(exact));
-    const idx1 = Math.min(lastIdx, idx0 + 1);
-    const frac = exact - idx0;
-    const sample = input[idx0] * (1 - frac) + input[idx1] * frac;
-    const s = softLimit(sample);
+    const startIdx = Math.min(len - 1, Math.floor(i * ratio));
+    const endIdx = Math.min(len, Math.max(startIdx + 1, Math.floor((i + 1) * ratio)));
+    let acc = 0;
+    for (let j = startIdx; j < endIdx; j++) {
+      acc += input[j];
+    }
+    const avg = (acc / (endIdx - startIdx)) * gainMultiplier;
+    const s = softLimit(avg);
     out[i] = s < 0 ? Math.round(s * 0x8000) : Math.round(s * 0x7fff);
   }
   return out;
@@ -90,10 +104,11 @@ export class EncryptedVoiceRelay {
   private captureProcessorNode: ScriptProcessorNode | null = null;
   private muteGainNode: GainNode | null = null;
 
-  // Continuous jitter ring buffer playback (eliminates per-chunk resampler reset crackling)
   private playbackSilenceGain: GainNode | null = null;
   private playbackProcessorNode: ScriptProcessorNode | null = null;
+  private playbackHpNode: BiquadFilterNode | null = null;
   private playbackLpNode: BiquadFilterNode | null = null;
+  private playbackLimiterNode: DynamicsCompressorNode | null = null;
   private readonly ringBuffer = new Float32Array(RING_CAPACITY_SAMPLES);
   private writeIndex = 0;
   private readPos = 0;
@@ -101,6 +116,12 @@ export class EncryptedVoiceRelay {
   private primed = false;
   private fadeSamplesRemaining = 0;
   private lastOutSample = 0;
+
+  // Capture noise gate & adaptive anti-howling echo suppressor state
+  private remotePlaybackRms = 0;
+  private remotePlaybackActiveUntil = 0;
+  private captureGateGain = 1;
+  private gateHoldUntil = 0;
 
   private stopped = false;
   private sendChain: Promise<void> = Promise.resolve();
@@ -126,15 +147,30 @@ export class EncryptedVoiceRelay {
     silence.gain.value = 0;
 
     const processor = this.audioCtx.createScriptProcessor(PLAYBACK_BUFFER_SIZE, 1, 1);
+
+    const postHp = this.audioCtx.createBiquadFilter();
+    postHp.type = 'highpass';
+    postHp.frequency.value = 100;
+    postHp.Q.value = 0.707;
+
     const postLp = this.audioCtx.createBiquadFilter();
     postLp.type = 'lowpass';
-    postLp.frequency.value = 6800;
+    postLp.frequency.value = 4800;
     postLp.Q.value = 0.707;
+
+    // Protective speech limiter so glitches or acoustic spikes never whistle or clip
+    const limiter = this.audioCtx.createDynamicsCompressor();
+    limiter.threshold.value = -8;
+    limiter.knee.value = 10;
+    limiter.ratio.value = 10;
+    limiter.attack.value = 0.002;
+    limiter.release.value = 0.08;
 
     processor.onaudioprocess = (ev) => {
       const output = ev.outputBuffer.getChannelData(0);
       if (this.stopped) {
         output.fill(0);
+        this.remotePlaybackRms = 0;
         return;
       }
 
@@ -146,22 +182,23 @@ export class EncryptedVoiceRelay {
           this.fadeSamplesRemaining = FADE_IN_OUTPUT_SAMPLES;
         } else {
           for (let i = 0; i < output.length; i++) {
-            this.lastOutSample *= 0.92;
+            this.lastOutSample *= 0.9;
             output[i] = this.lastOutSample;
           }
+          this.remotePlaybackRms *= 0.7;
           return;
         }
       }
 
+      let sumSq = 0;
       for (let i = 0; i < output.length; i++) {
         if (this.bufferedSamples < 2) {
-          // Graceful decay to 0 on jitter underrun (zero click) and re-prime
           this.primed = false;
           for (let j = i; j < output.length; j++) {
-            this.lastOutSample *= 0.92;
+            this.lastOutSample *= 0.9;
             output[j] = this.lastOutSample;
           }
-          return;
+          break;
         }
 
         const idx0 = Math.floor(this.readPos) % RING_CAPACITY_SAMPLES;
@@ -177,6 +214,7 @@ export class EncryptedVoiceRelay {
 
         this.lastOutSample = sample;
         output[i] = sample;
+        sumSq += sample * sample;
 
         const prevFloor = Math.floor(this.readPos);
         this.readPos = (this.readPos + step) % RING_CAPACITY_SAMPLES;
@@ -187,16 +225,25 @@ export class EncryptedVoiceRelay {
         }
         this.bufferedSamples = Math.max(0, this.bufferedSamples - consumed);
       }
+
+      const rms = Math.sqrt(sumSq / Math.max(1, output.length));
+      this.remotePlaybackRms = rms > this.remotePlaybackRms ? rms : this.remotePlaybackRms * 0.65 + rms * 0.35;
+      if (rms > 0.012) {
+        this.remotePlaybackActiveUntil = performance.now() + 240;
+      }
     };
 
-    // Connect a silent AudioNode to channel 0 input so WebKit/Android WebView reliably clocks onaudioprocess
     this.playbackSilenceGain = silence;
     this.playbackProcessorNode = processor;
+    this.playbackHpNode = postHp;
     this.playbackLpNode = postLp;
+    this.playbackLimiterNode = limiter;
 
     silence.connect(processor);
-    processor.connect(postLp);
-    postLp.connect(this.audioCtx.destination);
+    processor.connect(postHp);
+    postHp.connect(postLp);
+    postLp.connect(limiter);
+    limiter.connect(this.audioCtx.destination);
   }
 
   private setupCaptureGraph(stream: MediaStream): void {
@@ -216,21 +263,21 @@ export class EncryptedVoiceRelay {
 
     this.sourceNode = this.audioCtx.createMediaStreamSource(stream);
 
-    // 95Hz highpass removes DC bias & handling rumble
+    // 130Hz highpass cuts handling rumble, wind, and 50/60Hz electrical hum
     const hp = this.audioCtx.createBiquadFilter();
     hp.type = 'highpass';
-    hp.frequency.value = 95;
+    hp.frequency.value = 130;
     hp.Q.value = 0.707;
 
-    // Cascaded 24dB/oct Butterworth lowpass at 6.2kHz removes sibilant aliasing cleanly before 16kHz decimation
+    // Cascaded 24dB/oct Butterworth lowpass at 4.6kHz cuts high-frequency feedback whistles before 16kHz decimation
     const lp1 = this.audioCtx.createBiquadFilter();
     lp1.type = 'lowpass';
-    lp1.frequency.value = 6200;
+    lp1.frequency.value = 4600;
     lp1.Q.value = 0.5412;
 
     const lp2 = this.audioCtx.createBiquadFilter();
     lp2.type = 'lowpass';
-    lp2.frequency.value = 6200;
+    lp2.frequency.value = 4600;
     lp2.Q.value = 1.3065;
 
     this.captureHpNode = hp;
@@ -244,7 +291,34 @@ export class EncryptedVoiceRelay {
     this.captureProcessorNode.onaudioprocess = (ev) => {
       if (this.stopped || this.isMuted()) return;
       const inputChannel = ev.inputBuffer.getChannelData(0);
-      const pcm16 = downsampleToInt16(inputChannel, this.audioCtx.sampleRate);
+      const micRms = computeRms(inputChannel);
+      const now = performance.now();
+
+      // Smooth noise gate + adaptive anti-howling echo suppressor
+      if (micRms >= NOISE_GATE_THRESHOLD) {
+        this.gateHoldUntil = now + 180;
+      }
+
+      let targetGain = now <= this.gateHoldUntil ? 1.0 : 0.0;
+      if (targetGain > 0 && now <= this.remotePlaybackActiveUntil) {
+        // Double-talk detector: duck mic loop gain when speaker playback dominates mic input
+        if (micRms < this.remotePlaybackRms * 1.45) {
+          targetGain = 0.14;
+        } else {
+          targetGain = 0.72;
+        }
+      }
+
+      this.captureGateGain =
+        targetGain > this.captureGateGain
+          ? this.captureGateGain * 0.25 + targetGain * 0.75
+          : this.captureGateGain * 0.65 + targetGain * 0.35;
+
+      const pcm16 = downsampleToInt16(
+        inputChannel,
+        this.audioCtx.sampleRate,
+        this.captureGateGain
+      );
       const rawBytes = new Uint8Array(pcm16.buffer, pcm16.byteOffset, pcm16.byteLength);
       const frameCopy = new Uint8Array(rawBytes);
 
@@ -313,7 +387,6 @@ export class EncryptedVoiceRelay {
         if (usableBytes <= 0) return;
         const pcm16 = new Int16Array(decryptedBuf, 0, usableBytes / 2);
 
-        // If jitter buffer drifted too far behind real-time, snap read pointer cleanly
         if (this.bufferedSamples > MAX_BUFFER_SAMPLES) {
           const skipSamples = this.bufferedSamples - TARGET_OVERFLOW_RESET_SAMPLES;
           this.readPos = (this.readPos + skipSamples) % RING_CAPACITY_SAMPLES;
@@ -354,7 +427,9 @@ export class EncryptedVoiceRelay {
         this.playbackProcessorNode.disconnect();
       }
       this.playbackSilenceGain?.disconnect();
+      this.playbackHpNode?.disconnect();
       this.playbackLpNode?.disconnect();
+      this.playbackLimiterNode?.disconnect();
     } catch {
       // Ignore disconnect errors
     }
@@ -366,8 +441,11 @@ export class EncryptedVoiceRelay {
     this.muteGainNode = null;
     this.playbackProcessorNode = null;
     this.playbackSilenceGain = null;
+    this.playbackHpNode = null;
     this.playbackLpNode = null;
+    this.playbackLimiterNode = null;
     this.ringBuffer.fill(0);
     this.bufferedSamples = 0;
+    this.remotePlaybackRms = 0;
   }
 }

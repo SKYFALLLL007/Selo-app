@@ -15,6 +15,7 @@ interface SeloAndroidNativeBridge {
   resetPendingBadge: () => void;
   syncBlindConfig: (serverUrl: string, targetsJson: string, enabled: boolean) => void;
   setVoiceCallAudioMode?: (active: boolean) => void;
+  setVoiceCallSpeakerphone?: (enabled: boolean) => void;
 }
 
 function getNativeAndroidBridge(): SeloAndroidNativeBridge | null {
@@ -43,6 +44,14 @@ export function resetNativePendingBadge(): void {
 export function setNativeVoiceCallAudioMode(active: boolean): void {
   try {
     getNativeAndroidBridge()?.setVoiceCallAudioMode?.(active);
+  } catch {
+    // Ignore native bridge error
+  }
+}
+
+export function setNativeVoiceCallSpeakerphone(enabled: boolean): void {
+  try {
+    getNativeAndroidBridge()?.setVoiceCallSpeakerphone?.(enabled);
   } catch {
     // Ignore native bridge error
   }

@@ -5,6 +5,9 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.media.AudioAttributes;
+import android.media.AudioDeviceInfo;
+import android.media.AudioFocusRequest;
 import android.media.AudioManager;
 import android.os.Build;
 import android.os.VibrationEffect;
@@ -17,6 +20,7 @@ import androidx.core.content.ContextCompat;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.OutputStream;
+import java.util.List;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -25,6 +29,8 @@ public class SeloNativeBridge {
     public static volatile boolean isForegroundActive = true;
 
     private final MainActivity activity;
+    private AudioFocusRequest voiceCallFocusRequest;
+    private final AudioManager.OnAudioFocusChangeListener noopFocusListener = focusChange -> {};
 
     public SeloNativeBridge(MainActivity activity) {
         this.activity = activity;
@@ -302,12 +308,101 @@ public class SeloNativeBridge {
         } catch (Throwable ignored) {}
     }
 
+    @SuppressWarnings("deprecation")
+    private void applyVoiceCallRouting(AudioManager am, boolean speakerEnabled) {
+        if (am == null) return;
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                List<AudioDeviceInfo> devices = am.getAvailableCommunicationDevices();
+                AudioDeviceInfo target = null;
+                if (speakerEnabled) {
+                    for (AudioDeviceInfo dev : devices) {
+                        if (dev.getType() == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) {
+                            target = dev;
+                            break;
+                        }
+                    }
+                } else {
+                    int[] preferredTypes = new int[] {
+                        AudioDeviceInfo.TYPE_BLE_HEADSET,
+                        AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
+                        AudioDeviceInfo.TYPE_USB_HEADSET,
+                        AudioDeviceInfo.TYPE_WIRED_HEADSET,
+                        AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+                        AudioDeviceInfo.TYPE_BUILTIN_EARPIECE,
+                    };
+                    for (int prefType : preferredTypes) {
+                        for (AudioDeviceInfo dev : devices) {
+                            if (dev.getType() == prefType) {
+                                target = dev;
+                                break;
+                            }
+                        }
+                        if (target != null) break;
+                    }
+                }
+                if (target != null) {
+                    am.setCommunicationDevice(target);
+                }
+            }
+            am.setSpeakerphoneOn(speakerEnabled);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    @SuppressWarnings("deprecation")
     @JavascriptInterface
     public void setVoiceCallAudioMode(boolean active) {
         try {
             AudioManager am = (AudioManager) activity.getApplicationContext().getSystemService(Context.AUDIO_SERVICE);
             if (am == null) return;
-            am.setMode(active ? AudioManager.MODE_IN_COMMUNICATION : AudioManager.MODE_NORMAL);
+            if (active) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    AudioAttributes attrs = new AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build();
+                    voiceCallFocusRequest = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                        .setAudioAttributes(attrs)
+                        .setAcceptsDelayedFocusGain(false)
+                        .setOnAudioFocusChangeListener(noopFocusListener)
+                        .build();
+                    am.requestAudioFocus(voiceCallFocusRequest);
+                } else {
+                    am.requestAudioFocus(
+                        noopFocusListener,
+                        AudioManager.STREAM_VOICE_CALL,
+                        AudioManager.AUDIOFOCUS_GAIN_TRANSIENT
+                    );
+                }
+                am.setMode(AudioManager.MODE_IN_COMMUNICATION);
+                applyVoiceCallRouting(am, false);
+            } else {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    try {
+                        am.clearCommunicationDevice();
+                    } catch (Throwable ignored) {
+                    }
+                }
+                am.setSpeakerphoneOn(false);
+                am.setMode(AudioManager.MODE_NORMAL);
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && voiceCallFocusRequest != null) {
+                    am.abandonAudioFocusRequest(voiceCallFocusRequest);
+                    voiceCallFocusRequest = null;
+                } else {
+                    am.abandonAudioFocus(noopFocusListener);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    @JavascriptInterface
+    public void setVoiceCallSpeakerphone(boolean enabled) {
+        try {
+            AudioManager am = (AudioManager) activity.getApplicationContext().getSystemService(Context.AUDIO_SERVICE);
+            if (am == null) return;
+            applyVoiceCallRouting(am, enabled);
         } catch (Throwable ignored) {
         }
     }

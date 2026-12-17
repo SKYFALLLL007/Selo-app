@@ -6,8 +6,32 @@ import http from 'http';
 import { createRequire } from 'module';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { GoogleGenAI } from '@google/genai';
 import type webpushTypes from 'web-push';
 import { WebSocketServer, WebSocket } from 'ws';
+
+const audioAi = new GoogleGenAI({
+  apiKey: process.env.GEMINI_API_KEY,
+  apiVersion: 'v1beta',
+  httpOptions: {
+    headers: {
+      'User-Agent': 'aistudio-build',
+    },
+  },
+});
+
+const SUPPORTED_TRANSCRIBE_MIMES: Record<string, string> = {
+  'audio/webm': 'audio/webm',
+  'audio/mp4': 'audio/mp4',
+  'audio/x-m4a': 'audio/mp4',
+  'audio/m4a': 'audio/mp4',
+  'audio/aac': 'audio/aac',
+  'audio/ogg': 'audio/ogg',
+  'audio/mpeg': 'audio/mp3',
+  'audio/mp3': 'audio/mp3',
+  'audio/wav': 'audio/wav',
+  'audio/x-wav': 'audio/wav',
+};
 
 const require = createRequire(import.meta.url);
 const webpush = require('web-push') as typeof webpushTypes;
@@ -202,7 +226,6 @@ async function startServer() {
   webpush.setVapidDetails(vapidConfig.subject, vapidConfig.publicKey, vapidConfig.privateKey);
 
   app.disable('x-powered-by');
-  app.use(express.json({ limit: '64kb' }));
 
   app.use('/api', (req, res, next) => {
     res.setHeader('Access-Control-Allow-Origin', '*');
@@ -214,6 +237,61 @@ async function startServer() {
     }
     next();
   });
+
+  app.post('/api/audio/transcribe', express.json({ limit: '10mb' }), async (req, res) => {
+    if (!process.env.GEMINI_API_KEY) {
+      res.status(503).json({
+        error: 'Transcrição automática indisponível neste servidor (chave de API não configurada).',
+      });
+      return;
+    }
+
+    const body = req.body as { audioBase64?: unknown; mimeType?: unknown } | undefined;
+    const rawAudio = typeof body?.audioBase64 === 'string' ? body.audioBase64.trim() : '';
+    const rawMime = typeof body?.mimeType === 'string' ? body.mimeType.split(';')[0].trim().toLowerCase() : 'audio/webm';
+    const safeMime = SUPPORTED_TRANSCRIBE_MIMES[rawMime];
+
+    if (!rawAudio || rawAudio.length < 32 || rawAudio.length > 10_000_000) {
+      res.status(400).json({ error: 'Áudio inválido ou muito grande para transcrição.' });
+      return;
+    }
+    if (!safeMime) {
+      res.status(400).json({ error: `Formato de áudio não suportado (${rawMime}).` });
+      return;
+    }
+
+    try {
+      const interaction = await audioAi.interactions.create({
+        model: 'gemini-3.5-transcribe',
+        input: [
+          {
+            type: 'audio',
+            data: rawAudio,
+            mime_type: safeMime,
+          },
+          {
+            type: 'text',
+            text: 'Transcreva fielmente em português (ou no idioma falado no áudio) o que a pessoa diz nesta mensagem de voz, com pontuação natural. Retorne apenas o texto transcrito. Se não houver fala audível, responda apenas: [Sem fala audível]',
+          },
+        ],
+        store: false,
+      });
+
+      const transcript = (interaction.output_text || '').trim();
+      res.json({
+        transcript: transcript || '[Sem fala audível]',
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Falha ao transcrever o áudio.';
+      res.status(502).json({
+        error: msg.includes('API') || msg.includes('403') || msg.includes('401')
+          ? 'Não foi possível autenticar a transcrição no servidor.'
+          : 'Não foi possível transcrever este áudio agora. Tente novamente.',
+      });
+    }
+  });
+
+  app.use(express.json({ limit: '64kb' }));
 
 
   app.get('/api/health', (_req, res) => {

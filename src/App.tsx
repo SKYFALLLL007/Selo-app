@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   AudioWaveform,
   Bell,
+  Captions,
   Check,
   CheckCheck,
   CheckSquare,
@@ -42,6 +43,7 @@ import {
   Tv,
   Unlink,
   UserPlus,
+  Volume2,
   Waves,
   WifiOff,
   X,
@@ -87,10 +89,16 @@ import {
   loadBlindPushEnabled,
   resetNativePendingBadge,
   setNativeVoiceCallAudioMode,
+  setNativeVoiceCallSpeakerphone,
   showSeloNotification,
   syncBlindPushTargets,
   type SeloNotificationPermission,
 } from './lib/notifications';
+import {
+  isSpeechSynthesisSupported,
+  speakTextMessage,
+  stopSpeakingText,
+} from './lib/audioTranscribe';
 import { loadPinLockConfig, type PinLockConfig } from './lib/pinLock';
 import {
   applyAppearancePreferences,
@@ -378,6 +386,8 @@ export default function App() {
     transportMode?: 'p2p' | 'relay';
   } | null>(null);
   const [callDurationSec, setCallDurationSec] = useState(0);
+  const [isSpeakerOn, setIsSpeakerOn] = useState(false);
+  const [speakingMsgId, setSpeakingMsgId] = useState<string | null>(null);
 
   const isOnline = useOnlineStatus();
   const threadEndRef = useRef<HTMLDivElement>(null);
@@ -1738,12 +1748,50 @@ export default function App() {
       window.AudioContext ||
       (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
     if (!callAudioCtxRef.current || callAudioCtxRef.current.state === 'closed') {
-      callAudioCtxRef.current = new AudioCtxCtor();
+      try {
+        callAudioCtxRef.current = new AudioCtxCtor({ latencyHint: 'interactive' });
+      } catch {
+        callAudioCtxRef.current = new AudioCtxCtor();
+      }
     }
     if (callAudioCtxRef.current.state === 'suspended') {
       void callAudioCtxRef.current.resume().catch(() => {});
     }
     return callAudioCtxRef.current;
+  }, []);
+
+  const acquireCleanVoiceStream = useCallback(async (): Promise<MediaStream> => {
+    const richConstraints = {
+      echoCancellation: true,
+      noiseSuppression: true,
+      autoGainControl: true,
+      channelCount: 1,
+      sampleRate: { ideal: 48000 },
+      advanced: [
+        {
+          googEchoCancellation: true,
+          googEchoCancellation2: true,
+          googDAEchoCancellation: true,
+          googNoiseSuppression: true,
+          googNoiseSuppression2: true,
+          googHighpassFilter: true,
+          googTypingNoiseDetection: true,
+        } as unknown as MediaTrackConstraintSet,
+      ],
+    } satisfies MediaTrackConstraints;
+
+    try {
+      return await navigator.mediaDevices.getUserMedia({ audio: richConstraints });
+    } catch {
+      return await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+          channelCount: 1,
+        },
+      });
+    }
   }, []);
 
   const closePeerConnectionSafely = useCallback(() => {
@@ -1766,6 +1814,7 @@ export default function App() {
     relayActiveCallIdRef.current = null;
     relayInitPromiseRef.current = null;
     callMutedRef.current = false;
+    setIsSpeakerOn(false);
     setNativeVoiceCallAudioMode(false);
 
     if (voiceRelayRef.current) {
@@ -1819,13 +1868,9 @@ export default function App() {
 
           let rawStream = localCallStreamRef.current;
           if (!rawStream) {
-            rawStream = await navigator.mediaDevices.getUserMedia({
-              audio: {
-                echoCancellation: true,
-                noiseSuppression: true,
-                autoGainControl: true,
-              },
-            });
+            setNativeVoiceCallAudioMode(true);
+            setIsSpeakerOn(false);
+            rawStream = await acquireCleanVoiceStream();
             if (!activeCallRef.current || activeCallRef.current.callId !== callId) {
               rawStream.getTracks().forEach((t) => t.stop());
               return;
@@ -1924,7 +1969,7 @@ export default function App() {
       relayInitPromiseRef.current = { callId, promise: initPromise };
       await initPromise;
     },
-    [cleanupVoiceCall, clearP2pTimers, closePeerConnectionSafely, ensureUnlockedAudioContext]
+    [acquireCleanVoiceStream, cleanupVoiceCall, clearP2pTimers, closePeerConnectionSafely, ensureUnlockedAudioContext]
   );
 
   const scheduleP2pFallback = useCallback(
@@ -3150,6 +3195,20 @@ export default function App() {
     );
   };
 
+  const handleSaveAudioTranscript = useCallback((messageId: string, transcript: string) => {
+    const clean = transcript.trim();
+    if (!clean) return;
+    setMessages((prev) => {
+      const next = prev.map((m) =>
+        m.id === messageId && m.attachment
+          ? { ...m, attachment: { ...m.attachment, audioTranscript: clean } }
+          : m
+      );
+      saveMessages(next);
+      return next;
+    });
+  }, []);
+
   const handleSendYouTubeSync = async (event: YouTubeSyncEvent) => {
     if (!identity || !activeContact) return;
 
@@ -3769,10 +3828,15 @@ export default function App() {
     if (!sdp) return '';
     return sdp.replace(/(a=fmtp:\d+ .*)/g, (match) => {
       if (match.toLowerCase().includes('opus')) {
-        let res = match.replace(/;?\s*usedtx=\d+/gi, '');
+        let res = match;
+        if (!res.includes('usedtx=')) res += ';usedtx=1';
         if (!res.includes('useinbandfec=')) res += ';useinbandfec=1';
         if (!res.includes('stereo=')) res += ';stereo=0;sprop-stereo=0';
-        if (!res.includes('maxaveragebitrate=')) res += ';maxaveragebitrate=40000';
+        if (!res.includes('maxaveragebitrate=')) {
+          res += ';maxaveragebitrate=32000';
+        } else {
+          res = res.replace(/maxaveragebitrate=\d+/i, 'maxaveragebitrate=32000');
+        }
         return res;
       }
       return match;
@@ -3875,20 +3939,16 @@ export default function App() {
     void remoteAudioRef.current?.play().catch(() => {});
 
     try {
-      const rawStream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
-          channelCount: 1,
-        },
-      });
+      // Ativa MODE_IN_COMMUNICATION e fone de ouvido antes de abrir o microfone para o AEC de hardware acoplar corretamente
+      setNativeVoiceCallAudioMode(true);
+      setIsSpeakerOn(false);
+      const rawStream = await acquireCleanVoiceStream();
       if (activeCallRef.current) {
         rawStream.getTracks().forEach((track) => track.stop());
+        setNativeVoiceCallAudioMode(false);
         return;
       }
 
-      setNativeVoiceCallAudioMode(true);
       localCallStreamRef.current = rawStream;
       pendingIceRef.current = [];
       callMutedRef.current = false;
@@ -3985,20 +4045,15 @@ export default function App() {
     void remoteAudioRef.current?.play().catch(() => {});
 
     try {
-      const rawStream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
-          channelCount: 1,
-        },
-      });
+      setNativeVoiceCallAudioMode(true);
+      setIsSpeakerOn(false);
+      const rawStream = await acquireCleanVoiceStream();
       if (activeCallRef.current?.callId !== active.callId) {
         rawStream.getTracks().forEach((track) => track.stop());
+        setNativeVoiceCallAudioMode(false);
         return;
       }
 
-      setNativeVoiceCallAudioMode(true);
       localCallStreamRef.current = rawStream;
       callMutedRef.current = false;
       const currentVoiceMask = appearanceRef.current.voiceMask ?? 'off';
@@ -4124,6 +4179,14 @@ export default function App() {
       });
     }
     setCallState((prev) => (prev ? { ...prev, isMuted: nextMuted } : prev));
+  };
+
+  const handleToggleCallSpeaker = () => {
+    setIsSpeakerOn((prev) => {
+      const next = !prev;
+      setNativeVoiceCallSpeakerphone(next);
+      return next;
+    });
   };
 
   const handleClearContactMessages = useCallback((peerId: string) => {
@@ -4260,6 +4323,8 @@ export default function App() {
   const handleWipeAll = () => {
     cleanupVoiceCall();
     cleanupAudioRecorder();
+    stopSpeakingText();
+    setSpeakingMsgId(null);
     void disableBlindPush();
     wipeAllLocalData();
     outboxRef.current = [];
@@ -4293,6 +4358,8 @@ export default function App() {
   const handleDuressUnlock = useCallback(async () => {
     cleanupVoiceCall();
     cleanupAudioRecorder();
+    stopSpeakingText();
+    setSpeakingMsgId(null);
     void disableBlindPush();
     wipeAllLocalData();
     outboxRef.current = [];
@@ -4382,11 +4449,13 @@ export default function App() {
             status={callState.status}
             durationSec={callDurationSec}
             isMuted={callState.isMuted}
+            isSpeakerOn={isSpeakerOn}
             transportMode={callState.transportMode}
             onAccept={() => void handleAcceptVoiceCall()}
             onReject={handleRejectVoiceCall}
             onHangup={handleHangupVoiceCall}
             onToggleMute={handleToggleCallMute}
+            onToggleSpeaker={hasNativeAndroidNotifications() ? handleToggleCallSpeaker : undefined}
           />
         )}
         <div className="flex-1 min-h-0">
@@ -4779,11 +4848,13 @@ export default function App() {
           status={callState.status}
           durationSec={callDurationSec}
           isMuted={callState.isMuted}
+          isSpeakerOn={isSpeakerOn}
           transportMode={callState.transportMode}
           onAccept={() => void handleAcceptVoiceCall()}
           onReject={handleRejectVoiceCall}
           onHangup={handleHangupVoiceCall}
           onToggleMute={handleToggleCallMute}
+          onToggleSpeaker={hasNativeAndroidNotifications() ? handleToggleCallSpeaker : undefined}
         />
       )}
 
@@ -5462,6 +5533,33 @@ export default function App() {
 
                   <button
                     type="button"
+                    onClick={() =>
+                      setAppearance((prev) => ({
+                        ...prev,
+                        autoTranscribeAudio: !prev.autoTranscribeAudio,
+                      }))
+                    }
+                    aria-label={
+                      appearance.autoTranscribeAudio
+                        ? 'Desativar transcrição automática de áudios'
+                        : 'Ativar transcrição automática de áudios'
+                    }
+                    title={
+                      appearance.autoTranscribeAudio
+                        ? 'Áudio em texto automático: ATIVO (toque para desativar)'
+                        : 'Transformar áudios recebidos em texto automaticamente'
+                    }
+                    className={`min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-xl border px-2.5 py-1.5 transition-colors cursor-pointer ${
+                      appearance.autoTranscribeAudio
+                        ? 'border-teal-600/40 bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-300'
+                        : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700'
+                    }`}
+                  >
+                    <Captions className="w-4 h-4" />
+                  </button>
+
+                  <button
+                    type="button"
                     onClick={() => setSafetyModalPeerId(activeContact.peerId)}
                     className="min-h-[40px] inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 sm:px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors cursor-pointer whitespace-nowrap"
                   >
@@ -5800,6 +5898,8 @@ export default function App() {
                               isOutgoing={isOutgoing}
                               onRevealStegoSecret={handleRevealStegoSecret}
                               onConsumeViewOnce={handleConsumeViewOnce}
+                              onSaveTranscript={handleSaveAudioTranscript}
+                              autoTranscribe={Boolean(appearance.autoTranscribeAudio)}
                             />
                           ) : msg.youtubeShare ? (
                             <div className="space-y-2 min-w-[210px]">
@@ -5846,7 +5946,46 @@ export default function App() {
                               </button>
                             </div>
                           ) : (
-                            msg.plaintext
+                            <div className="space-y-1.5">
+                              <span>{msg.plaintext}</span>
+                              {appearance.speakTextMessages &&
+                                isSpeechSynthesisSupported() &&
+                                msg.plaintext.trim() && (
+                                  <div className="pt-0.5">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        if (speakingMsgId === msg.id) {
+                                          stopSpeakingText();
+                                          setSpeakingMsgId(null);
+                                          return;
+                                        }
+                                        setSpeakingMsgId(msg.id);
+                                        speakTextMessage(msg.plaintext, () => {
+                                          setSpeakingMsgId((cur) => (cur === msg.id ? null : cur));
+                                        });
+                                      }}
+                                      className={`min-h-[32px] inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer ${
+                                        isOutgoing
+                                          ? 'bg-white/15 text-white hover:bg-white/25'
+                                          : 'border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-teal-700 dark:text-teal-300 hover:bg-slate-100 dark:hover:bg-slate-700'
+                                      }`}
+                                      aria-label={
+                                        speakingMsgId === msg.id
+                                          ? 'Parar leitura'
+                                          : 'Ouvir mensagem em voz alta'
+                                      }
+                                    >
+                                      {speakingMsgId === msg.id ? (
+                                        <Square className="w-3 h-3 fill-current shrink-0" />
+                                      ) : (
+                                        <Volume2 className="w-3.5 h-3.5 shrink-0" />
+                                      )}
+                                      <span>{speakingMsgId === msg.id ? 'Parar' : 'Ouvir'}</span>
+                                    </button>
+                                  </div>
+                                )}
+                            </div>
                           )}
                         </div>
 

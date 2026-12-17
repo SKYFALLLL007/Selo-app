@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import {
   Archive,
   Bell,
+  Captions,
   Check,
   Download,
   EyeOff,
@@ -18,6 +19,7 @@ import {
   Sun,
   Type,
   UserX,
+  Volume2,
   Waves,
   X,
 } from 'lucide-react';
@@ -393,6 +395,73 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 {opt.label}
               </button>
             ))}
+          </div>
+        </div>
+
+        {/* Accessibility: Audio <-> Text */}
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-3.5 space-y-3">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <Captions className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
+              <div className="min-w-0">
+                <p className="text-sm font-semibold text-slate-900 dark:text-white">
+                  Transformar Áudios em Texto
+                </p>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  {appearance.autoTranscribeAudio
+                    ? 'Ativo · Transcreve automaticamente áudios recebidos no chat'
+                    : 'Manual · Use o botão "Ler em Texto" em cada áudio'}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() =>
+                onChangeAppearance({
+                  ...appearance,
+                  autoTranscribeAudio: !appearance.autoTranscribeAudio,
+                })
+              }
+              className={`min-h-[40px] px-3.5 rounded-xl text-sm font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                appearance.autoTranscribeAudio
+                  ? 'bg-teal-700 text-white'
+                  : 'border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-200'
+              }`}
+            >
+              {appearance.autoTranscribeAudio ? 'Automático' : 'Manual'}
+            </button>
+          </div>
+
+          <div className="pt-2.5 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <Volume2 className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
+              <div className="min-w-0">
+                <p className="text-sm font-semibold text-slate-900 dark:text-white">
+                  Botão "Ouvir" nas Mensagens Escritas
+                </p>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  {appearance.speakTextMessages
+                    ? 'Ativo · Permite ouvir textos falados em voz alta no chat'
+                    : 'Ajuda quem não sabe ler a ouvir mensagens de texto'}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() =>
+                onChangeAppearance({
+                  ...appearance,
+                  speakTextMessages: !appearance.speakTextMessages,
+                })
+              }
+              className={`min-h-[40px] px-3.5 rounded-xl text-sm font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                appearance.speakTextMessages
+                  ? 'bg-teal-700 text-white'
+                  : 'border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-200'
+              }`}
+            >
+              {appearance.speakTextMessages ? 'Ativo' : 'Ativar'}
+            </button>
           </div>
         </div>
 
