@@ -102,12 +102,16 @@ public class SeloNativeVoiceEngine {
         try {
             Context appCtx = activity.getApplicationContext();
             if (!webrtcInitialized) {
-                PeerConnectionFactory.InitializationOptions initOptions =
-                    PeerConnectionFactory.InitializationOptions.builder(appCtx)
-                        .setEnableInternalTracer(false)
-                        .createInitializationOptions();
-                PeerConnectionFactory.initialize(initOptions);
-                webrtcInitialized = true;
+                try {
+                    PeerConnectionFactory.InitializationOptions initOptions =
+                        PeerConnectionFactory.InitializationOptions.builder(appCtx)
+                            .setEnableInternalTracer(false)
+                            .createInitializationOptions();
+                    PeerConnectionFactory.initialize(initOptions);
+                    webrtcInitialized = true;
+                } catch (Throwable initErr) {
+                    return false;
+                }
             }
 
             JavaAudioDeviceModule.Builder admBuilder = JavaAudioDeviceModule.builder(appCtx)
