@@ -4921,9 +4921,9 @@ export default function App() {
               </p>
               <a
                 href={getApkDownloadHref(apkLatestInfo)}
-                {...(apkLatestInfo?.directDownloadReady
-                  ? { download: 'Selo.apk' }
-                  : { target: '_blank', rel: 'noopener noreferrer' })}
+                target="_blank"
+                rel="noopener noreferrer"
+                download="Selo.apk"
                 className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl border border-teal-700/25 bg-teal-700 hover:bg-teal-800 text-white text-sm font-semibold px-4 py-2 transition-colors"
               >
                 <Download className="w-4 h-4 shrink-0" />

@@ -496,7 +496,8 @@ async function startServer() {
   });
 
   const GITHUB_REPO = process.env.SELO_GITHUB_REPO?.trim() || 'SKYFALLLL007/Selo-app';
-  const GITHUB_RELEASES_FALLBACK_URL = `https://github.com/${GITHUB_REPO}/releases/tag/latest-apk`;
+  const GITHUB_RELEASES_FALLBACK_URL = `https://github.com/${GITHUB_REPO}/releases/download/latest-apk/Selo.apk`;
+  const GITHUB_RELEASES_PAGE_URL = `https://github.com/${GITHUB_REPO}/releases/tag/latest-apk`;
 
   function readLocalGradleApkVersion(): { versionCode: number; versionName: string } {
     const gradlePath = path.resolve(__dirname, 'android/app/build.gradle');
@@ -829,6 +830,8 @@ async function startServer() {
         }
 
         if (apkAsset) {
+          const directAssetDownloadUrl =
+            apkAsset.browser_download_url || GITHUB_RELEASES_FALLBACK_URL;
           const result: ResolvedApkRelease = {
             versionCode: remoteCode,
             versionName: remoteName,
@@ -836,8 +839,8 @@ async function startServer() {
             sha256: remoteSha256,
             builtAt: remoteBuiltAt,
             directDownloadReady: true,
-            downloadUrl: '/api/apk/download',
-            fallbackUrl: apkAsset.browser_download_url || GITHUB_RELEASES_FALLBACK_URL,
+            downloadUrl: directAssetDownloadUrl,
+            fallbackUrl: directAssetDownloadUrl,
             needsRepoPublicOrToken: false,
             sourceType: 'github-asset',
             upstreamUrl: apkAsset.url,
@@ -860,7 +863,7 @@ async function startServer() {
       sha256: null,
       builtAt: null,
       directDownloadReady: false,
-      downloadUrl: '',
+      downloadUrl: GITHUB_RELEASES_FALLBACK_URL,
       fallbackUrl: GITHUB_RELEASES_FALLBACK_URL,
       needsRepoPublicOrToken,
       sourceType: 'none',
@@ -888,57 +891,17 @@ async function startServer() {
 
   app.get('/api/apk/download', async (_req, res) => {
     const info = await resolveLatestApkRelease();
-    if (!info.directDownloadReady) {
-      res.status(404).json({
-        error: 'Arquivo Selo.apk ainda não disponível diretamente no servidor.',
-        fallbackUrl: info.fallbackUrl,
-      });
-      return;
-    }
-
     if (info.sourceType === 'local' && info.localFilePath && fs.existsSync(info.localFilePath)) {
       res.setHeader('Content-Type', 'application/vnd.android.package-archive');
       res.download(info.localFilePath, 'Selo.apk');
       return;
     }
 
-    if (!info.upstreamUrl) {
-      res.status(404).json({ error: 'Origem do APK não configurada.' });
-      return;
-    }
-
-    try {
-      const upstream = await fetchAssetWithSafeRedirect(
-        info.upstreamUrl,
-        info.upstreamAuthToken,
-        60_000
-      );
-      if (!upstream.ok || !upstream.body) {
-        res.status(502).json({ error: 'Falha ao obter o arquivo Selo.apk no momento.' });
-        return;
-      }
-
-      res.setHeader('Content-Type', 'application/vnd.android.package-archive');
-      res.setHeader('Content-Disposition', 'attachment; filename="Selo.apk"');
-      res.setHeader('Cache-Control', 'no-store');
-      const contentLen = upstream.headers.get('content-length');
-      if (contentLen) {
-        res.setHeader('Content-Length', contentLen);
-      }
-
-      const nodeStream = Readable.fromWeb(
-        upstream.body as unknown as import('stream/web').ReadableStream<Uint8Array>
-      );
-      nodeStream.on('error', () => {
-        if (!res.headersSent) res.status(502).end();
-        else res.end();
-      });
-      nodeStream.pipe(res);
-    } catch {
-      if (!res.headersSent) {
-        res.status(502).json({ error: 'Tempo esgotado ao baixar Selo.apk.' });
-      }
-    }
+    const targetUrl =
+      (info.fallbackUrl && /^https?:\/\//i.test(info.fallbackUrl))
+        ? info.fallbackUrl
+        : GITHUB_RELEASES_FALLBACK_URL;
+    res.redirect(302, targetUrl);
   });
 
 

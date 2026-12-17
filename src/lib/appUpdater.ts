@@ -165,8 +165,11 @@ export function formatApkSize(bytes?: number | null): string {
 }
 
 export function getApkDownloadHref(info: ApkLatestInfo | null): string {
-  if (info?.directDownloadReady && info.downloadUrl) {
-    return info.downloadUrl.startsWith('/') ? buildApiUrl(info.downloadUrl) : info.downloadUrl;
+  if (info?.fallbackUrl && /^https?:\/\//i.test(info.fallbackUrl) && info.fallbackUrl.includes('.apk')) {
+    return info.fallbackUrl;
   }
-  return info?.fallbackUrl || SELO_GITHUB_RELEASES_URL;
+  if (info?.downloadUrl && /^https?:\/\//i.test(info.downloadUrl)) {
+    return info.downloadUrl;
+  }
+  return SELO_GITHUB_RELEASES_URL;
 }
