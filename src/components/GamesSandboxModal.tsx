@@ -26,6 +26,7 @@ import {
   type CheckerColor,
   type CheckersGameState,
 } from '../lib/checkersEngine';
+import { isValidSafeAudioDataUrl } from '../lib/wirePayload';
 import type { Contact } from '../types';
 
 export interface GameChatMessage {
@@ -122,6 +123,7 @@ export const GamesSandboxModal: React.FC<GamesSandboxModalProps> = ({
   // Audio recording state for in-game chat
   const [isRecordingVoice, setIsRecordingVoice] = useState(false);
   const [recordingVoiceSeconds, setRecordingVoiceSeconds] = useState(0);
+  const [voiceError, setVoiceError] = useState('');
   const voiceRecTimerRef = useRef<number | null>(null);
   const voiceMediaRecRef = useRef<MediaRecorder | null>(null);
   const voiceRecChunksRef = useRef<Blob[]>([]);
@@ -306,13 +308,14 @@ export const GamesSandboxModal: React.FC<GamesSandboxModalProps> = ({
         }
       };
       rec.start(100);
+      setVoiceError('');
       setIsRecordingVoice(true);
       setRecordingVoiceSeconds(0);
       voiceRecTimerRef.current = window.setInterval(() => {
         setRecordingVoiceSeconds((s) => s + 1);
       }, 1000);
-    } catch (err) {
-      console.error('Falha ao acessar microfone para o chat:', err);
+    } catch {
+      setVoiceError('Permita acesso ao microfone para gravar áudio no chat.');
     }
   };
 
@@ -365,6 +368,10 @@ export const GamesSandboxModal: React.FC<GamesSandboxModalProps> = ({
       if (audioPlayerRef.current) {
         audioPlayerRef.current.pause();
       }
+      setPlayingAudioId(null);
+      return;
+    }
+    if (!isValidSafeAudioDataUrl(dataUrl)) {
       setPlayingAudioId(null);
       return;
     }
@@ -1068,7 +1075,10 @@ export const GamesSandboxModal: React.FC<GamesSandboxModalProps> = ({
 
               {/* Chat Composer with Dual Mic/Send Action Button */}
               {session.mode === 'online' && (
-                <div className="p-2 border-t border-slate-800 bg-slate-950/80 shrink-0">
+                <div className="p-2 border-t border-slate-800 bg-slate-950/80 shrink-0 space-y-1.5">
+                  {voiceError && (
+                    <p className="text-[11px] text-amber-300 px-1">{voiceError}</p>
+                  )}
                   {isRecordingVoice ? (
                     <div className="flex items-center justify-between gap-2 p-2 rounded-xl bg-red-950/40 border border-red-800">
                       <div className="flex items-center gap-2 text-xs font-semibold text-red-300">

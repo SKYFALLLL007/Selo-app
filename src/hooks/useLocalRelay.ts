@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { computeRelayAuthProof, isValidPublicKeyJwk } from '../lib/crypto';
 import {
   buildRelayWsUrl,
   isNativeCapacitorRuntime,
@@ -10,6 +11,7 @@ import type {
   DirectoryPeer,
   IncomingCallSignal,
   NearbyPeer,
+  PrivateKeyJwk,
   PublicKeyJwk,
   UserIdentity,
 } from '../types';
@@ -48,12 +50,18 @@ export interface IncomingLivePulse {
   timestamp: number;
 }
 
+export interface MailboxAuthCredential {
+  publicKeyJwk: PublicKeyJwk;
+  privateKeyJwk: PrivateKeyJwk;
+}
+
 interface UseLocalRelayOptions {
   identity: UserIdentity | null;
   discoverable: boolean;
   searchable: boolean;
   watchedPeerIds: string[];
   mailboxIds?: string[];
+  mailboxCredentials?: Record<string, MailboxAuthCredential>;
   onIncomingMessage: (msg: IncomingRelayMessage) => void;
   onIncomingSealedMessage?: (msg: IncomingSealedRelayMessage) => void;
   onIncomingLivePulse?: (pulse: IncomingLivePulse) => void;
@@ -69,6 +77,7 @@ export function useLocalRelay({
   searchable,
   watchedPeerIds,
   mailboxIds = [],
+  mailboxCredentials = {},
   onIncomingMessage,
   onIncomingSealedMessage,
   onIncomingLivePulse,
@@ -93,6 +102,9 @@ export function useLocalRelay({
   const searchableRef = useRef(searchable);
   const watchedPeerIdsRef = useRef(watchedPeerIds);
   const mailboxIdsRef = useRef(mailboxIds);
+  const mailboxCredentialsRef = useRef(mailboxCredentials);
+  const challengeRef = useRef<{ nonce: string; serverPublicKeyJwk: PublicKeyJwk } | null>(null);
+  const registeredSocketRef = useRef<WebSocket | null>(null);
   const callbacksRef = useRef({
     onIncomingMessage,
     onIncomingSealedMessage,
@@ -108,6 +120,7 @@ export function useLocalRelay({
   searchableRef.current = searchable;
   watchedPeerIdsRef.current = watchedPeerIds;
   mailboxIdsRef.current = mailboxIds;
+  mailboxCredentialsRef.current = mailboxCredentials;
   callbacksRef.current = {
     onIncomingMessage,
     onIncomingSealedMessage,
@@ -117,6 +130,42 @@ export function useLocalRelay({
     onIncomingCallSignal,
     onNameRejected,
   };
+
+  const buildAuthenticatedMailboxPayload = useCallback(
+    async (
+      boxes: string[],
+      challenge: { nonce: string; serverPublicKeyJwk: PublicKeyJwk } | null
+    ) => {
+      const creds = mailboxCredentialsRef.current;
+      const proofs: Record<string, { publicKeyJwk: PublicKeyJwk; proof: string }> = {};
+      if (challenge) {
+        await Promise.all(
+          boxes
+            .filter((id) => id.startsWith('selo_') && Boolean(creds[id]))
+            .map(async (id) => {
+              const cred = creds[id];
+              try {
+                const proof = await computeRelayAuthProof(
+                  cred.privateKeyJwk,
+                  challenge.serverPublicKeyJwk,
+                  challenge.nonce,
+                  id
+                );
+                proofs[id] = { publicKeyJwk: cred.publicKeyJwk, proof };
+              } catch {
+                // Skip invalid credential
+              }
+            })
+        );
+      }
+      return {
+        type: 'peer:mailboxes',
+        mailboxIds: boxes,
+        mailboxProofs: proofs,
+      };
+    },
+    []
+  );
 
   const isNativeHiddenWithoutCall = () =>
     isNativeCapacitorRuntime() &&
@@ -213,36 +262,11 @@ export function useLocalRelay({
     }
 
     wsRef.current = socket;
+    challengeRef.current = null;
+    registeredSocketRef.current = null;
 
     socket.onopen = () => {
-      setConnectionState('connected');
-      const currentId = identityRef.current;
-      if (currentId) {
-        socket.send(
-          JSON.stringify({
-            type: 'peer:register',
-            peerId: currentId.peerId,
-            displayName: currentId.displayName,
-            publicKeyJwk: currentId.publicKeyJwk,
-            discoverable: discoverableRef.current,
-            searchable: searchableRef.current,
-          })
-        );
-        if (mailboxIdsRef.current.length > 0) {
-          socket.send(
-            JSON.stringify({
-              type: 'peer:mailboxes',
-              mailboxIds: mailboxIdsRef.current,
-            })
-          );
-        }
-        socket.send(
-          JSON.stringify({
-            type: 'peers:watch',
-            peerIds: watchedPeerIdsRef.current,
-          })
-        );
-      }
+      // Wait for relay:challenge from server to authenticate peer:register before entering 'connected'
     };
 
     socket.onmessage = (event) => {
@@ -252,7 +276,63 @@ export function useLocalRelay({
       }
       try {
         const data = JSON.parse(event.data) as Record<string, unknown>;
-        if (data.type === 'peers:list' && Array.isArray(data.peers)) {
+        if (
+          data.type === 'relay:challenge' &&
+          typeof data.nonce === 'string' &&
+          isValidPublicKeyJwk(data.serverPublicKeyJwk)
+        ) {
+          const challenge = {
+            nonce: data.nonce,
+            serverPublicKeyJwk: data.serverPublicKeyJwk,
+          };
+          challengeRef.current = challenge;
+          const currentId = identityRef.current;
+          if (currentId) {
+            void computeRelayAuthProof(
+              currentId.privateKeyJwk,
+              challenge.serverPublicKeyJwk,
+              challenge.nonce,
+              currentId.peerId
+            )
+              .then((authProof) => {
+                if (socket.readyState !== WebSocket.OPEN || wsRef.current !== socket) return;
+                socket.send(
+                  JSON.stringify({
+                    type: 'peer:register',
+                    peerId: currentId.peerId,
+                    displayName: currentId.displayName,
+                    publicKeyJwk: currentId.publicKeyJwk,
+                    discoverable: discoverableRef.current,
+                    searchable: searchableRef.current,
+                    authProof,
+                  })
+                );
+              })
+              .catch(() => {
+                socket.close();
+              });
+          }
+        } else if (data.type === 'peer:registered') {
+          if (wsRef.current === socket) {
+            registeredSocketRef.current = socket;
+            setConnectionState('connected');
+            if (mailboxIdsRef.current.length > 0) {
+              void buildAuthenticatedMailboxPayload(mailboxIdsRef.current, challengeRef.current).then(
+                (payload) => {
+                  if (socket.readyState === WebSocket.OPEN && wsRef.current === socket) {
+                    socket.send(JSON.stringify(payload));
+                  }
+                }
+              );
+            }
+            socket.send(
+              JSON.stringify({
+                type: 'peers:watch',
+                peerIds: watchedPeerIdsRef.current,
+              })
+            );
+          }
+        } else if (data.type === 'peers:list' && Array.isArray(data.peers)) {
           setNearbyPeers(data.peers as NearbyPeer[]);
         } else if (data.type === 'peers:search_results' && typeof data.requestId === 'string') {
           const resolver = searchResolversRef.current.get(data.requestId);
@@ -344,6 +424,8 @@ export function useLocalRelay({
       }
       if (wsRef.current === socket) {
         wsRef.current = null;
+        registeredSocketRef.current = null;
+        challengeRef.current = null;
       }
       setConnectionState('disconnected');
       setNearbyPeers([]);
@@ -363,7 +445,7 @@ export function useLocalRelay({
     socket.onerror = () => {
       socket.close();
     };
-  }, [connectAnonSender]);
+  }, [buildAuthenticatedMailboxPayload, connectAnonSender]);
 
   useEffect(() => {
     if (!identity) {
@@ -503,7 +585,12 @@ export function useLocalRelay({
 
   useEffect(() => {
     const socket = wsRef.current;
-    if (socket && socket.readyState === WebSocket.OPEN && identity) {
+    if (
+      socket &&
+      socket.readyState === WebSocket.OPEN &&
+      registeredSocketRef.current === socket &&
+      identity
+    ) {
       socket.send(
         JSON.stringify({
           type: 'peer:discoverable',
@@ -518,7 +605,13 @@ export function useLocalRelay({
   const watchedKey = watchedPeerIds.join('|');
   useEffect(() => {
     const socket = wsRef.current;
-    if (socket && socket.readyState === WebSocket.OPEN && identity && connectionState === 'connected') {
+    if (
+      socket &&
+      socket.readyState === WebSocket.OPEN &&
+      registeredSocketRef.current === socket &&
+      identity &&
+      connectionState === 'connected'
+    ) {
       socket.send(
         JSON.stringify({
           type: 'peers:watch',
@@ -531,15 +624,22 @@ export function useLocalRelay({
   const mailboxesKey = mailboxIds.join('|');
   useEffect(() => {
     const socket = wsRef.current;
-    if (socket && socket.readyState === WebSocket.OPEN && identity && connectionState === 'connected') {
-      socket.send(
-        JSON.stringify({
-          type: 'peer:mailboxes',
-          mailboxIds: mailboxIdsRef.current,
-        })
+    if (
+      socket &&
+      socket.readyState === WebSocket.OPEN &&
+      registeredSocketRef.current === socket &&
+      identity &&
+      connectionState === 'connected'
+    ) {
+      void buildAuthenticatedMailboxPayload(mailboxIdsRef.current, challengeRef.current).then(
+        (payload) => {
+          if (socket.readyState === WebSocket.OPEN && wsRef.current === socket) {
+            socket.send(JSON.stringify(payload));
+          }
+        }
       );
     }
-  }, [mailboxesKey, identity, connectionState]);
+  }, [mailboxesKey, identity, connectionState, buildAuthenticatedMailboxPayload]);
 
   const sendRelayHandshake = useCallback(
     (type: 'relay:request' | 'relay:accept', toPeerId: string): boolean => {

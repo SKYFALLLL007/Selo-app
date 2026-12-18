@@ -42,6 +42,7 @@ public final class SeloNotificationHelper {
     public static final String PREFS_NAME = "selo_native_prefs";
     public static final String KEY_SERVER_URL = "server_url";
     public static final String KEY_TARGETS_JSON = "targets_json";
+    public static final String KEY_POLL_TOKEN = "blind_poll_token";
     public static final String KEY_ENABLED = "blind_alerts_enabled";
     public static final String KEY_LAST_ALERT_COUNT = "last_alert_count";
     public static final String KEY_LAST_WOKEN_CALL_ID = "last_woken_call_id";
@@ -366,8 +367,12 @@ public final class SeloNotificationHelper {
             JSONArray targetsArr = new JSONArray(rawTargets);
             if (targetsArr.length() == 0) return;
 
+            String pollToken = prefs.getString(KEY_POLL_TOKEN, "");
             JSONObject payload = new JSONObject();
             payload.put("targets", targetsArr);
+            if (pollToken != null && !pollToken.trim().isEmpty()) {
+                payload.put("pollToken", pollToken.trim());
+            }
             byte[] bodyBytes = payload.toString().getBytes(StandardCharsets.UTF_8);
 
             URL url = new URL(baseUrl + "/api/relay/pending-check");

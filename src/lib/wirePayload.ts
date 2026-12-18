@@ -266,6 +266,18 @@ function isBoardCoord(val: unknown): val is [number, number] {
   );
 }
 
+const SAFE_GAME_AUDIO_DATA_URL_RE =
+  /^data:audio\/[a-z0-9.+-]+(?:;[a-z0-9.=-]+)*;base64,[A-Za-z0-9+/=]+$/i;
+
+export function isValidSafeAudioDataUrl(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length >= 24 &&
+    value.length <= 524288 &&
+    SAFE_GAME_AUDIO_DATA_URL_RE.test(value)
+  );
+}
+
 export function encodeGameWirePayload(event: GameSyncEvent): Uint8Array {
   const cleanGameId = String(event.gameId || '')
     .replace(/[^a-zA-Z0-9_-]/g, '')
@@ -299,8 +311,8 @@ export function encodeGameWirePayload(event: GameSyncEvent): Uint8Array {
     ...(typeof event.ackSeq === 'number' && Number.isInteger(event.ackSeq) && event.ackSeq >= 0
       ? { ackSeq: event.ackSeq }
       : {}),
-    ...(typeof event.audioDataUrl === 'string' && event.audioDataUrl.startsWith('data:audio/')
-      ? { audioDataUrl: event.audioDataUrl.slice(0, 524288) }
+    ...(isValidSafeAudioDataUrl(event.audioDataUrl)
+      ? { audioDataUrl: event.audioDataUrl }
       : {}),
     ...(typeof event.audioDurationSec === 'number' && Number.isFinite(event.audioDurationSec) && event.audioDurationSec > 0
       ? { audioDurationSec: Math.min(300, Math.round(event.audioDurationSec * 10) / 10) }
@@ -519,8 +531,8 @@ export function decodeWirePayload(bytes: Uint8Array): DecodedWirePayload {
       ...(typeof rawJson.ackSeq === 'number' && Number.isInteger(rawJson.ackSeq) && rawJson.ackSeq >= 0
         ? { ackSeq: rawJson.ackSeq }
         : {}),
-      ...(typeof rawJson.audioDataUrl === 'string' && rawJson.audioDataUrl.startsWith('data:audio/')
-        ? { audioDataUrl: rawJson.audioDataUrl.slice(0, 524288) }
+      ...(isValidSafeAudioDataUrl(rawJson.audioDataUrl)
+        ? { audioDataUrl: rawJson.audioDataUrl }
         : {}),
       ...(typeof rawJson.audioDurationSec === 'number' && Number.isFinite(rawJson.audioDurationSec) && rawJson.audioDurationSec > 0
         ? { audioDurationSec: Math.min(300, Math.round(rawJson.audioDurationSec * 10) / 10) }

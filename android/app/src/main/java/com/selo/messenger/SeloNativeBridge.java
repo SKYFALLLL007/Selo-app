@@ -224,6 +224,22 @@ public class SeloNativeBridge {
     }
 
     @JavascriptInterface
+    public void setBlindPollToken(String token) {
+        try {
+            Context ctx = activity.getApplicationContext();
+            SharedPreferences prefs = ctx.getSharedPreferences(
+                SeloNotificationHelper.PREFS_NAME,
+                Context.MODE_PRIVATE
+            );
+            String cleanToken = (token != null) ? token.trim() : "";
+            prefs.edit()
+                .putString(SeloNotificationHelper.KEY_POLL_TOKEN, cleanToken)
+                .apply();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    @JavascriptInterface
     public String saveFileToDevice(String filename, String mimeType, String base64Data) {
         try {
             byte[] bytes = android.util.Base64.decode(base64Data, android.util.Base64.DEFAULT);

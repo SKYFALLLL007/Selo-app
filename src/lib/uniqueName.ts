@@ -1,5 +1,6 @@
+import { computeRelayAuthProof } from './crypto';
 import { buildApiUrl, isRelayServerAvailable } from './serverEndpoint';
-import type { PublicKeyJwk } from '../types';
+import type { PrivateKeyJwk, PublicKeyJwk } from '../types';
 
 export interface NameCheckResult {
   available: boolean;
@@ -61,6 +62,7 @@ export async function registerUniqueNameOnServer(params: {
   peerId: string;
   displayName: string;
   publicKeyJwk: PublicKeyJwk;
+  privateKeyJwk: PrivateKeyJwk;
 }): Promise<
   | { ok: true; displayName: string; offline?: boolean }
   | { ok: false; error: string; suggestion?: string; networkUnavailable?: boolean }
@@ -75,7 +77,33 @@ export async function registerUniqueNameOnServer(params: {
 
   try {
     const controller = new AbortController();
-    const timer = window.setTimeout(() => controller.abort(), 7000);
+    const timer = window.setTimeout(() => controller.abort(), 8000);
+
+    const chRes = await fetch(buildApiUrl('/api/auth/challenge'), {
+      cache: 'no-store',
+      signal: controller.signal,
+    });
+    const chData = (await chRes.json().catch(() => ({}))) as {
+      ok?: boolean;
+      nonce?: string;
+      serverPublicKeyJwk?: PublicKeyJwk;
+    };
+    if (!chRes.ok || !chData.ok || !chData.nonce || !chData.serverPublicKeyJwk) {
+      window.clearTimeout(timer);
+      return {
+        ok: false,
+        error: 'Não foi possível validar o desafio de segurança no servidor agora.',
+        networkUnavailable: true,
+      };
+    }
+
+    const authProof = await computeRelayAuthProof(
+      params.privateKeyJwk,
+      chData.serverPublicKeyJwk,
+      chData.nonce,
+      params.peerId
+    );
+
     const res = await fetch(buildApiUrl('/api/names/register'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -83,6 +111,8 @@ export async function registerUniqueNameOnServer(params: {
         peerId: params.peerId,
         displayName: clean,
         publicKeyJwk: params.publicKeyJwk,
+        nonce: chData.nonce,
+        authProof,
       }),
       signal: controller.signal,
     }).finally(() => window.clearTimeout(timer));

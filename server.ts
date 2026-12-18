@@ -63,11 +63,9 @@ function isValidPublicKeyJwk(value: unknown): value is PublicKeyJwk {
     obj.kty === 'EC' &&
     obj.crv === 'P-256' &&
     typeof obj.x === 'string' &&
-    obj.x.length > 10 &&
-    obj.x.length < 200 &&
+    /^[A-Za-z0-9_-]{32,128}$/.test(obj.x) &&
     typeof obj.y === 'string' &&
-    obj.y.length > 10 &&
-    obj.y.length < 200
+    /^[A-Za-z0-9_-]{32,128}$/.test(obj.y)
   );
 }
 
@@ -77,8 +75,33 @@ function sanitizeDisplayName(name: unknown): string {
   return cleaned || 'Anônimo';
 }
 
+function isSeloPeerId(id: unknown): id is string {
+  return typeof id === 'string' && /^selo_[a-f0-9]{16}$/.test(id);
+}
+
+function isDisposableMailboxId(id: unknown): id is string {
+  return typeof id === 'string' && /^mbox_[a-f0-9]{16,64}$/.test(id);
+}
+
 function isValidPeerId(id: unknown): id is string {
-  return typeof id === 'string' && /^[a-zA-Z0-9_-]{8,64}$/.test(id);
+  return isSeloPeerId(id) || isDisposableMailboxId(id);
+}
+
+function derivePeerIdFromPublicKeyJwk(pub: PublicKeyJwk): string {
+  const digest = crypto
+    .createHash('sha256')
+    .update(`${pub.kty}:${pub.crv}:${pub.x}:${pub.y}`)
+    .digest('hex')
+    .slice(0, 16)
+    .toLowerCase();
+  return `selo_${digest}`;
+}
+
+function constantTimeEqualStr(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
 }
 
 function isPrivateOrLocalHostname(hostname: string): boolean {
@@ -226,11 +249,202 @@ async function startServer() {
   webpush.setVapidDetails(vapidConfig.subject, vapidConfig.publicKey, vapidConfig.privateKey);
 
   app.disable('x-powered-by');
+  app.set('trust proxy', 1);
+
+  const serverAuthKeys = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
+  const rawServerAuthPub = serverAuthKeys.publicKey.export({ format: 'jwk' }) as Record<string, unknown>;
+  const serverAuthPublicKeyJwk: PublicKeyJwk = {
+    kty: 'EC',
+    crv: 'P-256',
+    x: String(rawServerAuthPub.x || ''),
+    y: String(rawServerAuthPub.y || ''),
+    ext: true,
+  };
+  const pollTokenSecret = crypto.randomBytes(32);
+
+  function verifyRelayAuthProof(
+    clientPublicKeyJwk: PublicKeyJwk,
+    nonce: unknown,
+    targetId: string,
+    proof: unknown
+  ): boolean {
+    if (typeof nonce !== 'string' || nonce.length < 16 || nonce.length > 128) return false;
+    if (typeof proof !== 'string' || !/^[A-Za-z0-9_-]{32,128}$/.test(proof)) return false;
+    try {
+      const clientPubKey = crypto.createPublicKey({
+        key: {
+          kty: 'EC',
+          crv: 'P-256',
+          x: clientPublicKeyJwk.x,
+          y: clientPublicKeyJwk.y,
+        },
+        format: 'jwk',
+      });
+      const sharedBits = crypto.diffieHellman({
+        privateKey: serverAuthKeys.privateKey,
+        publicKey: clientPubKey,
+      });
+      const expected = crypto
+        .createHmac('sha256', sharedBits)
+        .update(`selo-auth-v1|${nonce}|${targetId}`)
+        .digest('base64url');
+      return constantTimeEqualStr(expected, proof);
+    } catch {
+      return false;
+    }
+  }
+
+  function issueSignedPollToken(seloTargets: string[]): string {
+    const payload = JSON.stringify({
+      t: seloTargets,
+      exp: Date.now() + 30 * 24 * 60 * 60 * 1000,
+    });
+    const encoded = Buffer.from(payload, 'utf8').toString('base64url');
+    const sig = crypto
+      .createHmac('sha256', pollTokenSecret)
+      .update(encoded)
+      .digest('base64url');
+    return `${encoded}.${sig}`;
+  }
+
+  function verifySignedPollToken(token: unknown): Set<string> | null {
+    if (typeof token !== 'string' || token.length < 20 || token.length > 8192) return null;
+    const dotIdx = token.indexOf('.');
+    if (dotIdx <= 0) return null;
+    const encoded = token.slice(0, dotIdx);
+    const sig = token.slice(dotIdx + 1);
+    const expectedSig = crypto
+      .createHmac('sha256', pollTokenSecret)
+      .update(encoded)
+      .digest('base64url');
+    if (!constantTimeEqualStr(expectedSig, sig)) return null;
+    try {
+      const parsed = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as {
+        t?: unknown;
+        exp?: unknown;
+      };
+      if (typeof parsed.exp !== 'number' || parsed.exp <= Date.now()) return null;
+      if (!Array.isArray(parsed.t)) return null;
+      const set = new Set<string>();
+      for (const item of parsed.t) {
+        if (isSeloPeerId(item)) set.add(item);
+      }
+      return set;
+    } catch {
+      return null;
+    }
+  }
+
+  const httpAuthChallenges = new Map<string, number>();
+
+  function issueHttpChallenge(): string {
+    const now = Date.now();
+    if (httpAuthChallenges.size >= 4000) {
+      for (const [k, exp] of httpAuthChallenges.entries()) {
+        if (exp <= now || httpAuthChallenges.size >= 4000) {
+          httpAuthChallenges.delete(k);
+        }
+        if (httpAuthChallenges.size < 3500) break;
+      }
+    }
+    const nonce = crypto.randomBytes(24).toString('base64url');
+    httpAuthChallenges.set(nonce, now + 90_000);
+    return nonce;
+  }
+
+  function consumeHttpChallenge(nonce: unknown): boolean {
+    if (typeof nonce !== 'string' || nonce.length < 16 || nonce.length > 128) return false;
+    const exp = httpAuthChallenges.get(nonce);
+    if (!exp) return false;
+    httpAuthChallenges.delete(nonce);
+    return exp > Date.now();
+  }
+
+  function getClientIp(req: express.Request): string {
+    const fwd = req.headers['x-forwarded-for'];
+    const raw =
+      typeof fwd === 'string' && fwd.trim()
+        ? fwd.split(',')[0].trim()
+        : req.ip || req.socket?.remoteAddress || 'unknown';
+    return raw.slice(0, 64);
+  }
+
+  function createRateLimiter(maxRequests: number, windowMs: number) {
+    const hits = new Map<string, { count: number; resetAt: number }>();
+    return (req: express.Request, res: express.Response, next: express.NextFunction) => {
+      const now = Date.now();
+      if (hits.size > 5000) {
+        for (const [k, v] of hits.entries()) {
+          if (v.resetAt <= now) hits.delete(k);
+        }
+      }
+      const key = getClientIp(req);
+      const entry = hits.get(key);
+      if (!entry || entry.resetAt <= now) {
+        hits.set(key, { count: 1, resetAt: now + windowMs });
+        next();
+        return;
+      }
+      if (entry.count >= maxRequests) {
+        res.status(429).json({ ok: false, error: 'Muitas requisições em pouco tempo. Aguarde alguns segundos.' });
+        return;
+      }
+      entry.count += 1;
+      next();
+    };
+  }
+
+  const rateLimitAuth = createRateLimiter(45, 60_000);
+  const rateLimitNamesWrite = createRateLimiter(20, 60_000);
+  const rateLimitNamesCheck = createRateLimiter(60, 60_000);
+  const rateLimitPush = createRateLimiter(30, 60_000);
+  const rateLimitPendingCheck = createRateLimiter(90, 60_000);
+  const rateLimitMedia = createRateLimiter(25, 60_000);
+
+  function isAllowedCorsOrigin(origin: string, req: express.Request): boolean {
+    if (
+      origin === 'https://localhost' ||
+      origin === 'http://localhost' ||
+      origin === 'capacitor://localhost' ||
+      origin === 'ionic://localhost' ||
+      /^https?:\/\/(localhost|127\.0\.0\.1)(:\d{1,5})?$/i.test(origin)
+    ) {
+      return true;
+    }
+    const envOrigin = process.env.SELO_ALLOWED_ORIGIN?.trim();
+    if (envOrigin && origin === envOrigin) return true;
+
+    const reqHost = String(req.headers['x-forwarded-host'] || req.headers.host || '')
+      .split(',')[0]
+      .trim()
+      .toLowerCase();
+    try {
+      const parsed = new URL(origin);
+      if (reqHost && parsed.host.toLowerCase() === reqHost) {
+        return true;
+      }
+    } catch {
+      return false;
+    }
+    return false;
+  }
+
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('Permissions-Policy', 'geolocation=(), payment=(), usb=()');
+    next();
+  });
 
   app.use('/api', (req, res, next) => {
-    res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+    res.setHeader('Cache-Control', 'no-store');
+    const origin = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
+    if (origin && isAllowedCorsOrigin(origin, req)) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+    }
     if (req.method === 'OPTIONS') {
       res.status(204).end();
       return;
@@ -238,7 +452,7 @@ async function startServer() {
     next();
   });
 
-  app.post('/api/audio/transcribe', express.json({ limit: '10mb' }), async (req, res) => {
+  app.post('/api/audio/transcribe', rateLimitMedia, express.json({ limit: '10mb' }), async (req, res) => {
     if (!process.env.GEMINI_API_KEY) {
       res.status(503).json({
         error: 'Transcrição automática indisponível neste servidor (chave de API não configurada).',
@@ -293,6 +507,14 @@ async function startServer() {
 
   app.use(express.json({ limit: '64kb' }));
 
+
+  app.get('/api/auth/challenge', rateLimitAuth, (_req, res) => {
+    res.json({
+      ok: true,
+      nonce: issueHttpChallenge(),
+      serverPublicKeyJwk: serverAuthPublicKeyJwk,
+    });
+  });
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, mode: 'local-relay' });
@@ -379,7 +601,7 @@ async function startServer() {
     res.json({ publicKey: vapidConfig.publicKey });
   });
 
-  app.get('/api/youtube/search', async (req, res) => {
+  app.get('/api/youtube/search', rateLimitMedia, async (req, res) => {
     const rawQuery = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 120) : '';
     if (!rawQuery) {
       res.status(400).json({ error: 'Informe um termo para buscar no YouTube.' });
@@ -475,16 +697,15 @@ async function startServer() {
     }
   });
 
-  app.post('/api/vault/download', (req, res) => {
+  app.post('/api/vault/download', rateLimitMedia, (req, res) => {
     try {
       const { filename, base64 } = (req.body || {}) as { filename?: string; base64?: string };
-      if (!base64 || typeof base64 !== 'string') {
-        res.status(400).send('Dados ausentes');
+      if (!base64 || typeof base64 !== 'string' || base64.length > 64_000) {
+        res.status(400).send('Dados ausentes ou inválidos');
         return;
       }
-      const safeName = typeof filename === 'string' && filename.trim()
-        ? filename.replace(/[^\w.-]/g, '_')
-        : 'selo-backup.selo';
+      const rawName = typeof filename === 'string' && filename.trim() ? path.basename(filename.trim()) : 'selo-backup.selo';
+      const safeName = rawName.replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 80) || 'selo-backup.selo';
       const buffer = Buffer.from(base64, 'base64');
       res.setHeader('Content-Type', 'application/octet-stream');
       res.setHeader('Content-Disposition', `attachment; filename="${safeName}"`);
@@ -992,6 +1213,7 @@ async function startServer() {
 
   const peers = new Map<string, ConnectedPeer>();
   const socketToPeerId = new Map<WebSocket, string>();
+  const socketChallenges = new Map<WebSocket, string>();
   const socketWatchList = new Map<WebSocket, Set<string>>();
   const socketMailboxes = new Map<WebSocket, Set<string>>();
   const mailboxToSockets = new Map<string, Set<WebSocket>>();
@@ -1306,8 +1528,13 @@ async function startServer() {
     if (changed) schedulePersistState();
   }
 
-  app.post('/api/push/subscribe', (req, res) => {
-    const body = req.body as { subscription?: unknown; targets?: unknown } | undefined;
+  app.post('/api/push/subscribe', rateLimitPush, (req, res) => {
+    const body = req.body as {
+      subscription?: unknown;
+      targets?: unknown;
+      nonce?: unknown;
+      targetProofs?: unknown;
+    } | undefined;
     const validSub = parseValidPushSubscription(body?.subscription);
     if (!validSub) {
       res.status(400).json({ error: 'Assinatura Push inválida.' });
@@ -1316,15 +1543,40 @@ async function startServer() {
 
     const rawTargets = Array.isArray(body?.targets) ? body.targets : [];
     const targetSet = new Set<string>();
+    const seloTargets: string[] = [];
     for (const item of rawTargets) {
       if (isValidPeerId(item)) {
         targetSet.add(item);
+        if (isSeloPeerId(item)) seloTargets.push(item);
         if (targetSet.size >= MAX_PUSH_TARGETS_PER_REQ) break;
       }
     }
     if (targetSet.size === 0) {
       res.status(400).json({ error: 'Nenhum identificador de entrega válido.' });
       return;
+    }
+
+    if (seloTargets.length > 0) {
+      if (!consumeHttpChallenge(body?.nonce)) {
+        res.status(403).json({ error: 'Desafio criptográfico expirado ou ausente para registro Push.' });
+        return;
+      }
+      const proofs =
+        body?.targetProofs && typeof body.targetProofs === 'object'
+          ? (body.targetProofs as Record<string, { publicKeyJwk?: unknown; proof?: unknown }>)
+          : {};
+      for (const seloId of seloTargets) {
+        const entry = proofs[seloId];
+        if (
+          !entry ||
+          !isValidPublicKeyJwk(entry.publicKeyJwk) ||
+          derivePeerIdFromPublicKeyJwk(entry.publicKeyJwk) !== seloId ||
+          !verifyRelayAuthProof(entry.publicKeyJwk, body?.nonce, seloId, entry.proof)
+        ) {
+          res.status(403).json({ error: 'Assinatura criptográfica inválida para identificador Push.' });
+          return;
+        }
+      }
     }
 
     const now = Date.now();
@@ -1352,7 +1604,7 @@ async function startServer() {
     res.json({ ok: true, count: targetSet.size });
   });
 
-  app.post('/api/push/unsubscribe', (req, res) => {
+  app.post('/api/push/unsubscribe', rateLimitPush, (req, res) => {
     const body = req.body as { endpoint?: unknown } | undefined;
     if (typeof body?.endpoint !== 'string' || body.endpoint.length > 2048) {
       res.status(400).json({ error: 'Endpoint inválido.' });
@@ -1362,7 +1614,7 @@ async function startServer() {
     res.json({ ok: true });
   });
 
-  app.get('/api/names/check', (req, res) => {
+  app.get('/api/names/check', rateLimitNamesCheck, (req, res) => {
     const rawName = typeof req.query.name === 'string' ? req.query.name : '';
     const peerId = typeof req.query.peerId === 'string' ? req.query.peerId : '';
     const clean = sanitizeDisplayName(rawName);
@@ -1394,14 +1646,27 @@ async function startServer() {
     res.json({ ok: true, available: true, displayName: clean });
   });
 
-  app.post('/api/names/register', (req, res) => {
+  app.post('/api/names/register', rateLimitNamesWrite, (req, res) => {
     const body = req.body as {
       peerId?: unknown;
       displayName?: unknown;
       publicKeyJwk?: unknown;
+      nonce?: unknown;
+      authProof?: unknown;
     } | undefined;
-    if (!isValidPeerId(body?.peerId) || !isValidPublicKeyJwk(body?.publicKeyJwk)) {
+    if (!isSeloPeerId(body?.peerId) || !isValidPublicKeyJwk(body?.publicKeyJwk)) {
       res.status(400).json({ ok: false, error: 'Identidade inválida para registro de nome.' });
+      return;
+    }
+    if (derivePeerIdFromPublicKeyJwk(body.publicKeyJwk) !== body.peerId) {
+      res.status(403).json({ ok: false, error: 'Identificador não corresponde à chave pública informada.' });
+      return;
+    }
+    if (
+      !consumeHttpChallenge(body.nonce) ||
+      !verifyRelayAuthProof(body.publicKeyJwk, body.nonce, body.peerId, body.authProof)
+    ) {
+      res.status(403).json({ ok: false, error: 'Prova criptográfica de identidade inválida ou expirada.' });
       return;
     }
 
@@ -1443,22 +1708,81 @@ async function startServer() {
     res.json({ ok: true, displayName: result.displayName });
   });
 
-  app.post('/api/relay/pending-check', (req, res) => {
-    const { targets } = req.body as { targets?: string[] };
+  app.post('/api/relay/poll-token', rateLimitAuth, (req, res) => {
+    const body = req.body as {
+      targets?: unknown;
+      nonce?: unknown;
+      targetProofs?: unknown;
+    } | undefined;
+    if (!consumeHttpChallenge(body?.nonce)) {
+      res.status(403).json({ ok: false, error: 'Desafio criptográfico inválido ou expirado.' });
+      return;
+    }
+    const rawTargets = Array.isArray(body?.targets) ? body.targets : [];
+    const seloTargets: string[] = [];
+    for (const item of rawTargets) {
+      if (isSeloPeerId(item)) {
+        seloTargets.push(item);
+        if (seloTargets.length >= MAX_PUSH_TARGETS_PER_REQ) break;
+      }
+    }
+    const proofs =
+      body?.targetProofs && typeof body.targetProofs === 'object'
+        ? (body.targetProofs as Record<string, { publicKeyJwk?: unknown; proof?: unknown }>)
+        : {};
+    const verifiedTargets: string[] = [];
+    for (const seloId of seloTargets) {
+      const entry = proofs[seloId];
+      if (
+        entry &&
+        isValidPublicKeyJwk(entry.publicKeyJwk) &&
+        derivePeerIdFromPublicKeyJwk(entry.publicKeyJwk) === seloId &&
+        verifyRelayAuthProof(entry.publicKeyJwk, body?.nonce, seloId, entry.proof)
+      ) {
+        verifiedTargets.push(seloId);
+      }
+    }
+    if (seloTargets.length > 0 && verifiedTargets.length !== seloTargets.length) {
+      res.status(403).json({ ok: false, error: 'Falha ao autenticar identificadores de escuta.' });
+      return;
+    }
+    res.json({ ok: true, pollToken: issueSignedPollToken(verifiedTargets) });
+  });
+
+  app.post('/api/relay/pending-check', rateLimitPendingCheck, (req, res) => {
+    const { targets, pollToken } = (req.body || {}) as { targets?: unknown; pollToken?: unknown };
     if (!Array.isArray(targets) || targets.length === 0) {
-      res.json({ ok: true, count: 0, hasPending: false, incomingCall: null });
+      res.json({ ok: true, count: 0, hasPending: false, incomingCall: null, livePulses: [] });
       return;
     }
     const now = Date.now();
     let totalPending = 0;
     let incomingCall: { callId: string; fromName: string; timestamp: number } | null = null;
-    const cleanTargets = targets.filter((t) => typeof t === 'string' && t.length > 0).slice(0, 200);
-    const cleanSet = new Set(cleanTargets);
+    const cleanTargets: string[] = [];
+    const cleanSet = new Set<string>();
+    for (const t of targets) {
+      if (isValidPeerId(t) && !cleanSet.has(t)) {
+        cleanSet.add(t);
+        cleanTargets.push(t);
+        if (cleanTargets.length >= MAX_PUSH_TARGETS_PER_REQ) break;
+      }
+    }
+    if (cleanTargets.length === 0) {
+      res.json({ ok: true, count: 0, hasPending: false, incomingCall: null, livePulses: [] });
+      return;
+    }
+
+    const authorizedSeloSet = verifySignedPollToken(pollToken);
+    const isTargetAuthorized = (targetId: string) =>
+      isDisposableMailboxId(targetId) || Boolean(authorizedSeloSet && authorizedSeloSet.has(targetId));
 
     const livePulses: Array<{ id: string; toTargetId: string; envelope: string; timestamp: number }> = [];
 
     for (const targetId of cleanTargets) {
-      recentBackgroundPollTargets.set(targetId, now);
+      const authorized = isTargetAuthorized(targetId);
+      if (authorized) {
+        recentBackgroundPollTargets.set(targetId, now);
+      }
       const sealed = pendingSealedMessages.get(targetId);
       const direct = pendingMessages.get(targetId);
       const handshakes = pendingHandshakes.get(targetId);
@@ -1466,17 +1790,19 @@ async function startServer() {
       if (direct && direct.length > 0) totalPending += direct.length;
       if (handshakes && handshakes.length > 0) totalPending += handshakes.length;
 
-      const queuedPulses = pendingLivePulses.get(targetId);
-      if (queuedPulses && queuedPulses.length > 0) {
-        pendingLivePulses.delete(targetId);
-        for (const pulse of queuedPulses) {
-          if (pulse.expiresAt > now) {
-            livePulses.push({
-              id: pulse.id,
-              toTargetId: pulse.toTargetId,
-              envelope: pulse.envelope,
-              timestamp: pulse.timestamp,
-            });
+      if (authorized) {
+        const queuedPulses = pendingLivePulses.get(targetId);
+        if (queuedPulses && queuedPulses.length > 0) {
+          pendingLivePulses.delete(targetId);
+          for (const pulse of queuedPulses) {
+            if (pulse.expiresAt > now) {
+              livePulses.push({
+                id: pulse.id,
+                toTargetId: pulse.toTargetId,
+                envelope: pulse.envelope,
+                timestamp: pulse.timestamp,
+              });
+            }
           }
         }
       }
@@ -1487,10 +1813,11 @@ async function startServer() {
         activeRingingCalls.delete(callId);
         continue;
       }
-      if (call.targets.some((t) => cleanSet.has(t))) {
+      const matchedTarget = call.targets.find((t) => cleanSet.has(t));
+      if (matchedTarget) {
         incomingCall = {
           callId: call.callId,
-          fromName: call.fromName,
+          fromName: isTargetAuthorized(matchedTarget) ? call.fromName : 'Contato Selo',
           timestamp: call.timestamp,
         };
         break;
@@ -1849,10 +2176,31 @@ async function startServer() {
   wss.on('connection', (ws, req) => {
     req.socket?.setNoDelay?.(true);
     req.socket?.setKeepAlive?.(true, 15_000);
+    const challengeNonce = crypto.randomBytes(24).toString('base64url');
+    socketChallenges.set(ws, challengeNonce);
+    sendJson(ws, {
+      type: 'relay:challenge',
+      nonce: challengeNonce,
+      serverPublicKeyJwk: serverAuthPublicKeyJwk,
+    });
+
+    let wsRateCount = 0;
+    let wsRateWindowStart = Date.now();
+
     ws.on('error', () => {
       // Prevent unhandled socket error crashes on abrupt mobile disconnects
     });
     ws.on('message', (rawData) => {
+      const rateNow = Date.now();
+      if (rateNow - wsRateWindowStart > 3000) {
+        wsRateWindowStart = rateNow;
+        wsRateCount = 1;
+      } else {
+        wsRateCount += 1;
+        if (wsRateCount > 240) {
+          return;
+        }
+      }
       let msg: Record<string, unknown>;
       try {
         const text = typeof rawData === 'string' ? rawData : rawData.toString('utf8');
@@ -2027,10 +2375,29 @@ async function startServer() {
       }
 
       if (type === 'peer:register') {
-        if (!isValidPeerId(msg.peerId) || !isValidPublicKeyJwk(msg.publicKeyJwk)) {
+        if (!isSeloPeerId(msg.peerId) || !isValidPublicKeyJwk(msg.publicKeyJwk)) {
           sendJson(ws, { type: 'error', message: 'Identidade inválida.' });
           return;
         }
+        if (derivePeerIdFromPublicKeyJwk(msg.publicKeyJwk) !== msg.peerId) {
+          sendJson(ws, { type: 'error', message: 'Chave pública incompatível com o identificador.' });
+          return;
+        }
+        const socketNonce = socketChallenges.get(ws);
+        if (
+          !socketNonce ||
+          !verifyRelayAuthProof(msg.publicKeyJwk, socketNonce, msg.peerId, msg.authProof)
+        ) {
+          sendJson(ws, { type: 'error', message: 'Falha na autenticação criptográfica da identidade.' });
+          return;
+        }
+
+        const existingDir = directory.get(msg.peerId);
+        if (existingDir && !samePublicKeyJwk(existingDir.publicKeyJwk, msg.publicKeyJwk)) {
+          sendJson(ws, { type: 'error', message: 'Chave pública divergente da identidade registrada.' });
+          return;
+        }
+
         const existingId = socketToPeerId.get(ws);
         if (existingId && existingId !== msg.peerId) {
           peers.delete(existingId);
@@ -2092,12 +2459,44 @@ async function startServer() {
 
       if (type === 'peer:mailboxes') {
         const rawBoxes = Array.isArray(msg.mailboxIds) ? msg.mailboxIds : [];
+        const rawProofs =
+          msg.mailboxProofs && typeof msg.mailboxProofs === 'object'
+            ? (msg.mailboxProofs as Record<string, { publicKeyJwk?: unknown; proof?: unknown }>)
+            : {};
+        const socketNonce = socketChallenges.get(ws);
         const nextSet = new Set<string>();
         for (const item of rawBoxes) {
-          if (isValidPeerId(item)) {
-            nextSet.add(item);
-            if (nextSet.size >= 200) break;
+          if (isSeloPeerId(item)) {
+            if (item === sender.peerId) {
+              nextSet.add(item);
+            } else if (socketNonce) {
+              const proofEntry = rawProofs[item];
+              if (
+                proofEntry &&
+                isValidPublicKeyJwk(proofEntry.publicKeyJwk) &&
+                derivePeerIdFromPublicKeyJwk(proofEntry.publicKeyJwk) === item &&
+                verifyRelayAuthProof(proofEntry.publicKeyJwk, socketNonce, item, proofEntry.proof)
+              ) {
+                nextSet.add(item);
+              }
+            }
+          } else if (isDisposableMailboxId(item)) {
+            const existingSockets = mailboxToSockets.get(item);
+            let claimedByOtherPeer = false;
+            if (existingSockets) {
+              for (const existingWs of existingSockets) {
+                const ownerPeerId = socketToPeerId.get(existingWs);
+                if (existingWs !== ws && ownerPeerId && ownerPeerId !== sender.peerId && existingWs.readyState === WebSocket.OPEN) {
+                  claimedByOtherPeer = true;
+                  break;
+                }
+              }
+            }
+            if (!claimedByOtherPeer) {
+              nextSet.add(item);
+            }
           }
+          if (nextSet.size >= 200) break;
         }
 
         const prevSet = socketMailboxes.get(ws) || new Set<string>();
@@ -2436,6 +2835,10 @@ async function startServer() {
           (isValidPeerId(msg.fallbackToPeerId) ? getTargetSocket(msg.fallbackToPeerId) : null);
 
         if (signalType === 'call:offer' && safeSdp) {
+          if (activeRingingCalls.size >= 500) {
+            const oldestCall = activeRingingCalls.keys().next().value;
+            if (oldestCall) activeRingingCalls.delete(oldestCall);
+          }
           const deliveredSockets = new WeakSet<WebSocket>();
           if (targetWs) deliveredSockets.add(targetWs);
           activeRingingCalls.set(msg.callId, {
@@ -2454,7 +2857,15 @@ async function startServer() {
           signalType === 'call:hangup' ||
           signalType === 'call:busy'
         ) {
-          activeRingingCalls.delete(msg.callId);
+          const existingCall = activeRingingCalls.get(msg.callId);
+          if (
+            existingCall &&
+            (existingCall.fromPeerId === sender.peerId ||
+              existingCall.fromPeerId === effectiveFromPeerId ||
+              existingCall.targets.some((t) => t === sender.peerId || socketMailboxes.get(ws)?.has(t)))
+          ) {
+            activeRingingCalls.delete(msg.callId);
+          }
         }
 
         if (!targetWs) {
@@ -2498,6 +2909,7 @@ async function startServer() {
     });
 
     ws.on('close', () => {
+      socketChallenges.delete(ws);
       socketWatchList.delete(ws);
       const boxes = socketMailboxes.get(ws);
       if (boxes) {

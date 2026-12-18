@@ -1,5 +1,5 @@
 import type { PublicKeyJwk, UserIdentity } from '../types';
-import { isValidPublicKeyJwk } from './crypto';
+import { derivePeerIdAndFingerprint, isValidPublicKeyJwk } from './crypto';
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -202,6 +202,11 @@ export async function unsealMessageEnvelope(params: {
     typeof parsed.ct !== 'string'
   ) {
     throw new Error('Certificado interno do remetente selado inválido.');
+  }
+
+  const derivedSender = await derivePeerIdAndFingerprint(parsed.fk);
+  if (derivedSender.peerId !== parsed.fp) {
+    throw new Error('Identidade do remetente selado incompatível com a chave pública.');
   }
 
   return {

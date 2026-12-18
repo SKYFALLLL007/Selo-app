@@ -71,6 +71,44 @@ export async function derivePeerIdAndFingerprint(pub: PublicKeyJwk): Promise<{
   return { peerId, fingerprint };
 }
 
+export async function computeRelayAuthProof(
+  privateKeyJwk: PrivateKeyJwk,
+  serverPublicKeyJwk: PublicKeyJwk,
+  nonce: string,
+  targetId: string
+): Promise<string> {
+  const privateKey = await crypto.subtle.importKey(
+    'jwk',
+    privateKeyJwk as JsonWebKey,
+    { name: 'ECDH', namedCurve: 'P-256' },
+    false,
+    ['deriveBits']
+  );
+  const serverPublicKey = await crypto.subtle.importKey(
+    'jwk',
+    serverPublicKeyJwk as JsonWebKey,
+    { name: 'ECDH', namedCurve: 'P-256' },
+    false,
+    []
+  );
+  const sharedBits = await crypto.subtle.deriveBits(
+    { name: 'ECDH', public: serverPublicKey },
+    privateKey,
+    256
+  );
+  const hmacKey = await crypto.subtle.importKey(
+    'raw',
+    sharedBits,
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+  const sig = new Uint8Array(
+    await crypto.subtle.sign('HMAC', hmacKey, encoder.encode(`selo-auth-v1|${nonce}|${targetId}`))
+  );
+  return bytesToBase64Url(sig);
+}
+
 export async function generateIdentity(displayName: string): Promise<UserIdentity> {
   const keyPair = await crypto.subtle.generateKey(
     { name: 'ECDH', namedCurve: 'P-256' },

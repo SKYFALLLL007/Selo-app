@@ -2638,6 +2638,31 @@ export default function App() {
     return Array.from(ids);
   }, [identity, mailboxIds]);
 
+  const mailboxCredentials = useMemo(() => {
+    const creds: Record<string, { publicKeyJwk: UserIdentity['publicKeyJwk']; privateKeyJwk: UserIdentity['privateKeyJwk'] }> = {};
+    for (const c of contacts) {
+      if (c.myLocalIdentity?.peerId) {
+        creds[c.myLocalIdentity.peerId] = {
+          publicKeyJwk: c.myLocalIdentity.publicKeyJwk,
+          privateKeyJwk: c.myLocalIdentity.privateKeyJwk,
+        };
+      }
+    }
+    for (const p of pendingAliases) {
+      creds[p.peerId] = {
+        publicKeyJwk: p.publicKeyJwk,
+        privateKeyJwk: p.privateKeyJwk,
+      };
+    }
+    if (identity) {
+      creds[identity.peerId] = {
+        publicKeyJwk: identity.publicKeyJwk,
+        privateKeyJwk: identity.privateKeyJwk,
+      };
+    }
+    return creds;
+  }, [contacts, pendingAliases, identity]);
+
   useEffect(() => {
     (window as unknown as { __seloActiveVoiceCall?: boolean }).__seloActiveVoiceCall = Boolean(callState);
   }, [callState]);
@@ -2645,20 +2670,20 @@ export default function App() {
   useEffect(() => {
     if (!hasNativeAndroidNotifications() || pushTargets.length === 0) return;
     if (localStorage.getItem('selo_blind_push_enabled_v1') === null && getNotificationPermission() === 'granted') {
-      void enableAndSyncBlindPush(pushTargets).then((res) => {
+      void enableAndSyncBlindPush(pushTargets, mailboxCredentials).then((res) => {
         setNotifPermission(getNotificationPermission());
         if (res.ok) setBlindPushEnabled(true);
       });
     }
-  }, [pushTargets]);
+  }, [pushTargets, mailboxCredentials]);
 
   useEffect(() => {
     if (!blindPushEnabled || pushTargets.length === 0) return;
     const timer = window.setTimeout(() => {
-      void syncBlindPushTargets(pushTargets);
+      void syncBlindPushTargets(pushTargets, mailboxCredentials);
     }, 350);
     const onEndpointChanged = () => {
-      void syncBlindPushTargets(pushTargets);
+      void syncBlindPushTargets(pushTargets, mailboxCredentials);
     };
     const onVisible = () => {
       if (document.visibilityState === 'visible') {
@@ -2679,7 +2704,7 @@ export default function App() {
       window.removeEventListener('focus', onFocus);
       document.removeEventListener('visibilitychange', onVisible);
     };
-  }, [blindPushEnabled, pushTargets]);
+  }, [blindPushEnabled, pushTargets, mailboxCredentials]);
 
   useEffect(() => {
     const audioMode = appearance.backgroundLiveAudio ?? 'always';
@@ -2794,6 +2819,7 @@ export default function App() {
     searchable,
     watchedPeerIds,
     mailboxIds,
+    mailboxCredentials,
     onIncomingMessage: handleIncomingRelayMessage,
     onIncomingSealedMessage: handleIncomingSealedMessage,
     onIncomingLivePulse: handleIncomingLivePulse,
@@ -3252,6 +3278,7 @@ export default function App() {
         peerId: created.peerId,
         displayName: created.displayName,
         publicKeyJwk: created.publicKeyJwk,
+        privateKeyJwk: created.privateKeyJwk,
       });
       if (!reg.ok && !reg.networkUnavailable) {
         setOnboardingError(reg.error);
@@ -4154,7 +4181,7 @@ export default function App() {
         return;
       }
 
-      const res = await enableAndSyncBlindPush(pushTargets);
+      const res = await enableAndSyncBlindPush(pushTargets, mailboxCredentials);
       setNotifPermission(getNotificationPermission());
       if (res.ok) {
         setBlindPushEnabled(true);
@@ -5801,6 +5828,7 @@ export default function App() {
                       peerId: identity.peerId,
                       displayName: newName,
                       publicKeyJwk: identity.publicKeyJwk,
+                      privateKeyJwk: identity.privateKeyJwk,
                     });
                     if (!reg.ok && !reg.networkUnavailable) {
                       return { ok: false, error: reg.error };

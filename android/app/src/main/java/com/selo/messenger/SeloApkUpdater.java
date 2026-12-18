@@ -307,7 +307,7 @@ public final class SeloApkUpdater {
             }
             return null;
         } catch (Exception ignored) {
-            return null;
+            return "Não foi possível validar a assinatura do APK baixado.";
         }
     }
 
@@ -315,11 +315,11 @@ public final class SeloApkUpdater {
     private static boolean hasMatchingSigningCertificate(PackageInfo installed, PackageInfo archive) {
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                if (installed.signingInfo == null || archive.signingInfo == null) return true;
+                if (installed.signingInfo == null || archive.signingInfo == null) return false;
                 Signature[] instSigs = installed.signingInfo.getApkContentsSigners();
                 Signature[] archSigs = archive.signingInfo.getApkContentsSigners();
                 if (instSigs == null || archSigs == null || instSigs.length == 0 || archSigs.length == 0) {
-                    return true;
+                    return false;
                 }
                 for (Signature a : archSigs) {
                     for (Signature b : instSigs) {
@@ -328,16 +328,19 @@ public final class SeloApkUpdater {
                 }
                 return false;
             } else {
-                if (installed.signatures == null || archive.signatures == null) return true;
+                if (installed.signatures == null || archive.signatures == null ||
+                    installed.signatures.length == 0 || archive.signatures.length == 0) {
+                    return false;
+                }
                 for (Signature a : archive.signatures) {
                     for (Signature b : installed.signatures) {
                         if (Arrays.equals(a.toByteArray(), b.toByteArray())) return true;
                     }
                 }
-                return installed.signatures.length == 0 || archive.signatures.length == 0;
+                return false;
             }
         } catch (Exception ignored) {
-            return true;
+            return false;
         }
     }
 
@@ -346,6 +349,9 @@ public final class SeloApkUpdater {
         String current = rawUrl;
         for (int i = 0; i <= maxRedirects; i++) {
             URL url = new URL(current);
+            if (!"https".equalsIgnoreCase(url.getProtocol()) && !isLocalHttp(current)) {
+                throw new SecurityException("Esquema de URL inseguro bloqueado.");
+            }
             HttpURLConnection conn = (HttpURLConnection) url.openConnection();
             conn.setInstanceFollowRedirects(false);
             conn.setConnectTimeout(15_000);
@@ -365,7 +371,12 @@ public final class SeloApkUpdater {
                     throw new IllegalStateException("Redirect sem destino.");
                 }
                 URL nextUrl = new URL(url, location);
-                current = nextUrl.toString();
+                String nextStr = nextUrl.toString();
+                boolean downgrade = "https".equalsIgnoreCase(url.getProtocol()) && !"https".equalsIgnoreCase(nextUrl.getProtocol());
+                if (downgrade || (!"https".equalsIgnoreCase(nextUrl.getProtocol()) && !isLocalHttp(nextStr))) {
+                    throw new SecurityException("Redirecionamento inseguro bloqueado.");
+                }
+                current = nextStr;
                 continue;
             }
             return conn;

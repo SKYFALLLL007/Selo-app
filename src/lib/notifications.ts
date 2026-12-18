@@ -1,6 +1,13 @@
 // Device notification helpers + Zero-Knowledge Blind Web Push (VAPID) + Native Android Bridge
 
+import { computeRelayAuthProof } from './crypto';
 import { buildApiUrl, getConfiguredServerBaseUrl } from './serverEndpoint';
+import type { PrivateKeyJwk, PublicKeyJwk } from '../types';
+
+export type PushTargetCredentialMap = Record<
+  string,
+  { publicKeyJwk: PublicKeyJwk; privateKeyJwk: PrivateKeyJwk }
+>;
 
 const NOTIF_ENABLED_KEY = 'selo_notifications_enabled_v1';
 const BLIND_PUSH_ENABLED_KEY = 'selo_blind_push_enabled_v1';
@@ -14,6 +21,7 @@ interface SeloAndroidNativeBridge {
   showBlindNotification: (title: string, body: string) => void;
   resetPendingBadge: () => void;
   syncBlindConfig: (serverUrl: string, targetsJson: string, enabled: boolean) => void;
+  setBlindPollToken?: (token: string) => void;
   setVoiceCallAudioMode?: (active: boolean) => void;
   setVoiceCallSpeakerphone?: (enabled: boolean) => void;
   reassertVoiceCallAudioRouting?: () => void;
@@ -444,8 +452,73 @@ async function fetchVapidPublicKey(): Promise<string> {
   return data.publicKey;
 }
 
+async function buildPushTargetProofs(
+  targets: string[],
+  targetCredentials?: PushTargetCredentialMap
+): Promise<{
+  nonce?: string;
+  targetProofs?: Record<string, { publicKeyJwk: PublicKeyJwk; proof: string }>;
+}> {
+  const seloTargets = targets.filter((t) => t.startsWith('selo_') && Boolean(targetCredentials?.[t]));
+  if (seloTargets.length === 0 || !targetCredentials) return {};
+
+  const chRes = await fetch(buildApiUrl('/api/auth/challenge'), { cache: 'no-store' });
+  const chData = (await chRes.json().catch(() => ({}))) as {
+    ok?: boolean;
+    nonce?: string;
+    serverPublicKeyJwk?: PublicKeyJwk;
+  };
+  if (!chRes.ok || !chData.ok || !chData.nonce || !chData.serverPublicKeyJwk) {
+    throw new Error('Não foi possível autenticar os identificadores de entrega.');
+  }
+
+  const targetProofs: Record<string, { publicKeyJwk: PublicKeyJwk; proof: string }> = {};
+  await Promise.all(
+    seloTargets.map(async (id) => {
+      const cred = targetCredentials[id];
+      if (!cred) return;
+      const proof = await computeRelayAuthProof(
+        cred.privateKeyJwk,
+        chData.serverPublicKeyJwk!,
+        chData.nonce!,
+        id
+      );
+      targetProofs[id] = { publicKeyJwk: cred.publicKeyJwk, proof };
+    })
+  );
+
+  return { nonce: chData.nonce, targetProofs };
+}
+
+async function syncNativePollToken(
+  nativeBridge: SeloAndroidNativeBridge,
+  targets: string[],
+  targetCredentials?: PushTargetCredentialMap
+): Promise<void> {
+  if (typeof nativeBridge.setBlindPollToken !== 'function') return;
+  try {
+    const proofPayload = await buildPushTargetProofs(targets, targetCredentials);
+    if (!proofPayload.nonce) return;
+    const res = await fetch(buildApiUrl('/api/relay/poll-token'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        targets: targets.slice(0, 200),
+        ...proofPayload,
+      }),
+    });
+    const data = (await res.json().catch(() => ({}))) as { ok?: boolean; pollToken?: string };
+    if (res.ok && data.ok && typeof data.pollToken === 'string') {
+      nativeBridge.setBlindPollToken(data.pollToken);
+    }
+  } catch {
+    // Silent retry next sync
+  }
+}
+
 export async function enableAndSyncBlindPush(
-  targets: string[]
+  targets: string[],
+  targetCredentials?: PushTargetCredentialMap
 ): Promise<{ ok: true } | { ok: false; reason: string }> {
   const nativeBridge = getNativeAndroidBridge();
   if (nativeBridge) {
@@ -467,6 +540,7 @@ export async function enableAndSyncBlindPush(
     try {
       const baseUrl = getConfiguredServerBaseUrl();
       nativeBridge.syncBlindConfig(baseUrl, JSON.stringify(targets.slice(0, 200)), true);
+      void syncNativePollToken(nativeBridge, targets.slice(0, 200), targetCredentials);
       saveBlindPushEnabled(true);
       return { ok: true };
     } catch {
@@ -524,12 +598,14 @@ export async function enableAndSyncBlindPush(
       });
     }
 
+    const proofPayload = await buildPushTargetProofs(targets.slice(0, 200), targetCredentials);
     const res = await fetch(buildApiUrl('/api/push/subscribe'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         subscription: sub.toJSON(),
         targets: targets.slice(0, 200),
+        ...proofPayload,
       }),
     });
 
@@ -550,7 +626,10 @@ export async function enableAndSyncBlindPush(
   }
 }
 
-export async function syncBlindPushTargets(targets: string[]): Promise<void> {
+export async function syncBlindPushTargets(
+  targets: string[],
+  targetCredentials?: PushTargetCredentialMap
+): Promise<void> {
   if (!loadBlindPushEnabled()) return;
   if (targets.length === 0) return;
 
@@ -563,6 +642,7 @@ export async function syncBlindPushTargets(targets: string[]): Promise<void> {
         JSON.stringify(targets.slice(0, 200)),
         true
       );
+      void syncNativePollToken(nativeBridge, targets.slice(0, 200), targetCredentials);
     } catch {
       // Ignore native bridge error
     }
@@ -583,12 +663,14 @@ export async function syncBlindPushTargets(targets: string[]): Promise<void> {
       });
     }
 
+    const proofPayload = await buildPushTargetProofs(targets.slice(0, 200), targetCredentials);
     await fetch(buildApiUrl('/api/push/subscribe'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         subscription: sub.toJSON(),
         targets: targets.slice(0, 200),
+        ...proofPayload,
       }),
     });
   } catch {
