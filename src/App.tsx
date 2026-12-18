@@ -1335,9 +1335,9 @@ export default function App() {
                 return;
               }
 
-              if (ev.action === 'chat' && ev.text) {
+              if (ev.action === 'chat' && (ev.text || ev.audioDataUrl)) {
                 const msgId = ev.msgId || incoming.id;
-                const msgText = ev.text;
+                const msgText = ev.text || (ev.audioDataUrl ? 'Mensagem de voz' : '');
                 const msgTs = ev.sentAt || incoming.timestamp || Date.now();
                 setGameSession((prev) => {
                   if (
@@ -1361,6 +1361,8 @@ export default function App() {
                         senderName: latestContact.displayName,
                         text: msgText,
                         timestamp: msgTs,
+                        audioDataUrl: ev.audioDataUrl,
+                        audioDurationSec: ev.audioDurationSec,
                       },
                     ].slice(-120),
                   };
@@ -3830,14 +3832,15 @@ export default function App() {
   );
 
   const handleGameChat = useCallback(
-    (text: string) => {
+    (text: string, audio?: { dataUrl: string; durationSec: number }) => {
       const curr = gameSessionRef.current;
       if (!curr || curr.mode !== 'online') return;
-      const clean = text.trim().slice(0, 300);
-      if (!clean) return;
+      const clean = (text || '').trim().slice(0, 300);
+      if (!clean && !audio?.dataUrl) return;
       const msgId = crypto.randomUUID();
       const sentAt = Date.now();
       const myName = identityRef.current?.displayName || 'Você';
+      const displayText = clean || (audio ? 'Mensagem de voz' : '');
       setGameSession((prev) => {
         if (!prev || prev.gameId !== curr.gameId) return prev;
         return {
@@ -3848,8 +3851,10 @@ export default function App() {
               id: msgId,
               sender: 'me' as const,
               senderName: myName,
-              text: clean,
+              text: displayText,
               timestamp: sentAt,
+              audioDataUrl: audio?.dataUrl,
+              audioDurationSec: audio?.durationSec,
             },
           ].slice(-120),
         };
@@ -3858,9 +3863,11 @@ export default function App() {
         game: 'checkers',
         gameId: curr.gameId,
         action: 'chat',
-        text: clean,
+        text: displayText,
         msgId,
         sentAt,
+        audioDataUrl: audio?.dataUrl,
+        audioDurationSec: audio?.durationSec,
       });
     },
     [sendGameSyncEvent]
@@ -6772,8 +6779,6 @@ export default function App() {
           relayConnected={connectionState === 'connected'}
           session={gameSession}
           pendingInvites={pendingGameInvites}
-          callState={callState}
-          callDurationSec={callDurationSec}
           onInviteContact={handleInviteToGame}
           onStartLocalMatch={handleStartLocalCheckers}
           onAcceptInvite={handleAcceptGameInvite}
@@ -6785,15 +6790,6 @@ export default function App() {
           onRematch={handleGameRematch}
           onLeaveMatch={handleLeaveGame}
           onSyncGame={handleSyncGame}
-          onStartVoiceCall={(contact) => {
-            void handleStartVoiceCall(contact);
-          }}
-          onAcceptVoiceCall={() => {
-            void handleAcceptVoiceCall();
-          }}
-          onRejectVoiceCall={handleRejectVoiceCall}
-          onHangupVoiceCall={handleHangupVoiceCall}
-          onToggleCallMute={handleToggleCallMute}
           onClose={() => setShowGamesModal(false)}
         />
       )}

@@ -299,6 +299,12 @@ export function encodeGameWirePayload(event: GameSyncEvent): Uint8Array {
     ...(typeof event.ackSeq === 'number' && Number.isInteger(event.ackSeq) && event.ackSeq >= 0
       ? { ackSeq: event.ackSeq }
       : {}),
+    ...(typeof event.audioDataUrl === 'string' && event.audioDataUrl.startsWith('data:audio/')
+      ? { audioDataUrl: event.audioDataUrl.slice(0, 524288) }
+      : {}),
+    ...(typeof event.audioDurationSec === 'number' && Number.isFinite(event.audioDurationSec) && event.audioDurationSec > 0
+      ? { audioDurationSec: Math.min(300, Math.round(event.audioDurationSec * 10) / 10) }
+      : {}),
   };
 
   const jsonBytes = encoder.encode(JSON.stringify(clean));
@@ -512,6 +518,12 @@ export function decodeWirePayload(bytes: Uint8Array): DecodedWirePayload {
       ...(typeof rawJson.winReason === 'string' ? { winReason: rawJson.winReason as any } : {}),
       ...(typeof rawJson.ackSeq === 'number' && Number.isInteger(rawJson.ackSeq) && rawJson.ackSeq >= 0
         ? { ackSeq: rawJson.ackSeq }
+        : {}),
+      ...(typeof rawJson.audioDataUrl === 'string' && rawJson.audioDataUrl.startsWith('data:audio/')
+        ? { audioDataUrl: rawJson.audioDataUrl.slice(0, 524288) }
+        : {}),
+      ...(typeof rawJson.audioDurationSec === 'number' && Number.isFinite(rawJson.audioDurationSec) && rawJson.audioDurationSec > 0
+        ? { audioDurationSec: Math.min(300, Math.round(rawJson.audioDurationSec * 10) / 10) }
         : {}),
     };
     return { kind: 'game', event };

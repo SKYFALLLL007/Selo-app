@@ -205,6 +205,8 @@ export interface GameSyncEvent {
   winner?: 'light' | 'dark' | null;
   winReason?: 'no-pieces' | 'no-moves' | 'resign' | null;
   ackSeq?: number;
+  audioDataUrl?: string;
+  audioDurationSec?: number;
 }
 
 export interface NearbyPeer {
