@@ -185,7 +185,10 @@ export type GameSyncAction =
   | 'chat'
   | 'resign'
   | 'rematch'
-  | 'close';
+  | 'close'
+  | 'sync_req'
+  | 'sync_resp'
+  | 'move_ack';
 
 export interface GameSyncEvent {
   game: 'checkers';
@@ -197,6 +200,11 @@ export interface GameSyncEvent {
   text?: string;
   msgId?: string;
   sentAt: number;
+  boardCompact?: string;
+  turn?: 'light' | 'dark';
+  winner?: 'light' | 'dark' | null;
+  winReason?: 'no-pieces' | 'no-moves' | 'resign' | null;
+  ackSeq?: number;
 }
 
 export interface NearbyPeer {

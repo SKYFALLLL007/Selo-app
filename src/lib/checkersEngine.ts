@@ -385,3 +385,80 @@ export function playCheckerSound(kind: 'move' | 'capture' | 'king' | 'win' | 'ch
     // Ignore audio context errors
   }
 }
+
+/**
+ * Compactly encodes an 8x8 checkers board (32 playable dark squares) into a 32-character ASCII string.
+ * '.' = empty, 'l' = light normal, 'L' = light king, 'd' = dark normal, 'D' = dark king
+ */
+export function compactEncodeCheckersBoard(board: CheckersBoard): string {
+  let str = '';
+  for (let r = 0; r < 8; r++) {
+    for (let c = 0; c < 8; c++) {
+      if (isDarkSquare(r, c)) {
+        const piece = board[r][c];
+        if (!piece) {
+          str += '.';
+        } else if (piece.color === 'light') {
+          str += piece.isKing ? 'L' : 'l';
+        } else {
+          str += piece.isKing ? 'D' : 'd';
+        }
+      }
+    }
+  }
+  return str;
+}
+
+/**
+ * Reconstitutes an 8x8 CheckersBoard from a 32-character compact string.
+ */
+export function compactDecodeCheckersBoard(str: string): CheckersBoard | null {
+  if (typeof str !== 'string' || str.length !== 32) return null;
+  const board: CheckersBoard = Array.from({ length: 8 }, () => Array<CheckerPiece | null>(8).fill(null));
+  let idx = 0;
+  for (let r = 0; r < 8; r++) {
+    for (let c = 0; c < 8; c++) {
+      if (isDarkSquare(r, c)) {
+        const char = str[idx++];
+        if (char === '.') {
+          board[r][c] = null;
+        } else if (char === 'l') {
+          board[r][c] = { color: 'light', isKing: false };
+        } else if (char === 'L') {
+          board[r][c] = { color: 'light', isKing: true };
+        } else if (char === 'd') {
+          board[r][c] = { color: 'dark', isKing: false };
+        } else if (char === 'D') {
+          board[r][c] = { color: 'dark', isKing: true };
+        } else {
+          return null;
+        }
+      }
+    }
+  }
+  return board;
+}
+
+/**
+ * Reconstructs a full CheckersGameState from a snapshot (board, turn, winner)
+ */
+export function reconstructCheckersState(
+  board: CheckersBoard,
+  turn: CheckerColor,
+  winner: CheckerColor | null = null,
+  winReason: 'no-pieces' | 'no-moves' | 'resign' | null = null,
+  lastMove: { from: [number, number]; to: [number, number]; captured: boolean } | null = null
+): CheckersGameState {
+  const counts = countPieces(board);
+  return {
+    board,
+    turn,
+    mustContinueFrom: null,
+    moveCount: 0,
+    lastMove,
+    capturedByLight: Math.max(0, 12 - counts.dark),
+    capturedByDark: Math.max(0, 12 - counts.light),
+    winner,
+    winReason,
+  };
+}

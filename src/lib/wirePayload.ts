@@ -246,6 +246,9 @@ const VALID_GAME_ACTIONS = new Set<GameSyncAction>([
   'resign',
   'rematch',
   'close',
+  'sync_req',
+  'sync_resp',
+  'move_ack',
 ]);
 
 function isBoardCoord(val: unknown): val is [number, number] {
@@ -286,6 +289,15 @@ export function encodeGameWirePayload(event: GameSyncEvent): Uint8Array {
       : {}),
     ...(typeof event.msgId === 'string' && event.msgId.trim()
       ? { msgId: event.msgId.trim().slice(0, 64) }
+      : {}),
+    ...(typeof event.boardCompact === 'string' && event.boardCompact.length === 32
+      ? { boardCompact: event.boardCompact }
+      : {}),
+    ...(event.turn === 'light' || event.turn === 'dark' ? { turn: event.turn } : {}),
+    ...(event.winner === 'light' || event.winner === 'dark' ? { winner: event.winner } : {}),
+    ...(typeof event.winReason === 'string' ? { winReason: event.winReason as any } : {}),
+    ...(typeof event.ackSeq === 'number' && Number.isInteger(event.ackSeq) && event.ackSeq >= 0
+      ? { ackSeq: event.ackSeq }
       : {}),
   };
 
@@ -491,6 +503,15 @@ export function decodeWirePayload(bytes: Uint8Array): DecodedWirePayload {
         : {}),
       ...(typeof rawJson.msgId === 'string' && rawJson.msgId.trim()
         ? { msgId: rawJson.msgId.trim().slice(0, 64) }
+        : {}),
+      ...(typeof rawJson.boardCompact === 'string' && rawJson.boardCompact.length === 32
+        ? { boardCompact: rawJson.boardCompact }
+        : {}),
+      ...(rawJson.turn === 'light' || rawJson.turn === 'dark' ? { turn: rawJson.turn } : {}),
+      ...(rawJson.winner === 'light' || rawJson.winner === 'dark' ? { winner: rawJson.winner } : {}),
+      ...(typeof rawJson.winReason === 'string' ? { winReason: rawJson.winReason as any } : {}),
+      ...(typeof rawJson.ackSeq === 'number' && Number.isInteger(rawJson.ackSeq) && rawJson.ackSeq >= 0
+        ? { ackSeq: rawJson.ackSeq }
         : {}),
     };
     return { kind: 'game', event };

@@ -172,7 +172,13 @@ import {
   padWirePayload,
   sanitizeFileName,
 } from './lib/wirePayload';
-import { applyCheckersMove, createInitialCheckersState } from './lib/checkersEngine';
+import {
+  applyCheckersMove,
+  compactDecodeCheckersBoard,
+  compactEncodeCheckersBoard,
+  createInitialCheckersState,
+  reconstructCheckersState,
+} from './lib/checkersEngine';
 import {
   useLocalRelay,
   type IncomingLivePulse,
@@ -371,6 +377,7 @@ export default function App() {
   const [gameSession, setGameSession] = useState<OnlineCheckersSession | null>(null);
   const gameSessionRef = useRef<OnlineCheckersSession | null>(null);
   gameSessionRef.current = gameSession;
+  const pendingMoveRetryRef = useRef<{ seq: number; timer: number } | null>(null);
   const [pendingGameInvites, setPendingGameInvites] = useState<
     Array<{ gameId: string; peerId: string; peerName: string; receivedAt: number }>
   >([]);
@@ -1194,6 +1201,16 @@ export default function App() {
               if (ev.action === 'move' && ev.from && ev.to) {
                 const fromCoord = ev.from;
                 const toCoord = ev.to;
+                // Immediately acknowledge the move with its sequence number
+                if (typeof ev.seq === 'number') {
+                  void sendGameSyncEvent(latestContact.peerId, {
+                    game: 'checkers',
+                    gameId: ev.gameId,
+                    action: 'move_ack',
+                    ackSeq: ev.seq,
+                    sentAt: Date.now(),
+                  });
+                }
                 setGameSession((prev) => {
                   if (
                     !prev ||
@@ -1208,14 +1225,113 @@ export default function App() {
                     return prev;
                   }
                   const applied = applyCheckersMove(prev.gameState, fromCoord, toCoord);
-                  if (!applied) return prev;
-                  return {
-                    ...prev,
-                    gameState: applied.nextState,
-                    status: applied.nextState.winner ? 'finished' : 'playing',
-                    seq: (prev.seq || 0) + 1,
-                  };
+                  if (applied) {
+                    return {
+                      ...prev,
+                      gameState: applied.nextState,
+                      status: applied.nextState.winner ? 'finished' : 'playing',
+                      seq: Math.max((prev.seq || 0) + 1, ev.seq || 0),
+                      syncStatus: 'synced',
+                      lastSyncedAt: Date.now(),
+                    };
+                  }
+                  // Self-healing recovery: if direct move application failed due to previous packet drop or desync,
+                  // recover exact board state from the authoritative compact snapshot sent in this event!
+                  if (ev.boardCompact) {
+                    const fallbackBoard = compactDecodeCheckersBoard(ev.boardCompact);
+                    if (fallbackBoard) {
+                      const recoveredState = reconstructCheckersState(
+                        fallbackBoard,
+                        ev.turn || prev.myColor,
+                        ev.winner,
+                        ev.winReason,
+                        { from: fromCoord, to: toCoord, captured: false }
+                      );
+                      return {
+                        ...prev,
+                        gameState: recoveredState,
+                        status: recoveredState.winner ? 'finished' : 'playing',
+                        seq: Math.max((prev.seq || 0) + 1, ev.seq || 0),
+                        syncStatus: 'synced',
+                        lastSyncedAt: Date.now(),
+                      };
+                    }
+                  }
+                  return prev;
                 });
+                return;
+              }
+
+              if (ev.action === 'move_ack' && typeof ev.ackSeq === 'number') {
+                if (pendingMoveRetryRef.current && pendingMoveRetryRef.current.seq === ev.ackSeq) {
+                  window.clearTimeout(pendingMoveRetryRef.current.timer);
+                  pendingMoveRetryRef.current = null;
+                }
+                setGameSession((prev) => (prev ? { ...prev, syncStatus: 'synced', lastSyncedAt: Date.now() } : null));
+                return;
+              }
+
+              if (ev.action === 'sync_req') {
+                const curr = gameSessionRef.current;
+                if (
+                  curr &&
+                  curr.mode === 'online' &&
+                  curr.gameId === ev.gameId &&
+                  curr.peerId === latestContact.peerId
+                ) {
+                  void sendGameSyncEvent(latestContact.peerId, {
+                    game: 'checkers',
+                    gameId: curr.gameId,
+                    action: 'sync_resp',
+                    boardCompact: compactEncodeCheckersBoard(curr.gameState.board),
+                    turn: curr.gameState.turn,
+                    winner: curr.gameState.winner,
+                    winReason: curr.gameState.winReason,
+                    seq: curr.seq,
+                    sentAt: Date.now(),
+                  });
+                }
+                return;
+              }
+
+              if (ev.action === 'sync_resp' && ev.boardCompact) {
+                const restoredBoard = compactDecodeCheckersBoard(ev.boardCompact);
+                if (restoredBoard) {
+                  setGameSession((prev) => {
+                    if (
+                      !prev ||
+                      prev.mode !== 'online' ||
+                      prev.gameId !== ev.gameId ||
+                      prev.peerId !== latestContact.peerId
+                    ) {
+                      return prev;
+                    }
+                    const recovered = reconstructCheckersState(
+                      restoredBoard,
+                      ev.turn || prev.myColor,
+                      ev.winner,
+                      ev.winReason
+                    );
+                    return {
+                      ...prev,
+                      gameState: recovered,
+                      status: recovered.winner ? 'finished' : 'playing',
+                      seq: Math.max(prev.seq || 0, ev.seq || 0),
+                      syncStatus: 'synced',
+                      lastSyncedAt: Date.now(),
+                      chat: [
+                        ...prev.chat,
+                        {
+                          id: crypto.randomUUID(),
+                          sender: 'system' as const,
+                          senderName: 'Selo',
+                          text: 'Partida sincronizada com sucesso!',
+                          timestamp: Date.now(),
+                        },
+                      ].slice(-120),
+                    };
+                  });
+                }
                 return;
               }
 
@@ -3675,15 +3791,39 @@ export default function App() {
         };
       });
       if (curr.mode === 'online') {
-        void sendGameSyncEvent(curr.peerId, {
+        const boardCompact = compactEncodeCheckersBoard(applied.nextState.board);
+        const movePayload: GameSyncEvent = {
           game: 'checkers',
           gameId: curr.gameId,
           action: 'move',
           from,
           to,
           seq: nextSeq,
+          boardCompact,
+          turn: applied.nextState.turn,
+          winner: applied.nextState.winner,
+          winReason: applied.nextState.winReason,
           sentAt: Date.now(),
-        });
+        };
+        void sendGameSyncEvent(curr.peerId, movePayload);
+
+        // Schedule automatic retry if acknowledgement is not received within 1500ms
+        if (pendingMoveRetryRef.current) {
+          window.clearTimeout(pendingMoveRetryRef.current.timer);
+        }
+        const timer = window.setTimeout(() => {
+          const latest = gameSessionRef.current;
+          if (
+            latest &&
+            latest.mode === 'online' &&
+            latest.gameId === curr.gameId &&
+            latest.status === 'playing' &&
+            latest.seq === nextSeq
+          ) {
+            void sendGameSyncEvent(latest.peerId, movePayload);
+          }
+        }, 1500);
+        pendingMoveRetryRef.current = { seq: nextSeq, timer };
       }
     },
     [sendGameSyncEvent]
@@ -3807,6 +3947,10 @@ export default function App() {
   }, [sendGameSyncEvent]);
 
   const handleLeaveGame = useCallback(() => {
+    if (pendingMoveRetryRef.current) {
+      window.clearTimeout(pendingMoveRetryRef.current.timer);
+      pendingMoveRetryRef.current = null;
+    }
     const curr = gameSessionRef.current;
     if (curr && curr.mode === 'online') {
       void sendGameSyncEvent(curr.peerId, {
@@ -3818,6 +3962,38 @@ export default function App() {
     }
     setGameSession(null);
   }, [sendGameSyncEvent]);
+
+  const handleSyncGame = useCallback(() => {
+    const curr = gameSessionRef.current;
+    if (!curr || curr.mode !== 'online' || curr.status !== 'playing') return;
+    setGameSession((prev) => (prev ? { ...prev, syncStatus: 'syncing' } : null));
+    void sendGameSyncEvent(curr.peerId, {
+      game: 'checkers',
+      gameId: curr.gameId,
+      action: 'sync_req',
+      seq: curr.seq,
+      sentAt: Date.now(),
+    });
+  }, [sendGameSyncEvent]);
+
+  // Auto-reconnect & state recovery when network re-establishes
+  const prevPeerOnlineRef = useRef<boolean>(false);
+  useEffect(() => {
+    const curr = gameSessionRef.current;
+    if (!curr || curr.mode !== 'online' || curr.status !== 'playing') {
+      prevPeerOnlineRef.current = false;
+      return;
+    }
+    const contact = contactsRef.current.find((c) => c.peerId === curr.peerId);
+    const isPeerOnline = Boolean(
+      connectionState === 'connected' &&
+        (onlinePeers[curr.peerId] || (contact?.theirAliasId && onlinePeers[contact.theirAliasId]))
+    );
+    if (isPeerOnline && !prevPeerOnlineRef.current) {
+      handleSyncGame();
+    }
+    prevPeerOnlineRef.current = isPeerOnline;
+  }, [connectionState, onlinePeers, handleSyncGame]);
 
   const cleanupAudioRecorder = useCallback(() => {
     if (recordingTimerRef.current !== null) {
@@ -6608,6 +6784,7 @@ export default function App() {
           onResign={handleGameResign}
           onRematch={handleGameRematch}
           onLeaveMatch={handleLeaveGame}
+          onSyncGame={handleSyncGame}
           onStartVoiceCall={(contact) => {
             void handleStartVoiceCall(contact);
           }}

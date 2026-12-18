@@ -8,6 +8,7 @@ import {
   MicOff,
   Phone,
   PhoneOff,
+  RefreshCw,
   RotateCcw,
   Send,
   ShieldCheck,
@@ -46,6 +47,8 @@ export interface OnlineCheckersSession {
   gameState: CheckersGameState;
   seq: number;
   chat: GameChatMessage[];
+  syncStatus?: 'synced' | 'syncing' | 'reconnecting';
+  lastSyncedAt?: number;
 }
 
 interface GamesSandboxModalProps {
@@ -78,6 +81,7 @@ interface GamesSandboxModalProps {
   onResign: () => void;
   onRematch: () => void;
   onLeaveMatch: () => void;
+  onSyncGame?: () => void;
   onStartVoiceCall: (contact: Contact) => void;
   onAcceptVoiceCall: () => void;
   onRejectVoiceCall: () => void;
@@ -119,6 +123,7 @@ export const GamesSandboxModal: React.FC<GamesSandboxModalProps> = ({
   onResign,
   onRematch,
   onLeaveMatch,
+  onSyncGame,
   onStartVoiceCall,
   onAcceptVoiceCall,
   onRejectVoiceCall,
@@ -656,13 +661,34 @@ export const GamesSandboxModal: React.FC<GamesSandboxModalProps> = ({
                     </div>
                   </div>
 
-                  {session.status === 'playing' &&
-                    session.gameState.turn === (flipBoard ? 'light' : 'dark') && (
-                      <span className="text-xs font-semibold text-amber-700 dark:text-amber-300 tabular-nums">
-                        Vez de jogar
-                      </span>
+                  <div className="flex items-center gap-2">
+                    {session.mode === 'online' && (
+                      <button
+                        type="button"
+                        onClick={onSyncGame}
+                        title="Ressincronizar partida com o adversário automaticamente"
+                        className="min-h-[28px] inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 cursor-pointer transition-colors"
+                      >
+                        <RefreshCw className={`w-3 h-3 ${session.syncStatus === 'syncing' ? 'animate-spin text-teal-600 dark:text-teal-400' : ''}`} />
+                        <span>{session.syncStatus === 'syncing' ? 'Sincronizando...' : 'Sincronizar'}</span>
+                      </button>
                     )}
+
+                    {session.status === 'playing' &&
+                      session.gameState.turn === (flipBoard ? 'light' : 'dark') && (
+                        <span className="text-xs font-semibold text-amber-700 dark:text-amber-300 tabular-nums">
+                          Vez de jogar
+                        </span>
+                      )}
+                  </div>
                 </div>
+
+                {session.mode === 'online' && !isOpponentOnline && session.status === 'playing' && (
+                  <div className="w-full max-w-[440px] px-3 py-1.5 rounded-xl bg-amber-50/90 dark:bg-amber-950/70 border border-amber-200 dark:border-amber-800 flex items-center gap-2 text-xs text-amber-800 dark:text-amber-200">
+                    <span className="h-2 w-2 rounded-full bg-amber-500 animate-pulse shrink-0" />
+                    <span>Conexão do adversário oscilando. A partida será reconectada automaticamente.</span>
+                  </div>
+                )}
 
                 {/* 8x8 Checkers Board */}
                 <div
