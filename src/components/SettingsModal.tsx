@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import {
   Archive,
   Bell,
+  Brain,
   Captions,
   Check,
   Download,
@@ -87,6 +88,7 @@ interface SettingsModalProps {
   searchable?: boolean;
   onToggleSearchable?: () => void;
   onOpenVault?: () => void;
+  onOpenSentinel?: () => void;
   apkLatestInfo?: ApkLatestInfo | null;
   installedApkInfo?: InstalledApkInfo;
   otaStatus?: OtaStatusDetail | null;
@@ -112,6 +114,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   searchable = true,
   onToggleSearchable,
   onOpenVault,
+  onOpenSentinel,
   apkLatestInfo = null,
   installedApkInfo,
   otaStatus = null,
@@ -1258,6 +1261,32 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             >
               <Archive className="w-4 h-4" />
               <span>Abrir Gerenciador de Cofre (.selo)</span>
+            </button>
+          </div>
+        )}
+
+        {/* Selo Sentinel AI™ Guardian */}
+        {onOpenSentinel && (
+          <div className="rounded-2xl border border-teal-200 dark:border-teal-900/50 bg-teal-50/50 dark:bg-teal-950/20 p-4 space-y-3">
+            <div className="flex items-center gap-2">
+              <Brain className="w-4 h-4 text-teal-600 dark:text-teal-400 shrink-0 animate-pulse" />
+              <span className="text-sm font-semibold text-zinc-900 dark:text-white">
+                Selo Sentinel AI™ (Guardian de Segurança)
+              </span>
+            </div>
+            <p className="text-xs sm:text-sm text-zinc-600 dark:text-zinc-300 leading-relaxed">
+              Monitoramento heurístico autônomo, detecção de anomalias em tempo real e barreiras contra ataques, operando sem comprometer a privacidade E2EE.
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onOpenSentinel();
+              }}
+              className="w-full min-h-[42px] inline-flex items-center justify-center gap-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-sm font-medium px-4 py-2 cursor-pointer transition-colors shadow-sm"
+            >
+              <Brain className="w-4 h-4" />
+              <span>Abrir Painel Sentinel AI</span>
             </button>
           </div>
         )}

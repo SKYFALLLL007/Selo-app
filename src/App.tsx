@@ -222,6 +222,7 @@ import {
   type OnlineCheckersSession,
 } from './components/GamesSandboxModal';
 import { VaultModal } from './components/VaultModal';
+import { SeloSentinelModal } from './components/SeloSentinelModal';
 import { VoiceCallBar, type VoiceCallStatus } from './components/VoiceCallBar';
 import { YouTubeWatchPanel, type WatchTogetherState } from './components/YouTubeWatchPanel';
 import {
@@ -332,6 +333,7 @@ export default function App() {
   const [sending, setSending] = useState(false);
 
   const [showVaultModal, setShowVaultModal] = useState(false);
+  const [showSentinelModal, setShowSentinelModal] = useState(false);
   const [viewOnceDraft, setViewOnceDraft] = useState(false);
   const [showDisappearMenu, setShowDisappearMenu] = useState(false);
   const [showChatManageMenu, setShowChatManageMenu] = useState(false);
@@ -6728,6 +6730,7 @@ export default function App() {
           searchable={searchable}
           onToggleSearchable={() => setSearchable((v) => !v)}
           onOpenVault={() => setShowVaultModal(true)}
+          onOpenSentinel={() => setShowSentinelModal(true)}
           apkLatestInfo={apkLatestInfo}
           installedApkInfo={installedApkInfo}
           otaStatus={otaStatus}
@@ -6751,6 +6754,10 @@ export default function App() {
           onRestoreVault={handleRestoreVault}
           onClose={() => setShowVaultModal(false)}
         />
+      )}
+
+      {showSentinelModal && (
+        <SeloSentinelModal onClose={() => setShowSentinelModal(false)} />
       )}
 
       {safetyModalContact && (
