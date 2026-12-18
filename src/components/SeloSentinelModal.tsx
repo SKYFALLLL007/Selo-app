@@ -8,11 +8,8 @@ import {
   RefreshCw,
   CheckCircle2,
   Lock,
-  Radio,
-  X,
-  Cpu,
   Server,
-  AlertTriangle
+  X
 } from 'lucide-react';
 import { seloSentinelAI, type SentinelStatus, type SecurityEvent } from '../lib/seloSentinelAI';
 
@@ -44,7 +41,7 @@ export const SeloSentinelModal: React.FC<SeloSentinelModalProps> = ({ onClose })
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-fadeIn">
       <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl w-full max-w-2xl max-h-[90vh] flex flex-col shadow-2xl overflow-hidden">
         
-        {/* Header */}
+        {/* Cabeçalho */}
         <div className="flex items-center justify-between px-6 py-4 border-b border-zinc-100 dark:border-zinc-800 bg-gradient-to-r from-teal-500/10 via-indigo-500/10 to-transparent">
           <div className="flex items-center space-x-3">
             <div className="w-10 h-10 rounded-xl bg-teal-500/20 flex items-center justify-center text-teal-600 dark:text-teal-400">
@@ -54,11 +51,11 @@ export const SeloSentinelModal: React.FC<SeloSentinelModalProps> = ({ onClose })
               <h2 className="text-lg font-bold text-zinc-900 dark:text-zinc-100 flex items-center gap-2">
                 Selo Sentinel AI™
                 <span className="text-xs px-2 py-0.5 rounded-full bg-teal-100 dark:bg-teal-900/50 text-teal-700 dark:text-teal-300 font-medium">
-                  Active Shield
+                  Escudo Ativo
                 </span>
               </h2>
               <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                Autonomous Threat Intelligence & Heuristic E2EE Guardian
+                Inteligência de Ameaças Autônoma & Guardião E2EE
               </p>
             </div>
           </div>
@@ -70,50 +67,50 @@ export const SeloSentinelModal: React.FC<SeloSentinelModalProps> = ({ onClose })
           </button>
         </div>
 
-        {/* Content Body */}
+        {/* Corpo */}
         <div className="flex-1 overflow-y-auto p-6 space-y-6">
 
-          {/* Metrics Grid */}
+          {/* Grade de Métricas */}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div className="p-4 rounded-xl bg-zinc-50 dark:bg-zinc-800/50 border border-zinc-200 dark:border-zinc-700/50 flex flex-col justify-between">
               <div className="flex items-center justify-between text-zinc-500 dark:text-zinc-400 mb-2">
-                <span className="text-xs font-semibold uppercase tracking-wider">System Health</span>
+                <span className="text-xs font-semibold uppercase tracking-wider">Saúde do Sistema</span>
                 <Activity className="w-4 h-4 text-teal-500" />
               </div>
               <div className="flex items-baseline space-x-2">
                 <span className="text-2xl font-bold text-zinc-900 dark:text-zinc-100">{status.systemHealthScore}%</span>
-                <span className="text-xs text-teal-600 dark:text-teal-400 font-medium">Optimal</span>
+                <span className="text-xs text-teal-600 dark:text-teal-400 font-medium">Ótimo</span>
               </div>
             </div>
 
             <div className="p-4 rounded-xl bg-zinc-50 dark:bg-zinc-800/50 border border-zinc-200 dark:border-zinc-700/50 flex flex-col justify-between">
               <div className="flex items-center justify-between text-zinc-500 dark:text-zinc-400 mb-2">
-                <span className="text-xs font-semibold uppercase tracking-wider">Threats Blocked</span>
+                <span className="text-xs font-semibold uppercase tracking-wider">Ameaças Bloqueadas</span>
                 <ShieldCheck className="w-4 h-4 text-indigo-500" />
               </div>
               <div className="flex items-baseline space-x-2">
                 <span className="text-2xl font-bold text-zinc-900 dark:text-zinc-100">{status.threatsBlockedCount}</span>
-                <span className="text-xs text-zinc-500 dark:text-zinc-400">Attempts neutralized</span>
+                <span className="text-xs text-zinc-500 dark:text-zinc-400">Tentativas neutralizadas</span>
               </div>
             </div>
 
             <div className="p-4 rounded-xl bg-zinc-50 dark:bg-zinc-800/50 border border-zinc-200 dark:border-zinc-700/50 flex flex-col justify-between">
               <div className="flex items-center justify-between text-zinc-500 dark:text-zinc-400 mb-2">
-                <span className="text-xs font-semibold uppercase tracking-wider">E2EE Privacy</span>
+                <span className="text-xs font-semibold uppercase tracking-wider">Privacidade E2EE</span>
                 <Lock className="w-4 h-4 text-emerald-500" />
               </div>
               <div className="flex items-baseline space-x-2">
-                <span className="text-lg font-bold text-emerald-600 dark:text-emerald-400">100% Sealed</span>
-                <span className="text-xs text-zinc-500">Zero plaintext read</span>
+                <span className="text-lg font-bold text-emerald-600 dark:text-emerald-400">100% Selado</span>
+                <span className="text-xs text-zinc-500">Zero texto exposto</span>
               </div>
             </div>
           </div>
 
-          {/* Active Shields Banner */}
+          {/* Escudos Ativos */}
           <div className="p-4 rounded-xl bg-teal-50 dark:bg-teal-950/30 border border-teal-200 dark:border-teal-900/50">
             <h3 className="text-xs font-bold uppercase tracking-wider text-teal-800 dark:text-teal-300 mb-3 flex items-center gap-2">
               <Zap className="w-4 h-4 text-teal-600 dark:text-teal-400" />
-              Active Autonomous Protection Layers
+              Camadas de Proteção Autônomas Ativas
             </h3>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
               {status.activeShields.map((shield, i) => (
@@ -125,12 +122,12 @@ export const SeloSentinelModal: React.FC<SeloSentinelModalProps> = ({ onClose })
             </div>
           </div>
 
-          {/* Threat Logs / Audit Stream */}
+          {/* Logs de Auditoria / Telemetria */}
           <div>
             <div className="flex items-center justify-between mb-3">
               <h3 className="text-sm font-bold text-zinc-900 dark:text-zinc-100 flex items-center gap-2">
                 <Server className="w-4 h-4 text-zinc-500" />
-                Autonomous Security Audit & Telemetry Log
+                Auditoria de Segurança & Log de Telemetria
               </h3>
               <button
                 onClick={handleRunAudit}
@@ -138,7 +135,7 @@ export const SeloSentinelModal: React.FC<SeloSentinelModalProps> = ({ onClose })
                 className="flex items-center space-x-1.5 px-3 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-700 text-white text-xs font-medium transition-colors disabled:opacity-50"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${isAuditing ? 'animate-spin' : ''}`} />
-                <span>{isAuditing ? 'Scanning...' : 'Run Security Probe'}</span>
+                <span>{isAuditing ? 'Analisando...' : 'Executar Varredura'}</span>
               </button>
             </div>
 
@@ -163,7 +160,7 @@ export const SeloSentinelModal: React.FC<SeloSentinelModalProps> = ({ onClose })
                   </div>
                   <p className="text-zinc-600 dark:text-zinc-300">{ev.description}</p>
                   <div className="text-[11px] text-teal-600 dark:text-teal-400 font-medium bg-teal-50 dark:bg-teal-950/40 px-2 py-1 rounded">
-                    Action: {ev.mitigationAction}
+                    Ação: {ev.mitigationAction}
                   </div>
                 </div>
               ))}
@@ -172,14 +169,14 @@ export const SeloSentinelModal: React.FC<SeloSentinelModalProps> = ({ onClose })
 
         </div>
 
-        {/* Footer */}
+        {/* Rodapé */}
         <div className="px-6 py-4 border-t border-zinc-100 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900/50 flex items-center justify-between text-xs text-zinc-500">
-          <span>Protected by Selo Zero-Knowledge AI Architecture</span>
+          <span>Protegido pela Arquitetura Zero-Knowledge do Selo</span>
           <button
             onClick={onClose}
             className="px-4 py-2 rounded-xl bg-zinc-200 dark:bg-zinc-800 hover:bg-zinc-300 dark:hover:bg-zinc-700 text-zinc-800 dark:text-zinc-200 font-medium transition-colors"
           >
-            Close
+            Fechar
           </button>
         </div>
 

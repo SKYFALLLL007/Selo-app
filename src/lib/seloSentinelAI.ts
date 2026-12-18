@@ -1,9 +1,8 @@
 /**
- * Selo Sentinel AI™ - Autonomous Threat Intelligence & Heuristic Guardian
+ * Selo Sentinel AI™ - Inteligência de Ameaças Autônoma & Guardião Heurístico
  * 
- * Provides real-time anomaly detection, cryptographic integrity validation,
- * sliding-window rate limit auditing, threat interception, and automated defensive
- * actions without compromising End-to-End Encryption (E2EE) privacy.
+ * Fornece detecção de anomalias em tempo real, validação de integridade criptográfica,
+ * auditoria de limites de taxa e ações defensivas automatizadas sem comprometer a privacidade E2EE.
  */
 
 export interface SecurityEvent {
@@ -30,15 +29,14 @@ class SeloSentinelAIEngine {
   private listeners: ((status: SentinelStatus) => void)[] = [];
 
   constructor() {
-    // Initial baseline security event
     this.logEvent({
       id: 'sentinel-init-' + Date.now(),
       timestamp: Date.now(),
       type: 'AI_SHIELD_ACTIVE',
       severity: 'low',
       source: 'SeloSentinel Core',
-      description: 'Selo Sentinel AI Guardian initialized with Zero-Knowledge heuristic filters.',
-      mitigationAction: 'Active real-time anomaly and replay protection enabled.'
+      description: 'Guardião Selo Sentinel AI inicializado com filtros heurísticos Zero-Knowledge.',
+      mitigationAction: 'Proteção ativa contra anomalias e tentativas de replay ativada.'
     });
   }
 
@@ -49,11 +47,11 @@ class SeloSentinelAIEngine {
       lastScanTimestamp: Date.now(),
       systemHealthScore: 100,
       activeShields: [
-        'Zero-Knowledge Traffic Heuristics',
-        'Double Ratchet Nonce Guard',
-        'WebSocket Flood Circuit Breaker',
-        'Relay Proof-of-Possession Verifier',
-        'Encrypted Metadata Sanitizer'
+        'Heurísticas de Tráfego Zero-Knowledge',
+        'Guarda de Nonce do Double Ratchet',
+        'Disjuntor de Fluxo WebSocket (Anti-Flood)',
+        'Verificador de Prova de Posse de Relé',
+        'Sanitizador de Metadados Criptografados'
       ]
     };
   }
@@ -63,7 +61,6 @@ class SeloSentinelAIEngine {
   }
 
   public inspectTraffic(actionType: string, meta: { peerId?: string; payloadSize?: number; rate?: number }): boolean {
-    // Heuristic anomaly detection
     if (meta.rate && meta.rate > 50) {
       this.blockedThreatsCount++;
       this.logEvent({
@@ -71,11 +68,11 @@ class SeloSentinelAIEngine {
         timestamp: Date.now(),
         type: 'RATE_LIMIT_TRIGGERED',
         severity: 'high',
-        source: meta.peerId ? `Peer:${meta.peerId.substring(0, 8)}` : 'Anonymous Stream',
-        description: `Excessive request rate detected (${meta.rate} req/sec) during ${actionType}.`,
-        mitigationAction: 'IP/Peer temporarily throttled by Sentinel AI Circuit Breaker.'
+        source: meta.peerId ? `Par:${meta.peerId.substring(0, 8)}` : 'Fluxo Anônimo',
+        description: `Taxa excessiva de requisições detectada (${meta.rate} req/s) durante ${actionType}.`,
+        mitigationAction: 'IP/Par temporariamente limitado pelo Disjuntor Sentinel AI.'
       });
-      return false; // Blocked
+      return false;
     }
 
     if (meta.payloadSize && meta.payloadSize > 5 * 1024 * 1024) {
@@ -85,14 +82,14 @@ class SeloSentinelAIEngine {
         timestamp: Date.now(),
         type: 'ANOMALY_DETECTED',
         severity: 'medium',
-        source: 'Payload Inspection',
-        description: `Oversized encrypted payload detected (${Math.round(meta.payloadSize / 1024)} KB) in ${actionType}.`,
-        mitigationAction: 'Dropped anomalous frame to prevent memory exhaustion.'
+        source: 'Inspeção de Payload',
+        description: `Payload criptografado acima do limite (${Math.round(meta.payloadSize / 1024)} KB) em ${actionType}.`,
+        mitigationAction: 'Quadro anômalo descartado para evitar esgotamento de memória.'
       });
-      return false; // Blocked
+      return false;
     }
 
-    return true; // Allowed
+    return true;
   }
 
   public simulateSecurityAudit(): SecurityEvent[] {
@@ -100,23 +97,23 @@ class SeloSentinelAIEngine {
       {
         type: 'REPLAY_PREVENTED',
         severity: 'medium',
-        source: 'Relay Ingress',
-        description: 'Intercepted duplicated handshake nonce replay attempt from stale socket session.',
-        mitigationAction: 'Discarded packet; enforced strict monotonically increasing ratchet counter.'
+        source: 'Entrada de Relé',
+        description: 'Interceptada tentativa de replay com nonce de handshake duplicado em sessão socket anterior.',
+        mitigationAction: 'Pacote descartado; aplicado contador de ratchet estritamente incremental.'
       },
       {
         type: 'CRYPTO_HANDSHAKE_ATTEMPT',
         severity: 'low',
-        source: 'X25519 Exchange',
-        description: 'Verified ECDH proof-of-possession signature during peer bootstrap handshake.',
-        mitigationAction: 'Cryptographic identity successfully authenticated.'
+        source: 'Troca X25519',
+        description: 'Assinatura de prova de posse ECDH verificada com sucesso durante o handshake inicial.',
+        mitigationAction: 'Identidade criptográfica autenticada com segurança.'
       },
       {
         type: 'RELAY_HEALING',
         severity: 'low',
-        source: 'Self-Healing Mesh',
-        description: 'Relay connection stability verified across encrypted websocket tunnel.',
-        mitigationAction: 'Maintained 0% packet loss and secure heartbeat.'
+        source: 'Malha de Auto-Recuperação',
+        description: 'Estabilidade de conexão do relé verificada através do túnel WebSocket criptografado.',
+        mitigationAction: 'Mantido 0% de perda de pacotes e batimento cardíaco seguro.'
       }
     ];
 
