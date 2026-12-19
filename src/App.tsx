@@ -220,6 +220,7 @@ import {
 } from './components/GamesSandboxModal';
 import { VaultModal } from './components/VaultModal';
 import { SeloSentinelModal } from './components/SeloSentinelModal';
+import { SeloMotorDigitalModal } from './components/SeloMotorDigitalModal';
 import { VoiceCallBar, type VoiceCallStatus } from './components/VoiceCallBar';
 import { YouTubeWatchPanel, type WatchTogetherState } from './components/YouTubeWatchPanel';
 import {
@@ -333,6 +334,7 @@ export default function App() {
 
   const [showVaultModal, setShowVaultModal] = useState(false);
   const [showSentinelModal, setShowSentinelModal] = useState(false);
+  const [showMotorDigitalModal, setShowMotorDigitalModal] = useState(false);
   const [viewOnceDraft, setViewOnceDraft] = useState(false);
   const [showDisappearMenu, setShowDisappearMenu] = useState(false);
   const [showChatManageMenu, setShowChatManageMenu] = useState(false);
@@ -6896,6 +6898,7 @@ export default function App() {
           onToggleSearchable={() => setSearchable((v) => !v)}
           onOpenVault={() => setShowVaultModal(true)}
           onOpenSentinel={() => setShowSentinelModal(true)}
+          onOpenMotorDigital={() => setShowMotorDigitalModal(true)}
           apkLatestInfo={apkLatestInfo}
           installedApkInfo={installedApkInfo}
           otaStatus={otaStatus}
@@ -6932,6 +6935,21 @@ export default function App() {
             relayConnected: connectionState === 'connected',
           }}
           onClose={() => setShowSentinelModal(false)}
+        />
+      )}
+
+      {showMotorDigitalModal && (
+        <SeloMotorDigitalModal
+          connectionState={connectionState}
+          auditSnapshot={{
+            hasIdentity: Boolean(identity),
+            contactsCount: contacts.length,
+            verifiedContactsCount: contacts.filter((c) => c.verified).length,
+            pinEnabled: Boolean(pinConfig?.enabled),
+            stripMetadataEnabled: appearance.stripMetadata !== false,
+            relayConnected: connectionState === 'connected',
+          }}
+          onClose={() => setShowMotorDigitalModal(false)}
         />
       )}
 

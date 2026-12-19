@@ -9,6 +9,7 @@ import type {
   RatchetState,
   UserIdentity,
 } from '../types';
+import { seloMotorTelemetry } from './seloMotorTelemetry';
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -421,6 +422,25 @@ export async function ratchetEncryptBytes(
   const compactBytes = ratchetEnvelopeToCompactBytes(envelope);
   const rawPacket = `SELO-DR3:${bytesToB64Url(compactBytes)}`;
 
+  seloMotorTelemetry.emit({
+    module: 'core',
+    trace: 'core-ratchet',
+    traceDirection: 'forward',
+    direction: 'out',
+    label: `AES-256-GCM cifrado (passo #${state.totalRatchetSteps})`,
+    bytes: compactBytes.byteLength,
+    status: 'active',
+  });
+  seloMotorTelemetry.emit({
+    module: 'ratchet',
+    trace: 'ratchet-sealed',
+    traceDirection: 'forward',
+    direction: 'out',
+    label: `Double Ratchet SELO-DR3 #${state.totalRatchetSteps}`,
+    bytes: compactBytes.byteLength,
+    status: 'active',
+  });
+
   return {
     envelope,
     compactBytes,
@@ -565,6 +585,25 @@ export async function ratchetDecryptBytes(
   state.recvN = envelope.n + 1;
   state.skippedKeys = pruneSkippedKeys(state.skippedKeys);
   state.totalRatchetSteps += 1;
+
+  seloMotorTelemetry.emit({
+    module: 'ratchet',
+    trace: 'core-ratchet',
+    traceDirection: 'reverse',
+    direction: 'in',
+    label: `Double Ratchet verificado (#${state.totalRatchetSteps})`,
+    bytes: data.byteLength,
+    status: 'active',
+  });
+  seloMotorTelemetry.emit({
+    module: 'core',
+    trace: 'core-vault',
+    traceDirection: 'forward',
+    direction: 'in',
+    label: 'AES-256-GCM autenticado',
+    bytes: data.byteLength,
+    status: 'active',
+  });
 
   return {
     data,

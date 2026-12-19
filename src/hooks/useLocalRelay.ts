@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { computeRelayAuthProof, isValidPublicKeyJwk } from '../lib/crypto';
 import { seloSentinelAI } from '../lib/seloSentinelAI';
+import { seloMotorTelemetry } from '../lib/seloMotorTelemetry';
 import {
   buildRelayWsUrl,
   isNativeCapacitorRuntime,
@@ -335,6 +336,14 @@ export function useLocalRelay({
           if (wsRef.current === socket) {
             registeredSocketRef.current = socket;
             setConnectionState('connected');
+            seloMotorTelemetry.emit({
+              module: 'relay',
+              trace: 'sentinel-relay',
+              traceDirection: 'reverse',
+              direction: 'in',
+              label: 'Relé autenticado e conectado',
+              status: 'active',
+            });
             if (mailboxIdsRef.current.length > 0) {
               void buildAuthenticatedMailboxPayload(mailboxIdsRef.current, challengeRef.current).then(
                 (payload) => {
@@ -371,6 +380,15 @@ export function useLocalRelay({
             [String(data.peerId)]: Boolean(data.online),
           }));
         } else if (data.type === 'relay:sealed') {
+          seloMotorTelemetry.emit({
+            module: 'relay',
+            trace: 'sealed-relay',
+            traceDirection: 'reverse',
+            direction: 'in',
+            label: 'Pacote selado recebido via túnel WS',
+            bytes: typeof event.data === 'string' ? event.data.length : undefined,
+            status: 'active',
+          });
           callbacksRef.current.onIncomingSealedMessage?.({
             id: String(data.id),
             toTargetId: String(data.toTargetId || ''),
@@ -378,6 +396,15 @@ export function useLocalRelay({
             timestamp: Number(data.timestamp) || Date.now(),
           });
         } else if (data.type === 'relay:live-pulse') {
+          seloMotorTelemetry.emit({
+            module: 'relay',
+            trace: 'core-stealth',
+            traceDirection: 'reverse',
+            direction: 'in',
+            label: 'Pulso ao vivo recebido via túnel WS',
+            bytes: typeof event.data === 'string' ? event.data.length : undefined,
+            status: 'active',
+          });
           callbacksRef.current.onIncomingLivePulse?.({
             id: String(data.id),
             toTargetId: String(data.toTargetId || ''),
@@ -385,6 +412,15 @@ export function useLocalRelay({
             timestamp: Number(data.timestamp) || Date.now(),
           });
         } else if (data.type === 'relay:message') {
+          seloMotorTelemetry.emit({
+            module: 'relay',
+            trace: 'sealed-relay',
+            traceDirection: 'reverse',
+            direction: 'in',
+            label: 'Mensagem cifrada recebida via relé',
+            bytes: typeof event.data === 'string' ? event.data.length : undefined,
+            status: 'active',
+          });
           callbacksRef.current.onIncomingMessage({
             id: String(data.id),
             fromPeerId: String(data.fromPeerId),
@@ -409,6 +445,19 @@ export function useLocalRelay({
               : data.status === 'queued'
               ? 'queued'
               : 'peer_offline';
+          seloMotorTelemetry.emit({
+            module: 'relay',
+            trace: 'sealed-relay',
+            traceDirection: 'reverse',
+            direction: 'in',
+            label:
+              st === 'delivered'
+                ? 'Confirmação de entrega recebida'
+                : st === 'queued'
+                ? 'Pacote guardado na fila segura'
+                : 'Destinatário offline no momento',
+            status: st === 'delivered' ? 'active' : 'ok',
+          });
           callbacksRef.current.onDeliveryAck(data.messageId, st);
         } else if (data.type === 'relay:call') {
           callbacksRef.current.onIncomingCallSignal?.({
@@ -756,12 +805,20 @@ export function useLocalRelay({
       const anonSocket = anonWsRef.current;
       if (anonSocket && anonSocket.readyState === WebSocket.OPEN && anonReadyRef.current) {
         try {
-          anonSocket.send(
-            JSON.stringify({
-              type: 'relay:sealed',
-              ...payload,
-            })
-          );
+          const serialized = JSON.stringify({
+            type: 'relay:sealed',
+            ...payload,
+          });
+          anonSocket.send(serialized);
+          seloMotorTelemetry.emit({
+            module: 'relay',
+            trace: 'sealed-relay',
+            traceDirection: 'forward',
+            direction: 'out',
+            label: 'Enviado via canal anônimo WS',
+            bytes: serialized.length,
+            status: 'active',
+          });
           return true;
         } catch {
           anonReadyRef.current = false;
@@ -773,12 +830,20 @@ export function useLocalRelay({
       const socket = wsRef.current;
       if (!socket || socket.readyState !== WebSocket.OPEN) return false;
       try {
-        socket.send(
-          JSON.stringify({
-            type: 'relay:sealed',
-            ...payload,
-          })
-        );
+        const serialized = JSON.stringify({
+          type: 'relay:sealed',
+          ...payload,
+        });
+        socket.send(serialized);
+        seloMotorTelemetry.emit({
+          module: 'relay',
+          trace: 'sealed-relay',
+          traceDirection: 'forward',
+          direction: 'out',
+          label: 'Enviado via túnel autenticado WS',
+          bytes: serialized.length,
+          status: 'active',
+        });
         return true;
       } catch {
         return false;

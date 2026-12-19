@@ -1,4 +1,5 @@
 import type { PrivateKeyJwk, PublicKeyJwk } from '../types';
+import { seloMotorTelemetry } from './seloMotorTelemetry';
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -95,7 +96,17 @@ export async function encryptLivePulseEnvelope(
     jsonBytes
   );
 
-  return `SELO-LP1:${bytesToBase64(iv)}.${bytesToBase64(new Uint8Array(encrypted))}`;
+  const out = `SELO-LP1:${bytesToBase64(iv)}.${bytesToBase64(new Uint8Array(encrypted))}`;
+  seloMotorTelemetry.emit({
+    module: 'stealth',
+    trace: 'core-stealth',
+    traceDirection: 'forward',
+    direction: 'out',
+    label: 'Pulso Tátil SELO-LP1 cifrado',
+    bytes: encrypted.byteLength,
+    status: 'active',
+  });
+  return out;
 }
 
 export async function decryptLivePulseEnvelope(
@@ -131,6 +142,16 @@ export async function decryptLivePulseEnvelope(
   if (parsed.v !== 1 || !Array.isArray(parsed.patternMs)) {
     throw new Error('Conteúdo do pulso ao vivo inválido.');
   }
+
+  seloMotorTelemetry.emit({
+    module: 'stealth',
+    trace: 'core-stealth',
+    traceDirection: 'reverse',
+    direction: 'in',
+    label: 'Pulso Tátil SELO-LP1 decifrado',
+    bytes: ct.byteLength,
+    status: 'active',
+  });
 
   return {
     v: 1,

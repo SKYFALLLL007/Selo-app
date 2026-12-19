@@ -6,6 +6,7 @@
  */
 
 import { seloSentinelAI } from './seloSentinelAI';
+import { seloMotorTelemetry } from './seloMotorTelemetry';
 
 export interface SandboxInspectionResult {
   isSafe: boolean;
@@ -111,6 +112,16 @@ class SeloThreatDefenseEngine {
         details: reason,
       };
     }
+
+    seloMotorTelemetry.emit({
+      module: 'sandbox',
+      trace: 'core-sandbox',
+      traceDirection: direction === 'incoming' ? 'reverse' : 'forward',
+      direction: direction === 'incoming' ? 'in' : 'out',
+      label: `Sandbox aprovou ${cleanName}`,
+      bytes: sizeBytes,
+      status: 'active',
+    });
 
     return {
       isSafe: true,

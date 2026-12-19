@@ -1,6 +1,8 @@
 // Lossless PNG LSB Steganography ("Foto Selada")
 // Embeds encrypted Selo binary packets invisibly in RGB least-significant bits.
 
+import { seloMotorTelemetry } from './seloMotorTelemetry';
+
 const MAGIC = [0x53, 0x45, 0x4c, 0x4f]; // "SELO"
 
 const CRC32_TABLE = (() => {
@@ -158,6 +160,16 @@ export async function embedPacketInPng(
     );
   });
 
+  seloMotorTelemetry.emit({
+    module: 'stealth',
+    trace: 'core-stealth',
+    traceDirection: 'forward',
+    direction: 'out',
+    label: 'Pacote ocultado em Foto Selada PNG',
+    bytes: payloadBytes.byteLength,
+    status: 'active',
+  });
+
   const previewUrl = URL.createObjectURL(blob);
   return { blob, previewUrl };
 }
@@ -216,6 +228,16 @@ export async function extractPacketFromPng(imageFile: File): Promise<Uint8Array>
   if (crc32(payload) !== expectedCrc) {
     throw new Error('A imagem foi alterada ou recomprimida (ex: enviada como foto comum em outro app). Envie como arquivo PNG original.');
   }
+
+  seloMotorTelemetry.emit({
+    module: 'stealth',
+    trace: 'core-stealth',
+    traceDirection: 'reverse',
+    direction: 'in',
+    label: 'Pacote extraído de Foto Selada PNG',
+    bytes: payload.byteLength,
+    status: 'active',
+  });
 
   return payload;
 }

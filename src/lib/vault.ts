@@ -1,6 +1,7 @@
 import type { Contact, ChatMessage, UserIdentity } from '../types';
 import type { PinLockConfig } from './pinLock';
 import type { AppearancePreferences } from './preferences';
+import { seloMotorTelemetry } from './seloMotorTelemetry';
 
 export interface SeloVaultPayload {
   v: 1;
@@ -75,6 +76,16 @@ export async function createEncryptedVault(
   out.set(iv, 6 + salt.length);
   out.set(cipherBytes, 6 + salt.length + iv.length);
 
+  seloMotorTelemetry.emit({
+    module: 'vault',
+    trace: 'core-vault',
+    traceDirection: 'forward',
+    direction: 'internal',
+    label: 'Backup .selo cifrado (PBKDF2 + AES-GCM)',
+    bytes: out.byteLength,
+    status: 'active',
+  });
+
   return new Blob([out], { type: 'application/octet-stream' });
 }
 
@@ -136,6 +147,16 @@ export async function decryptEncryptedVault(
     ) {
       throw new Error('O conteúdo decifrado do cofre não possui uma estrutura válida do Selo.');
     }
+
+    seloMotorTelemetry.emit({
+      module: 'vault',
+      trace: 'core-vault',
+      traceDirection: 'reverse',
+      direction: 'internal',
+      label: 'Cofre .selo restaurado e validado',
+      bytes: fileBytes.byteLength,
+      status: 'active',
+    });
 
     return parsed as SeloVaultPayload;
   } catch (err) {

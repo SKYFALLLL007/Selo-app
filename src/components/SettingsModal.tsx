@@ -10,6 +10,7 @@ import {
   Image as ImageIcon,
   Lock,
   LockOpen,
+  Maximize2,
   Moon,
   RefreshCw,
   Search,
@@ -87,6 +88,7 @@ interface SettingsModalProps {
   onToggleSearchable?: () => void;
   onOpenVault?: () => void;
   onOpenSentinel?: () => void;
+  onOpenMotorDigital?: () => void;
   apkLatestInfo?: ApkLatestInfo | null;
   installedApkInfo?: InstalledApkInfo;
   otaStatus?: OtaStatusDetail | null;
@@ -113,6 +115,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onToggleSearchable,
   onOpenVault,
   onOpenSentinel,
+  onOpenMotorDigital,
   apkLatestInfo = null,
   installedApkInfo,
   otaStatus = null,
@@ -336,14 +339,50 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </button>
         </div>
 
+        {/* Selo Motor Digital (Standalone Card) */}
+        {onOpenMotorDigital && (
+          <div className="rounded-2xl border border-sky-200 dark:border-cyan-800/70 bg-sky-50/70 dark:bg-slate-950/90 p-3.5 sm:p-4">
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onOpenMotorDigital();
+              }}
+              className="w-full min-h-[44px] flex items-center justify-between gap-3 text-left cursor-pointer group"
+            >
+              <span className="flex items-center gap-3 min-w-0">
+                <span className="w-9 h-9 rounded-xl bg-slate-900 dark:bg-cyan-950 border border-cyan-500/40 flex items-center justify-center text-cyan-400 shrink-0 group-hover:border-cyan-400 transition-colors">
+                  <svg
+                    viewBox="0 0 24 24"
+                    className="w-5 h-5"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.8"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                  >
+                    <rect x="7" y="7" width="10" height="10" rx="2" />
+                    <rect x="10" y="10" width="4" height="4" rx="0.5" />
+                    <path d="M9 3v4M15 3v4M9 17v4M15 17v4M3 9h4M3 15h4M17 9h4M17 15h4" />
+                  </svg>
+                </span>
+                <span className="min-w-0">
+                  <span className="block text-sm font-semibold text-slate-900 dark:text-cyan-100 truncate">
+                    Selo Motor Digital
+                  </span>
+                  <span className="block text-xs text-slate-600 dark:text-slate-400 truncate">
+                    Ver placa de criptografia e segurança ao vivo em tela cheia
+                  </span>
+                </span>
+              </span>
+              <Maximize2 className="w-4 h-4 text-sky-600 dark:text-cyan-400 shrink-0 group-hover:scale-110 transition-transform" />
+            </button>
+          </div>
+        )}
+
         {/* Wipe Local Keys & History */}
         <div className="rounded-2xl border border-red-200 dark:border-red-900/60 bg-red-50/60 dark:bg-red-950/25 p-3.5 sm:p-4 space-y-2.5">
-          <div className="flex items-center justify-between gap-2">
-            <span className="flex items-center gap-2 text-sm font-semibold text-red-900 dark:text-red-200">
-              <Trash2 className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0" />
-              <span>Apagar Chaves e Histórico Local</span>
-            </span>
-          </div>
           <p className="text-xs text-red-700/90 dark:text-red-300/80 leading-relaxed">
             Apaga permanentemente sua identidade, chaves criptográficas, contatos e mensagens deste aparelho para você começar do zero.
           </p>

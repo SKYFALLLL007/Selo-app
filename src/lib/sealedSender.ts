@@ -1,5 +1,6 @@
 import type { PublicKeyJwk, UserIdentity } from '../types';
 import { derivePeerIdAndFingerprint, isValidPublicKeyJwk } from './crypto';
+import { seloMotorTelemetry } from './seloMotorTelemetry';
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -136,7 +137,17 @@ export async function sealMessageForRecipient(params: {
     plainBuf
   );
 
-  return `SELO-SS1:${epkB64}.${bytesToB64Url(iv)}.${bytesToB64Url(new Uint8Array(encrypted))}`;
+  const sealed = `SELO-SS1:${epkB64}.${bytesToB64Url(iv)}.${bytesToB64Url(new Uint8Array(encrypted))}`;
+  seloMotorTelemetry.emit({
+    module: 'sealed',
+    trace: 'sealed-relay',
+    traceDirection: 'forward',
+    direction: 'out',
+    label: `Envelope SELO-SS1 selado (${paddedLen} B)`,
+    bytes: sealed.length,
+    status: 'active',
+  });
+  return sealed;
 }
 
 export async function unsealMessageEnvelope(params: {
@@ -208,6 +219,16 @@ export async function unsealMessageEnvelope(params: {
   if (derivedSender.peerId !== parsed.fp) {
     throw new Error('Identidade do remetente selado incompatível com a chave pública.');
   }
+
+  seloMotorTelemetry.emit({
+    module: 'sealed',
+    trace: 'ratchet-sealed',
+    traceDirection: 'reverse',
+    direction: 'in',
+    label: 'Envelope SELO-SS1 aberto',
+    bytes: plainBuf.byteLength,
+    status: 'active',
+  });
 
   return {
     id: parsed.id,

@@ -1,4 +1,5 @@
 import { sanitizeFileName } from './wirePayload';
+import { seloMotorTelemetry } from './seloMotorTelemetry';
 
 const IMAGE_REENCODE_MIMES = new Set([
   'image/jpeg',
@@ -187,6 +188,14 @@ export async function sanitizeFileMetadata(
     try {
       const { blob, mime, ext } = await reencodeImageWithoutMetadata(file);
       const cleanName = cleanAnonymousFileName(file.name, ext);
+      seloMotorTelemetry.emit({
+        module: 'sandbox',
+        trace: 'core-sandbox',
+        direction: 'internal',
+        label: `Metadados EXIF removidos (${cleanName})`,
+        bytes: blob.size,
+        status: 'active',
+      });
       return {
         file: new File([blob], cleanName, { type: mime, lastModified: 0 }),
         stripped: true,
@@ -200,6 +209,14 @@ export async function sanitizeFileMetadata(
     const bytes = new Uint8Array(await file.arrayBuffer());
     const cleaned = stripGifMetadata(bytes);
     const cleanName = cleanAnonymousFileName(file.name, '.gif');
+    seloMotorTelemetry.emit({
+      module: 'sandbox',
+      trace: 'core-sandbox',
+      direction: 'internal',
+      label: `Metadados GIF removidos (${cleanName})`,
+      bytes: cleaned.byteLength,
+      status: 'active',
+    });
     return {
       file: new File([new Uint8Array(cleaned)], cleanName, { type: 'image/gif', lastModified: 0 }),
       stripped: true,
@@ -208,6 +225,14 @@ export async function sanitizeFileMetadata(
 
   const rawBuf = await file.arrayBuffer();
   const cleanName = cleanAnonymousFileName(file.name);
+  seloMotorTelemetry.emit({
+    module: 'sandbox',
+    trace: 'core-sandbox',
+    direction: 'internal',
+    label: `Arquivo sanitizado (${cleanName})`,
+    bytes: rawBuf.byteLength,
+    status: 'active',
+  });
   return {
     file: new File([rawBuf], cleanName, {
       type: file.type || 'application/octet-stream',
