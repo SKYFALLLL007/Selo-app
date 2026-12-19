@@ -464,9 +464,9 @@ export const SeloMotorDigitalModal: React.FC<SeloMotorDigitalModalProps> = ({
       aria-label="Selo Motor Digital"
     >
       {/* Top Telemetry Bar */}
-      <header className="shrink-0 flex items-center justify-between gap-3 px-4 sm:px-6 py-3 border-b border-sky-950/80 bg-[#060D1E]/95 backdrop-blur-md">
-        <div className="flex items-center gap-3 min-w-0 flex-1">
-          <div className="w-10 h-10 rounded-xl bg-cyan-500/10 border border-cyan-500/30 flex items-center justify-center text-cyan-400 shrink-0">
+      <header className="shrink-0 flex items-center justify-between gap-3 px-3.5 sm:px-6 py-2.5 border-b border-sky-950/80 bg-[#060D1E]/95 backdrop-blur-md">
+        <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1">
+          <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-cyan-500/10 border border-cyan-500/30 flex items-center justify-center text-cyan-400 shrink-0">
             <Cpu className="w-5 h-5" />
           </div>
           <div className="min-w-0">
@@ -510,10 +510,10 @@ export const SeloMotorDigitalModal: React.FC<SeloMotorDigitalModalProps> = ({
 
       {/* Main Split Stage: Motherboard Canvas + Live Inspector */}
       <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
-        {/* Motherboard PCB Canvas */}
-        <div className="relative flex-1 min-h-[300px] lg:min-h-0 flex items-center justify-center p-2 sm:p-5 overflow-hidden bg-[radial-gradient(circle_at_50%_45%,rgba(14,165,233,0.14),rgba(4,9,21,0.98)_72%)]">
+        {/* Motherboard PCB Canvas (positioned higher on mobile to leave full room below) */}
+        <div className="relative shrink-0 h-[35dvh] min-h-[210px] max-h-[290px] lg:h-full lg:max-h-none lg:flex-1 flex items-start lg:items-center justify-center px-2 pt-1.5 pb-1 sm:p-4 overflow-hidden bg-[radial-gradient(circle_at_50%_45%,rgba(14,165,233,0.14),rgba(4,9,21,0.98)_72%)]">
           <svg
-            viewBox="0 0 800 560"
+            viewBox="12 18 776 516"
             className="w-full h-full max-w-[920px] max-h-full select-none"
             role="img"
             aria-label="Diagrama interativo em placa digital dos módulos do Selo"
@@ -542,7 +542,7 @@ export const SeloMotorDigitalModal: React.FC<SeloMotorDigitalModalProps> = ({
             </defs>
 
             {/* PCB Background Grid & Decorative Outer Bus Lines */}
-            <rect x="8" y="8" width="784" height="544" rx="20" fill="url(#selo-pcb-grid)" stroke="rgba(14,165,233,0.18)" strokeWidth="1.2" />
+            <rect x="16" y="22" width="768" height="508" rx="18" fill="url(#selo-pcb-grid)" stroke="rgba(14,165,233,0.18)" strokeWidth="1.2" />
 
             {/* Subtle background peripheral PCB copper lines */}
             <g stroke="rgba(56,189,248,0.13)" strokeWidth="1.5" fill="none" strokeLinecap="round" strokeLinejoin="round">
@@ -824,34 +824,34 @@ export const SeloMotorDigitalModal: React.FC<SeloMotorDigitalModalProps> = ({
         </div>
 
         {/* Right / Bottom Inspector & Live Signal Stream */}
-        <aside className="shrink-0 w-full lg:w-[370px] h-[44%] lg:h-full border-t lg:border-t-0 lg:border-l border-sky-950/80 bg-[#060E20] flex flex-col overflow-hidden">
+        <aside className="flex-1 min-h-0 w-full lg:flex-none lg:w-[370px] lg:h-full border-t lg:border-t-0 lg:border-l border-sky-950/80 bg-[#060E20] flex flex-col overflow-y-auto lg:overflow-hidden">
           {/* Selected Chip Inspector */}
-          <div className="shrink-0 p-4 border-b border-sky-950/70 space-y-3">
-            <div className="flex items-start justify-between gap-3">
+          <div className="shrink-0 p-3 sm:p-4 border-b border-sky-950/70 space-y-2 sm:space-y-3">
+            <div className="flex items-start justify-between gap-2.5">
               <div className="flex items-center gap-2.5 min-w-0">
-                <div className="w-9 h-9 rounded-xl bg-sky-500/10 border border-sky-500/30 flex items-center justify-center text-cyan-300 shrink-0">
+                <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-sky-500/10 border border-sky-500/30 flex items-center justify-center text-cyan-300 shrink-0">
                   <ChipIcon id={selectedDescriptor.id} className="w-4 h-4" />
                 </div>
                 <div className="min-w-0">
-                  <h3 className="text-sm font-bold text-white truncate">
+                  <h3 className="text-sm font-bold text-white leading-tight">
                     {selectedDescriptor.title}
                   </h3>
-                  <p className="text-[11px] font-mono text-sky-300/80 truncate">
+                  <p className="text-[11px] font-mono text-sky-300/80 leading-tight mt-0.5">
                     {selectedDescriptor.subtitle}
                   </p>
                 </div>
               </div>
-              <span className={`text-xs font-semibold shrink-0 ${selectedTone.glowClass}`}>
+              <span className={`text-xs font-semibold shrink-0 text-right ${selectedTone.glowClass}`}>
                 {selectedTone.stateLabel}
               </span>
             </div>
 
-            <p className="text-xs text-slate-300 leading-relaxed">
+            <p className="text-xs text-slate-300 leading-snug sm:leading-relaxed">
               {selectedDescriptor.roleDescription}
             </p>
 
             {/* Unboxed Tabular Metrics */}
-            <div className="grid grid-cols-3 gap-2 pt-1 border-t border-slate-800/80">
+            <div className="grid grid-cols-3 gap-2 pt-1.5 border-t border-slate-800/80">
               <div>
                 <div className="text-[11px] text-slate-400">Operações</div>
                 <div className="text-sm font-mono font-bold text-white tabular-nums">
@@ -872,9 +872,9 @@ export const SeloMotorDigitalModal: React.FC<SeloMotorDigitalModalProps> = ({
               </div>
             </div>
 
-            <div className="space-y-1 text-[11px] text-slate-400">
+            <div className="space-y-0.5 text-[11px] text-slate-400 leading-snug">
               {selectedRealtimeFacts.map((fact) => (
-                <div key={fact} className="truncate">
+                <div key={fact}>
                   · {fact}
                 </div>
               ))}
@@ -882,8 +882,8 @@ export const SeloMotorDigitalModal: React.FC<SeloMotorDigitalModalProps> = ({
           </div>
 
           {/* Live Signal Stream */}
-          <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
-            <div className="shrink-0 flex items-center justify-between px-4 py-2.5 border-b border-sky-950/60">
+          <div className="shrink-0 lg:flex-1 lg:min-h-0 flex flex-col lg:overflow-hidden">
+            <div className="shrink-0 flex items-center justify-between px-3.5 sm:px-4 py-2 border-b border-sky-950/60">
               <div className="flex items-center gap-2 text-xs font-semibold text-slate-200">
                 <Activity className="w-3.5 h-3.5 text-cyan-400" />
                 <span>Sinais ao Vivo na Placa</span>
@@ -893,7 +893,7 @@ export const SeloMotorDigitalModal: React.FC<SeloMotorDigitalModalProps> = ({
               </span>
             </div>
 
-            <div className="flex-1 overflow-y-auto px-4 py-2 space-y-1.5">
+            <div className="lg:flex-1 lg:overflow-y-auto px-3.5 sm:px-4 py-2 pb-6 space-y-1.5">
               {snap.recentPulses.length === 0 ? (
                 <div className="py-8 text-center space-y-2">
                   <Radio className="w-6 h-6 text-slate-600 mx-auto" />
