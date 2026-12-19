@@ -197,12 +197,13 @@ import type {
   YouTubeSyncEvent,
 } from './types';
 import { AddContactPanel } from './components/AddContactModal';
-import { AttachmentBubble } from './components/AttachmentBubble';
+import { AttachmentBubble, SAFE_AUDIO_MIMES } from './components/AttachmentBubble';
 import { ContactManageModal, type ContactManageAction } from './components/ContactManageModal';
 import { DecryptPacketPanel } from './components/DecryptPacketModal';
 import { MyKeyPanel } from './components/MyKeyModal';
 import { OfflineIndicator } from './components/OfflineIndicator';
-import { PacketExportModal, type ExportModalTab } from './components/PacketExportModal';
+import { PacketExportModal } from './components/PacketExportModal';
+import { copyTextToClipboard } from './lib/clipboard';
 import { PinLockScreen } from './components/PinLockScreen';
 import { ProtectionSeal } from './components/ProtectionSeal';
 import { SafetyVerifyModal } from './components/SafetyVerifyModal';
@@ -350,9 +351,7 @@ export default function App() {
   const [packetExportData, setPacketExportData] = useState<{
     recipientName: string;
     packet: string;
-    compactBytes?: Uint8Array;
     messageId: string;
-    initialTab?: ExportModalTab;
   } | null>(null);
 
   const [showTactileModal, setShowTactileModal] = useState(false);
@@ -3356,30 +3355,22 @@ export default function App() {
             );
           }
         } else {
-          const transport: MessageTransport =
-            composerMode === 'stego-png' ? 'stego-png' : 'offline-packet';
-
           appendMessageIdempotent({
             id: res.envelope.id,
             contactPeerId: latestContact.peerId,
             direction: 'outgoing',
             plaintext: text,
             timestamp: res.envelope.ts,
-            transport,
+            transport: 'offline-packet',
             status: 'local-only',
             rawPacket: res.rawPacket,
             ratchetStep: res.stepNumber,
           });
 
-          const initialTab: ExportModalTab =
-            composerMode === 'stego-png' ? 'stego' : 'text';
-
           setPacketExportData({
             recipientName: latestContact.displayName,
             packet: res.rawPacket,
-            compactBytes: res.compactBytes,
             messageId: res.envelope.id,
-            initialTab,
           });
         }
       });
@@ -6304,23 +6295,39 @@ export default function App() {
                       Canal cifrado pronto com {activeContact.displayName}
                     </p>
                     <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-                      Escreva abaixo para enviar mensagens, arquivos ou <strong>Fotos Seladas</strong> pela <strong>Rede Local</strong>, fazer chamadas de voz, assistir <strong>YouTube</strong> juntos ou gerar pacotes offline.
+                      Escreva abaixo para enviar mensagens, arquivos ou fotos pela <strong>Rede Local</strong>, fazer chamadas de voz, assistir <strong>YouTube</strong> juntos ou gerar pacotes cifrados offline.
                     </p>
                   </div>
                 ) : (
                   activeThread.map((msg) => {
                     const isOutgoing = msg.direction === 'outgoing';
+                    const attMime = (msg.attachment?.mimeType || '').split(';')[0].trim().toLowerCase();
+                    const isRegularAudioBubble =
+                      Boolean(msg.attachment) &&
+                      SAFE_AUDIO_MIMES.has(attMime) &&
+                      !msg.attachment?.viewOnce &&
+                      !msg.viewOnce &&
+                      !msg.attachment?.isViewed &&
+                      !msg.isViewed;
+                    const trimmedMsgText = msg.plaintext.trim();
+                    const isEncryptedPacketText =
+                      trimmedMsgText.startsWith('SELO-DR3:') ||
+                      trimmedMsgText.startsWith('SELO-MSG-V1:');
                     return (
                       <div
                         key={msg.id}
                         className={`flex flex-col ${isOutgoing ? 'items-end' : 'items-start'}`}
                       >
                         <div
-                          className={`max-w-[88%] sm:max-w-[74%] rounded-2xl px-4 py-3 text-base leading-relaxed whitespace-pre-wrap break-words selo-protected-chat ${
-                            isOutgoing
-                              ? 'bg-teal-700 text-white rounded-br-sm'
-                              : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 rounded-bl-sm'
-                          }`}
+                          className={
+                            isRegularAudioBubble
+                              ? 'max-w-[92%] sm:max-w-[78%] selo-protected-chat'
+                              : `max-w-[88%] sm:max-w-[74%] rounded-2xl px-4 py-3 text-base leading-relaxed whitespace-pre-wrap break-words selo-protected-chat ${
+                                  isOutgoing
+                                    ? 'bg-teal-700 text-white rounded-br-sm'
+                                    : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 rounded-bl-sm'
+                                }`
+                          }
                         >
                           {msg.attachment ? (
                             <AttachmentBubble
@@ -6373,6 +6380,42 @@ export default function App() {
                                 <span>Abrir e assistir juntos</span>
                               </button>
                             </div>
+                          ) : isEncryptedPacketText ? (
+                            <div className="flex items-center justify-between gap-3">
+                              <div className="flex items-center gap-2 font-medium text-sm sm:text-base">
+                                <Lock
+                                  className={`w-4 h-4 shrink-0 ${
+                                    isOutgoing ? 'text-teal-200' : 'text-teal-700 dark:text-teal-400'
+                                  }`}
+                                />
+                                <span>Mensagem Cifrada</span>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  void copyTextToClipboard(trimmedMsgText).then((ok) => {
+                                    if (!ok) return;
+                                    setCopiedMsgId(msg.id);
+                                    window.setTimeout(() => {
+                                      setCopiedMsgId((cur) => (cur === msg.id ? null : cur));
+                                    }, 2000);
+                                  });
+                                }}
+                                className={`shrink-0 p-1.5 rounded-lg transition-colors cursor-pointer ${
+                                  isOutgoing
+                                    ? 'text-white/90 hover:text-white bg-white/15 hover:bg-white/25'
+                                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700'
+                                }`}
+                                title="Copiar código cifrado"
+                                aria-label="Copiar código cifrado"
+                              >
+                                {copiedMsgId === msg.id ? (
+                                  <Check className="w-3.5 h-3.5 text-teal-400 shrink-0" />
+                                ) : (
+                                  <Copy className="w-3.5 h-3.5 shrink-0" />
+                                )}
+                              </button>
+                            </div>
                           ) : (
                             <div className="flex items-start justify-between gap-2.5">
                               <span className="break-words select-text">{msg.plaintext}</span>
@@ -6380,11 +6423,13 @@ export default function App() {
                                 <button
                                   type="button"
                                   onClick={() => {
-                                    void navigator.clipboard.writeText(msg.plaintext);
-                                    setCopiedMsgId(msg.id);
-                                    window.setTimeout(() => {
-                                      setCopiedMsgId((cur) => (cur === msg.id ? null : cur));
-                                    }, 2000);
+                                    void copyTextToClipboard(msg.plaintext).then((ok) => {
+                                      if (!ok) return;
+                                      setCopiedMsgId(msg.id);
+                                      window.setTimeout(() => {
+                                        setCopiedMsgId((cur) => (cur === msg.id ? null : cur));
+                                      }, 2000);
+                                    });
                                   }}
                                   className={`shrink-0 p-1 rounded-md transition-colors cursor-pointer ${
                                     isOutgoing
@@ -6730,9 +6775,7 @@ export default function App() {
         <PacketExportModal
           recipientName={packetExportData.recipientName}
           packet={packetExportData.packet}
-          compactBytes={packetExportData.compactBytes}
           messageId={packetExportData.messageId}
-          initialTab={packetExportData.initialTab}
           onClose={() => setPacketExportData(null)}
         />
       )}

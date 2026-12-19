@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Download,
   Eye,
@@ -6,9 +6,10 @@ import {
   FileText,
   Flame,
   Image as ImageIcon,
-  Loader2,
   Lock,
   LockOpen,
+  Pause,
+  Play,
   Volume2,
   X,
 } from 'lucide-react';
@@ -23,7 +24,7 @@ interface AttachmentBubbleProps {
   onConsumeViewOnce?: (message: ChatMessage) => void;
 }
 
-const SAFE_AUDIO_MIMES = new Set([
+export const SAFE_AUDIO_MIMES = new Set([
   'audio/wav',
   'audio/x-wav',
   'audio/mpeg',
@@ -34,6 +35,38 @@ const SAFE_AUDIO_MIMES = new Set([
   'audio/aac',
   'audio/x-m4a',
 ]);
+
+const WAVEFORM_BAR_CLASSES = [
+  'h-1',
+  'h-2',
+  'h-3.5',
+  'h-2.5',
+  'h-5',
+  'h-3',
+  'h-2',
+  'h-6',
+  'h-3.5',
+  'h-4',
+  'h-6',
+  'h-3',
+  'h-4',
+  'h-5',
+  'h-2.5',
+  'h-3.5',
+  'h-4.5',
+  'h-2.5',
+  'h-3',
+  'h-2',
+  'h-1',
+];
+
+function formatAudioSeconds(sec: number): string {
+  if (!Number.isFinite(sec) || sec < 0) return '0:00';
+  const total = Math.floor(sec);
+  const mins = Math.floor(total / 60);
+  const secs = total % 60;
+  return `${mins}:${secs.toString().padStart(2, '0')}`;
+}
 
 export const AttachmentBubble: React.FC<AttachmentBubbleProps> = ({
   message,
@@ -51,6 +84,12 @@ export const AttachmentBubble: React.FC<AttachmentBubbleProps> = ({
   const [showSecret, setShowSecret] = useState(false);
   const [revealing, setRevealing] = useState(false);
   const [revealError, setRevealError] = useState('');
+
+  // WhatsApp-style capsule audio playback state
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [audioCurrentTime, setAudioCurrentTime] = useState(0);
+  const [audioDuration, setAudioDuration] = useState(0);
 
   // View-once active viewing state
   const [viewingOnceOpen, setViewingOnceOpen] = useState(false);
@@ -103,6 +142,26 @@ export const AttachmentBubble: React.FC<AttachmentBubbleProps> = ({
     a.click();
     document.body.removeChild(a);
     URL.revokeObjectURL(url);
+  };
+
+  const toggleAudioPlay = () => {
+    const el = audioRef.current;
+    if (!el) return;
+    if (el.paused) {
+      void el.play().catch(() => {});
+    } else {
+      el.pause();
+    }
+  };
+
+  const handleWaveformSeek = (e: React.MouseEvent<HTMLDivElement>) => {
+    const el = audioRef.current;
+    if (!el || !Number.isFinite(audioDuration) || audioDuration <= 0) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    const ratio = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
+    el.currentTime = ratio * audioDuration;
+    setAudioCurrentTime(el.currentTime);
   };
 
   const handleRevealClick = async () => {
@@ -354,14 +413,96 @@ export const AttachmentBubble: React.FC<AttachmentBubbleProps> = ({
           />
         </div>
       ) : isAudio && objectUrl ? (
-        <div className="flex items-center gap-3 rounded-full bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 px-3 py-1.5 shadow-xs max-w-xs">
-          <audio controls src={objectUrl} className="w-full max-w-[210px] h-9" />
+        <div className="flex items-center gap-2">
+          <audio
+            ref={audioRef}
+            src={objectUrl}
+            preload="metadata"
+            className="hidden"
+            onLoadedMetadata={(e) => {
+              const el = e.currentTarget;
+              if (el.duration === Infinity) {
+                el.currentTime = 1e101;
+                el.ontimeupdate = () => {
+                  el.ontimeupdate = null;
+                  if (Number.isFinite(el.duration)) {
+                    setAudioDuration(el.duration);
+                  }
+                  el.currentTime = 0;
+                };
+              } else if (Number.isFinite(el.duration)) {
+                setAudioDuration(el.duration);
+              }
+            }}
+            onDurationChange={(e) => {
+              const d = e.currentTarget.duration;
+              if (Number.isFinite(d) && d > 0) setAudioDuration(d);
+            }}
+            onTimeUpdate={(e) => {
+              setAudioCurrentTime(e.currentTarget.currentTime);
+            }}
+            onPlay={() => setIsPlaying(true)}
+            onPause={() => setIsPlaying(false)}
+            onEnded={() => {
+              setIsPlaying(false);
+              setAudioCurrentTime(0);
+            }}
+          />
+
+          <div className="flex items-center gap-2.5 rounded-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 px-2.5 py-2 shadow-sm min-w-[244px] sm:min-w-[270px] max-w-[300px]">
+            <button
+              type="button"
+              onClick={toggleAudioPlay}
+              aria-label={isPlaying ? 'Pausar áudio' : 'Reproduzir áudio'}
+              className="h-9 w-9 rounded-full bg-slate-800 hover:bg-slate-900 dark:bg-slate-100 dark:hover:bg-white text-white dark:text-slate-900 flex items-center justify-center shrink-0 transition-colors cursor-pointer"
+            >
+              {isPlaying ? (
+                <Pause className="w-4 h-4 fill-current" />
+              ) : (
+                <Play className="w-4 h-4 fill-current ml-0.5" />
+              )}
+            </button>
+
+            <div
+              role="slider"
+              aria-label="Progresso do áudio"
+              aria-valuemin={0}
+              aria-valuemax={Math.round(audioDuration)}
+              aria-valuenow={Math.round(audioCurrentTime)}
+              tabIndex={0}
+              onClick={handleWaveformSeek}
+              className="flex-1 h-7 flex items-center justify-between gap-[2.5px] cursor-pointer select-none px-1"
+            >
+              {WAVEFORM_BAR_CLASSES.map((heightCls, idx) => {
+                const progress =
+                  audioDuration > 0 ? Math.min(1, Math.max(0, audioCurrentTime / audioDuration)) : 0;
+                const activeBars = Math.round(progress * WAVEFORM_BAR_CLASSES.length);
+                const filled = idx < activeBars;
+                return (
+                  <span
+                    key={idx}
+                    className={`w-[2.5px] rounded-full transition-colors duration-100 ${heightCls} ${
+                      filled ? 'bg-slate-800 dark:bg-white' : 'bg-slate-300 dark:bg-slate-600'
+                    }`}
+                  />
+                );
+              })}
+            </div>
+
+            <span className="text-xs font-medium tabular-nums text-slate-600 dark:text-slate-300 shrink-0">
+              {formatAudioSeconds(isPlaying || audioCurrentTime > 0 ? audioCurrentTime : audioDuration)}
+            </span>
+
+            <Volume2 className="w-4 h-4 text-slate-700 dark:text-slate-300 shrink-0 mr-1" />
+          </div>
+
           {blob && (
             <button
               type="button"
               onClick={handleDownload}
               title="Baixar áudio"
-              className="p-2 rounded-full bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition-colors cursor-pointer shrink-0"
+              aria-label="Baixar áudio"
+              className="h-9 w-9 rounded-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 flex items-center justify-center shadow-xs transition-colors cursor-pointer shrink-0"
             >
               <Download className="w-4 h-4" />
             </button>
