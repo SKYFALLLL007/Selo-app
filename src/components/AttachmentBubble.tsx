@@ -95,6 +95,20 @@ export const AttachmentBubble: React.FC<AttachmentBubbleProps> = ({
   const [viewingOnceOpen, setViewingOnceOpen] = useState(false);
   const ephemeralAudioRef = useRef<HTMLAudioElement | null>(null);
 
+  // Telegram-style fullscreen photo zoom lightbox state
+  const [imageZoomOpen, setImageZoomOpen] = useState(false);
+
+  useEffect(() => {
+    if (!imageZoomOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setImageZoomOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [imageZoomOpen]);
+
   useEffect(() => {
     if (isAlreadyViewed && !isOutgoing) {
       setBlob(null);
@@ -404,13 +418,28 @@ export const AttachmentBubble: React.FC<AttachmentBubbleProps> = ({
   return (
     <div className="space-y-2.5">
       {isImage && objectUrl ? (
-        <div className="rounded-xl overflow-hidden border border-black/10 bg-black/5">
+        <div className="relative inline-block rounded-2xl overflow-hidden shadow-sm border border-black/10 dark:border-white/10 max-w-[260px] sm:max-w-[310px]">
           <img
             src={objectUrl}
             alt={safeName}
-            className="max-h-64 w-full object-contain"
+            onClick={() => setImageZoomOpen(true)}
+            className="block max-h-80 w-auto max-w-full object-cover cursor-pointer"
             referrerPolicy="no-referrer"
           />
+          {blob && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                handleDownload();
+              }}
+              title="Baixar foto"
+              aria-label="Baixar foto"
+              className="absolute bottom-2 right-2 h-8 w-8 rounded-full bg-black/55 hover:bg-black/75 text-white backdrop-blur-xs flex items-center justify-center shadow-sm transition-colors cursor-pointer"
+            >
+              <Download className="w-4 h-4" />
+            </button>
+          )}
         </div>
       ) : isAudio && objectUrl ? (
         <div className="flex items-center gap-2">
@@ -583,7 +612,7 @@ export const AttachmentBubble: React.FC<AttachmentBubbleProps> = ({
         </div>
       )}
 
-      {!isAudio && (
+      {!isAudio && !(isImage && objectUrl) && (
         <div className="flex items-center justify-between gap-3 text-xs">
           <span className={`truncate tabular-nums ${isOutgoing ? 'text-teal-100' : 'text-slate-500 dark:text-slate-400'}`}>
             {safeName} · {formatFileSize(attachment.size)}
@@ -609,6 +638,52 @@ export const AttachmentBubble: React.FC<AttachmentBubbleProps> = ({
               </span>
             )
           )}
+        </div>
+      )}
+
+      {imageZoomOpen && isImage && objectUrl && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Visualizar foto"
+          onClick={() => setImageZoomOpen(false)}
+          className="fixed inset-0 z-50 bg-black/95 flex flex-col animate-in fade-in duration-150"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="flex items-center justify-end gap-2 p-3 sm:p-4"
+          >
+            {blob && (
+              <button
+                type="button"
+                onClick={handleDownload}
+                title="Baixar foto"
+                aria-label="Baixar foto"
+                className="min-h-[44px] min-w-[44px] rounded-full bg-white/10 hover:bg-white/20 text-white flex items-center justify-center transition-colors cursor-pointer"
+              >
+                <Download className="w-5 h-5" />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setImageZoomOpen(false)}
+              title="Fechar"
+              aria-label="Fechar visualização"
+              className="min-h-[44px] min-w-[44px] rounded-full bg-white/10 hover:bg-white/20 text-white flex items-center justify-center transition-colors cursor-pointer"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
+
+          <div className="flex-1 min-h-0 flex items-center justify-center p-3 sm:p-6">
+            <img
+              src={objectUrl}
+              alt={safeName}
+              onClick={(e) => e.stopPropagation()}
+              className="max-h-[85dvh] max-w-[94vw] object-contain rounded-lg select-none"
+              referrerPolicy="no-referrer"
+            />
+          </div>
         </div>
       )}
     </div>

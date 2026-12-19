@@ -163,6 +163,7 @@ import {
   encodeGameWirePayload,
   encodeTextWireBytes,
   encodeYouTubeWirePayload,
+  isPreviewableImageMime,
   MAX_ATTACHMENT_BYTES,
   padWirePayload,
   sanitizeFileName,
@@ -6369,6 +6370,14 @@ export default function App() {
                       !msg.viewOnce &&
                       !msg.attachment?.isViewed &&
                       !msg.isViewed;
+                    const isRegularImageBubble =
+                      Boolean(msg.attachment) &&
+                      isPreviewableImageMime(attMime) &&
+                      !msg.attachment?.isStegoPng &&
+                      !msg.attachment?.viewOnce &&
+                      !msg.viewOnce &&
+                      !msg.attachment?.isViewed &&
+                      !msg.isViewed;
                     const trimmedMsgText = msg.plaintext.trim();
                     const isEncryptedPacketText =
                       trimmedMsgText.startsWith('SELO-DR3:') ||
@@ -6380,7 +6389,7 @@ export default function App() {
                       >
                         <div
                           className={
-                            isRegularAudioBubble
+                            isRegularAudioBubble || isRegularImageBubble
                               ? 'max-w-[92%] sm:max-w-[78%] selo-protected-chat'
                               : `max-w-[88%] sm:max-w-[74%] rounded-2xl px-4 py-3 text-base leading-relaxed whitespace-pre-wrap break-words selo-protected-chat ${
                                   isOutgoing
