@@ -5143,7 +5143,7 @@ export default function App() {
       !onboardingNameCheck.available &&
       !onboardingNameCheck.offline;
     return (
-      <div className="min-h-dvh bg-[#F6F7F9] dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col items-center justify-center p-4 sm:p-6">
+      <div className="min-h-dvh bg-[#F6F7F9] dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col items-center justify-center p-4 sm:p-6 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))]">
         <div className="w-full max-w-md rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 sm:p-8 shadow-sm space-y-6">
           <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-3">
@@ -5363,7 +5363,7 @@ export default function App() {
       <audio ref={remoteAudioRef} autoPlay playsInline className="sr-only" />
 
       {/* Top Bar: Strict 3-zone contract */}
-      <header className="h-14 shrink-0 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 lg:px-6 flex items-center justify-between gap-8 z-30">
+      <header className="min-h-14 pt-[env(safe-area-inset-top)] shrink-0 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 lg:px-6 flex items-center justify-between gap-8 z-30">
         {/* Zone 1: Wordmark with Protection Seal & Ajustes Menu */}
         <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
           <button
@@ -5747,7 +5747,11 @@ export default function App() {
           )}
 
           {/* Contact List + Live Directory Results */}
-          <div className="flex-1 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
+          <div
+            className={`flex-1 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800 ${
+              pinConfig?.enabled ? '' : 'pb-[calc(4.5rem+env(safe-area-inset-bottom))] md:pb-0'
+            }`}
+          >
             {isMultiSelectPulseMode && contacts.length > 0 && (
               <div className="px-3.5 py-2 bg-teal-50/90 dark:bg-teal-950/70 border-b border-teal-200/80 dark:border-teal-800/60 flex items-center justify-between text-xs font-medium text-teal-900 dark:text-teal-200">
                 <span className="truncate">
@@ -5954,7 +5958,7 @@ export default function App() {
 
           {/* Sidebar Footer: Lock Now */}
           {pinConfig?.enabled && (
-            <div className="p-3 border-t border-slate-200 dark:border-slate-800 pb-20 md:pb-3">
+            <div className="p-3 border-t border-slate-200 dark:border-slate-800 pb-[calc(5rem+env(safe-area-inset-bottom))] md:pb-3">
               <button
                 type="button"
                 onClick={() => setIsAppLocked(true)}
@@ -5974,7 +5978,7 @@ export default function App() {
           } flex-1 min-w-0 flex-col bg-[#F6F7F9] dark:bg-slate-950 min-h-0`}
         >
           {activeView === 'add-contact' && (
-            <div className="flex-1 overflow-y-auto p-4 sm:p-8 pb-24 md:pb-8">
+            <div className="flex-1 overflow-y-auto p-4 sm:p-8 pb-[calc(6rem+env(safe-area-inset-bottom))] md:pb-8">
               <div className="max-w-2xl mx-auto">
                 <AddContactPanel
                   identity={identity}
@@ -5990,7 +5994,7 @@ export default function App() {
           )}
 
           {activeView === 'my-key' && (
-            <div className="flex-1 overflow-y-auto p-4 sm:p-8 pb-24 md:pb-8">
+            <div className="flex-1 overflow-y-auto p-4 sm:p-8 pb-[calc(6rem+env(safe-area-inset-bottom))] md:pb-8">
               <div className="max-w-2xl mx-auto">
                 <MyKeyPanel
                   identity={identity}
@@ -6016,7 +6020,7 @@ export default function App() {
           )}
 
           {activeView === 'decrypt' && (
-            <div className="flex-1 overflow-y-auto p-4 sm:p-8 pb-24 md:pb-8">
+            <div className="flex-1 overflow-y-auto p-4 sm:p-8 pb-[calc(6rem+env(safe-area-inset-bottom))] md:pb-8">
               <div className="max-w-2xl mx-auto">
                 <DecryptPacketPanel
                   identity={identity}
@@ -6698,7 +6702,9 @@ export default function App() {
               {/* Message & Audio Composer (Always pinned at bottom below thread) */}
               <div
                 className={`shrink-0 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 ${
-                  isYoutubeOpen ? 'p-2.5 sm:p-3.5 space-y-2' : 'p-3 sm:p-4 space-y-2'
+                  isYoutubeOpen
+                    ? 'p-2.5 sm:p-3.5 pb-[calc(0.625rem+env(safe-area-inset-bottom))] sm:pb-[calc(0.875rem+env(safe-area-inset-bottom))] space-y-2'
+                    : 'p-3 sm:p-4 pb-[calc(0.75rem+env(safe-area-inset-bottom))] sm:pb-[calc(1rem+env(safe-area-inset-bottom))] space-y-2'
                 }`}
               >
                 <input
@@ -6834,7 +6840,7 @@ export default function App() {
       {/* Mobile Bottom Tab Navigation (hidden inside active chat to keep thread + audio bar spacious) */}
       {!showMobileChatOnly && (
       <nav
-        className="md:hidden fixed bottom-0 left-0 right-0 z-40 h-16 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 grid grid-cols-4 items-center"
+        className="md:hidden fixed bottom-0 left-0 right-0 z-40 h-[calc(4rem+env(safe-area-inset-bottom))] pb-[env(safe-area-inset-bottom)] bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 grid grid-cols-4 items-center"
         aria-label="Navegação móvel"
       >
         <button

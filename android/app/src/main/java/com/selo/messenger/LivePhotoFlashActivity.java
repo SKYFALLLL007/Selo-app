@@ -19,6 +19,11 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.app.NotificationManagerCompat;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowCompat;
+import androidx.core.view.WindowInsetsCompat;
+import androidx.core.view.WindowInsetsControllerCompat;
 import java.io.File;
 
 public class LivePhotoFlashActivity extends AppCompatActivity {
@@ -133,6 +138,30 @@ public class LivePhotoFlashActivity extends AppCompatActivity {
         root.addView(footer);
 
         setContentView(root);
+        try {
+            WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
+            WindowInsetsControllerCompat controller =
+                WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView());
+            if (controller != null) {
+                controller.setAppearanceLightStatusBars(false);
+                controller.setAppearanceLightNavigationBars(false);
+            }
+            ViewCompat.setOnApplyWindowInsetsListener(root, (view, windowInsets) -> {
+                Insets bars = windowInsets.getInsets(
+                    WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout()
+                );
+                int side = dp(16);
+                view.setPadding(
+                    bars.left + side,
+                    Math.max(bars.top, dp(16)) + dp(8),
+                    bars.right + side,
+                    Math.max(bars.bottom, dp(16)) + dp(8)
+                );
+                return WindowInsetsCompat.CONSUMED;
+            });
+            ViewCompat.requestApplyInsets(root);
+        } catch (Throwable ignored) {
+        }
     }
 
     private void renderIntent(Intent intent) {

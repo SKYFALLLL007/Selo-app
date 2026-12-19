@@ -1,12 +1,23 @@
 package com.selo.messenger;
 
 import android.app.KeyguardManager;
+import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.content.res.Configuration;
+import android.graphics.Color;
 import android.os.Build;
 import android.os.Bundle;
+import android.view.View;
+import android.view.Window;
 import android.view.WindowManager;
 import android.webkit.WebView;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowCompat;
+import androidx.core.view.WindowInsetsCompat;
+import androidx.core.view.WindowInsetsControllerCompat;
 import com.getcapacitor.BridgeActivity;
 
 public class MainActivity extends BridgeActivity {
@@ -30,6 +41,77 @@ public class MainActivity extends BridgeActivity {
                 new SeloNativeBridge(this),
                 "SeloAndroid"
             );
+        }
+
+        configureSystemBarInsets();
+    }
+
+    public static final String PREFS_UI = "selo_ui_prefs";
+    public static final String KEY_IS_DARK = "is_dark_theme";
+
+    private void configureSystemBarInsets() {
+        try {
+            Window window = getWindow();
+            WindowCompat.setDecorFitsSystemWindows(window, false);
+
+            View contentView = findViewById(android.R.id.content);
+            if (contentView != null) {
+                ViewCompat.setOnApplyWindowInsetsListener(contentView, (view, windowInsets) -> {
+                    Insets sysBars = windowInsets.getInsets(
+                        WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout()
+                    );
+                    Insets ime = windowInsets.getInsets(WindowInsetsCompat.Type.ime());
+                    int bottomInset = Math.max(sysBars.bottom, ime.bottom);
+                    view.setPadding(sysBars.left, sysBars.top, sysBars.right, bottomInset);
+                    return WindowInsetsCompat.CONSUMED;
+                });
+                ViewCompat.requestApplyInsets(contentView);
+            }
+
+            SharedPreferences prefs = getSharedPreferences(PREFS_UI, Context.MODE_PRIVATE);
+            boolean defaultDark =
+                (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
+                    == Configuration.UI_MODE_NIGHT_YES;
+            boolean isDark = prefs.getBoolean(KEY_IS_DARK, defaultDark);
+            applySystemBarsTheme(isDark);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    public void applySystemBarsTheme(boolean isDark) {
+        try {
+            getSharedPreferences(PREFS_UI, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_IS_DARK, isDark)
+                .apply();
+
+            int barColor = Color.parseColor(isDark ? "#0F172A" : "#FFFFFF");
+            Window window = getWindow();
+            View decorView = window.getDecorView();
+            decorView.setBackgroundColor(barColor);
+
+            View contentView = findViewById(android.R.id.content);
+            if (contentView != null) {
+                contentView.setBackgroundColor(barColor);
+            }
+
+            if (Build.VERSION.SDK_INT < 35) {
+                window.setStatusBarColor(barColor);
+                window.setNavigationBarColor(barColor);
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                window.setNavigationBarContrastEnforced(false);
+                window.setStatusBarContrastEnforced(false);
+            }
+
+            WindowInsetsControllerCompat controller =
+                WindowCompat.getInsetsController(window, decorView);
+            if (controller != null) {
+                controller.setAppearanceLightStatusBars(!isDark);
+                controller.setAppearanceLightNavigationBars(!isDark);
+            }
+        } catch (Throwable ignored) {
         }
     }
 

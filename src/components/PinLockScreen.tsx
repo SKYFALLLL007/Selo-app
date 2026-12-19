@@ -77,7 +77,7 @@ export const PinLockScreen: React.FC<PinLockScreenProps> = ({
   };
 
   return (
-    <div className="min-h-dvh bg-[#F6F7F9] dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex items-center justify-center p-4">
+    <div className="min-h-dvh bg-[#F6F7F9] dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex items-center justify-center p-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))]">
       <div className="w-full max-w-sm rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 sm:p-7 shadow-sm space-y-6">
         <div className="text-center space-y-2">
           <div className="mx-auto h-12 w-12 rounded-2xl bg-teal-700 text-white flex items-center justify-center">

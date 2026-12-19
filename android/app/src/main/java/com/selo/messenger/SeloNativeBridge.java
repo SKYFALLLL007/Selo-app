@@ -726,4 +726,12 @@ public class SeloNativeBridge {
         } catch (Throwable ignored) {
         }
     }
+
+    @JavascriptInterface
+    public void setSystemBarsTheme(boolean isDark) {
+        try {
+            activity.runOnUiThread(() -> activity.applySystemBarsTheme(isDark));
+        } catch (Throwable ignored) {
+        }
+    }
 }

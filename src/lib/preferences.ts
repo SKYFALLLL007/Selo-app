@@ -91,10 +91,29 @@ export function saveAppearancePreferences(prefs: AppearancePreferences): void {
 export function applyAppearancePreferences(prefs: AppearancePreferences): void {
   if (typeof document === 'undefined') return;
   const root = document.documentElement;
-  if (prefs.theme === 'dark') {
+  const isDark = prefs.theme === 'dark';
+  if (isDark) {
     root.classList.add('dark');
   } else {
     root.classList.remove('dark');
+  }
+
+  const themeMeta = document.querySelector('meta[name="theme-color"]');
+  if (themeMeta) {
+    themeMeta.setAttribute('content', isDark ? '#0F172A' : '#FFFFFF');
+  }
+
+  try {
+    const bridge = (
+      window as unknown as {
+        SeloAndroid?: { isAvailable?: () => boolean; setSystemBarsTheme?: (dark: boolean) => void };
+      }
+    ).SeloAndroid;
+    if (bridge && typeof bridge.setSystemBarsTheme === 'function') {
+      bridge.setSystemBarsTheme(isDark);
+    }
+  } catch {
+    // Ignore outside native shell
   }
 
   if (prefs.antiScreenshot !== false) {

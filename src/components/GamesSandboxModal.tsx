@@ -451,13 +451,13 @@ export const GamesSandboxModal: React.FC<GamesSandboxModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex flex-col bg-slate-950 text-slate-100 h-dvh w-dvw overflow-hidden select-none"
+      className="fixed inset-0 z-50 flex flex-col bg-slate-950 text-slate-100 h-dvh w-dvw overflow-hidden select-none pb-[env(safe-area-inset-bottom)]"
       role="dialog"
       aria-modal="true"
       aria-label="Sandbox de Damas Online"
     >
       {/* Fixed Fullscreen Top Bar */}
-      <header className="shrink-0 h-14 px-3 sm:px-4 border-b border-slate-800 flex items-center justify-between gap-2 sm:gap-3 bg-slate-900/95 z-10">
+      <header className="shrink-0 min-h-14 pt-[env(safe-area-inset-top)] px-3 sm:px-4 border-b border-slate-800 flex items-center justify-between gap-2 sm:gap-3 bg-slate-900/95 z-10">
         <div className="flex items-center gap-2 sm:gap-2.5 min-w-0">
           <div className="h-8 w-8 sm:h-9 sm:w-9 rounded-xl bg-teal-600 text-white flex items-center justify-center shrink-0 shadow-xs">
             <Gamepad2 className="w-4 h-4 sm:w-5 sm:h-5" />

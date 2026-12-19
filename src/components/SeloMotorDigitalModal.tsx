@@ -464,7 +464,7 @@ export const SeloMotorDigitalModal: React.FC<SeloMotorDigitalModalProps> = ({
       aria-label="Selo Motor Digital"
     >
       {/* Top Telemetry Bar */}
-      <header className="shrink-0 flex items-center justify-between gap-3 px-3.5 sm:px-6 py-2.5 border-b border-sky-950/80 bg-[#060D1E]/95 backdrop-blur-md">
+      <header className="shrink-0 flex items-center justify-between gap-3 px-3.5 sm:px-6 py-2.5 pt-[calc(0.625rem+env(safe-area-inset-top))] border-b border-sky-950/80 bg-[#060D1E]/95 backdrop-blur-md">
         <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1">
           <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-cyan-500/10 border border-cyan-500/30 flex items-center justify-center text-cyan-400 shrink-0">
             <Cpu className="w-5 h-5" />
@@ -893,7 +893,7 @@ export const SeloMotorDigitalModal: React.FC<SeloMotorDigitalModalProps> = ({
               </span>
             </div>
 
-            <div className="lg:flex-1 lg:overflow-y-auto px-3.5 sm:px-4 py-2 pb-6 space-y-1.5">
+            <div className="lg:flex-1 lg:overflow-y-auto px-3.5 sm:px-4 py-2 pb-[calc(1.5rem+env(safe-area-inset-bottom))] space-y-1.5">
               {snap.recentPulses.length === 0 ? (
                 <div className="py-8 text-center space-y-2">
                   <Radio className="w-6 h-6 text-slate-600 mx-auto" />
