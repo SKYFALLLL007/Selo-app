@@ -409,6 +409,7 @@ export default function App() {
   const isOnline = useOnlineStatus();
   const threadEndRef = useRef<HTMLDivElement>(null);
   const threadScrollContainerRef = useRef<HTMLDivElement>(null);
+  const threadContentRef = useRef<HTMLDivElement>(null);
   const shouldAutoScrollRef = useRef<boolean>(true);
   const prevThreadMetaRef = useRef<{
     peerId: string | null;
@@ -416,12 +417,14 @@ export default function App() {
     locked: boolean;
     count: number;
     lastId: string | null;
+    youtubeOpen: boolean;
   }>({
     peerId: null,
     view: 'chats',
     locked: false,
     count: 0,
     lastId: null,
+    youtubeOpen: false,
   });
   const fileAttachInputRef = useRef<HTMLInputElement>(null);
   const compactCacheRef = useRef<Map<string, Uint8Array>>(new Map());
@@ -3314,15 +3317,16 @@ export default function App() {
 
   const scrollThreadToBottom = useCallback((behavior: ScrollBehavior = 'smooth') => {
     window.requestAnimationFrame(() => {
-      const container = threadScrollContainerRef.current;
-      if (container) {
+      window.requestAnimationFrame(() => {
+        const container = threadScrollContainerRef.current;
+        if (!container) return;
+        const targetTop = Math.max(0, container.scrollHeight - container.clientHeight);
         if (behavior === 'smooth') {
-          container.scrollTo({ top: container.scrollHeight, behavior: 'smooth' });
+          container.scrollTo({ top: targetTop, behavior: 'smooth' });
         } else {
-          container.scrollTop = container.scrollHeight;
+          container.scrollTop = targetTop;
         }
-      }
-      threadEndRef.current?.scrollIntoView({ block: 'end', behavior });
+      });
     });
   }, []);
 
@@ -3333,6 +3337,8 @@ export default function App() {
   }, [scrollThreadToBottom]);
 
   useEffect(() => {
+    const isYoutubeCurrentlyOpen = selectedPeerId ? Boolean(youtubeOpenByPeer[selectedPeerId]) : false;
+
     if (activeView !== 'chats' || !selectedPeerId || isAppLocked) {
       prevThreadMetaRef.current = {
         peerId: selectedPeerId,
@@ -3340,6 +3346,7 @@ export default function App() {
         locked: isAppLocked,
         count: activeThread.length,
         lastId: lastActiveMsgId,
+        youtubeOpen: isYoutubeCurrentlyOpen,
       };
       return;
     }
@@ -3351,6 +3358,7 @@ export default function App() {
       (prev.locked && !isAppLocked);
     const hasNewMessage =
       prev.lastId !== lastActiveMsgId || activeThread.length > prev.count;
+    const youtubeToggled = prev.youtubeOpen !== isYoutubeCurrentlyOpen;
 
     prevThreadMetaRef.current = {
       peerId: selectedPeerId,
@@ -3358,24 +3366,52 @@ export default function App() {
       locked: isAppLocked,
       count: activeThread.length,
       lastId: lastActiveMsgId,
+      youtubeOpen: isYoutubeCurrentlyOpen,
     };
 
     if (enteredChat) {
       shouldAutoScrollRef.current = true;
       scrollThreadToBottom('auto');
-    } else if (hasNewMessage || youtubeOpenByPeer[selectedPeerId]) {
-      shouldAutoScrollRef.current = true;
-      scrollThreadToBottom('smooth');
+    } else if (hasNewMessage) {
+      const lastMsg = activeThread[activeThread.length - 1];
+      if (lastMsg?.direction === 'outgoing' || shouldAutoScrollRef.current) {
+        shouldAutoScrollRef.current = true;
+        scrollThreadToBottom('smooth');
+      }
+    } else if (youtubeToggled && shouldAutoScrollRef.current) {
+      scrollThreadToBottom('auto');
     }
   }, [
     activeView,
     selectedPeerId,
     isAppLocked,
+    activeThread,
     activeThread.length,
     lastActiveMsgId,
     youtubeOpenByPeer,
     scrollThreadToBottom,
   ]);
+
+  const hasActiveMessages = activeThread.length > 0;
+
+  useEffect(() => {
+    if (activeView !== 'chats' || !selectedPeerId || isAppLocked) return;
+    if (typeof ResizeObserver === 'undefined') return;
+    const container = threadScrollContainerRef.current;
+    const content = threadContentRef.current;
+    if (!container && !content) return;
+
+    const observer = new ResizeObserver(() => {
+      if (!shouldAutoScrollRef.current) return;
+      const el = threadScrollContainerRef.current;
+      if (!el) return;
+      el.scrollTop = Math.max(0, el.scrollHeight - el.clientHeight);
+    });
+    if (container) observer.observe(container);
+    if (content) observer.observe(content);
+
+    return () => observer.disconnect();
+  }, [activeView, selectedPeerId, isAppLocked, hasActiveMessages]);
 
   const filteredContacts = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -6451,7 +6487,7 @@ export default function App() {
                 />
               )}
 
-              {/* Message Thread (Scrolls cleanly underneath pinned video) */}
+              {/* Message Thread (Anchored at bottom like Telegram; older messages push upward) */}
               <div
                 ref={threadScrollContainerRef}
                 onScroll={(e) => {
@@ -6459,10 +6495,10 @@ export default function App() {
                   const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
                   shouldAutoScrollRef.current = distanceFromBottom < 180;
                 }}
-                className="flex-1 min-h-0 overflow-y-auto p-3 sm:p-5 space-y-3"
+                className="flex-1 min-h-0 overflow-y-auto flex flex-col p-3 sm:p-5 overscroll-contain"
               >
                 {activeThread.length === 0 ? (
-                  <div className="max-w-md mx-auto my-8 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 text-center space-y-2">
+                  <div className="max-w-md mx-auto my-auto rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 text-center space-y-2">
                     <Lock className="w-5 h-5 text-teal-700 dark:text-teal-400 mx-auto" />
                     <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                       Canal cifrado pronto com {activeContact.displayName}
@@ -6472,7 +6508,8 @@ export default function App() {
                     </p>
                   </div>
                 ) : (
-                  activeThread.map((msg) => {
+                  <div ref={threadContentRef} className="mt-auto flex flex-col gap-3">
+                  {activeThread.map((msg) => {
                     const isOutgoing = msg.direction === 'outgoing';
                     const attMime = (msg.attachment?.mimeType || '').split(';')[0].trim().toLowerCase();
                     const isRegularAudioBubble =
@@ -6694,9 +6731,10 @@ export default function App() {
                         </div>
                       </div>
                     );
-                  })
+                  })}
+                  <div ref={threadEndRef} className="h-px shrink-0" aria-hidden="true" />
+                  </div>
                 )}
-                <div ref={threadEndRef} />
               </div>
 
               {/* Message & Audio Composer (Always pinned at bottom below thread) */}
