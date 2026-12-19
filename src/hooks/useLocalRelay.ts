@@ -93,9 +93,11 @@ export function useLocalRelay({
 
   const wsRef = useRef<WebSocket | null>(null);
   const anonWsRef = useRef<WebSocket | null>(null);
+  const anonReadyRef = useRef<boolean>(false);
   const reconnectTimerRef = useRef<number | null>(null);
   const anonReconnectTimerRef = useRef<number | null>(null);
   const pongTimerRef = useRef<number | null>(null);
+  const anonPongTimerRef = useRef<number | null>(null);
   const bgCloseTimerRef = useRef<number | null>(null);
   const searchResolversRef = useRef<Map<string, (results: DirectoryPeer[]) => void>>(new Map());
   const identityRef = useRef(identity);
@@ -197,8 +199,16 @@ export function useLocalRelay({
       return;
     }
     anonWsRef.current = anonSocket;
+    anonReadyRef.current = false;
 
     anonSocket.onmessage = (event) => {
+      if (anonPongTimerRef.current) {
+        window.clearTimeout(anonPongTimerRef.current);
+        anonPongTimerRef.current = null;
+      }
+      if (anonWsRef.current === anonSocket) {
+        anonReadyRef.current = true;
+      }
       try {
         const data = JSON.parse(event.data) as Record<string, unknown>;
         if (data.type === 'relay:ack' && typeof data.messageId === 'string') {
@@ -216,8 +226,13 @@ export function useLocalRelay({
     };
 
     anonSocket.onclose = () => {
+      if (anonPongTimerRef.current) {
+        window.clearTimeout(anonPongTimerRef.current);
+        anonPongTimerRef.current = null;
+      }
       if (anonWsRef.current === anonSocket) {
         anonWsRef.current = null;
+        anonReadyRef.current = false;
       }
       if (anonReconnectTimerRef.current) window.clearTimeout(anonReconnectTimerRef.current);
       if (!isNativeHiddenWithoutCall()) {
@@ -496,7 +511,29 @@ export function useLocalRelay({
           connect();
         }
       }
-      connectAnonSender();
+      const anonSocket = anonWsRef.current;
+      if (!anonSocket || anonSocket.readyState === WebSocket.CLOSED || anonSocket.readyState === WebSocket.CLOSING) {
+        connectAnonSender();
+      } else if (anonSocket.readyState === WebSocket.OPEN) {
+        try {
+          anonSocket.send(JSON.stringify({ type: 'ping' }));
+          if (anonPongTimerRef.current) window.clearTimeout(anonPongTimerRef.current);
+          anonPongTimerRef.current = window.setTimeout(() => {
+            anonPongTimerRef.current = null;
+            if (anonWsRef.current === anonSocket) {
+              anonReadyRef.current = false;
+              anonSocket.close();
+              anonWsRef.current = null;
+              connectAnonSender();
+            }
+          }, 3500);
+        } catch {
+          anonReadyRef.current = false;
+          anonSocket.close();
+          anonWsRef.current = null;
+          connectAnonSender();
+        }
+      }
     };
 
     const handleVisibilityChange = () => {
@@ -512,8 +549,10 @@ export function useLocalRelay({
           if (reconnectTimerRef.current) window.clearTimeout(reconnectTimerRef.current);
           if (anonReconnectTimerRef.current) window.clearTimeout(anonReconnectTimerRef.current);
           if (pongTimerRef.current) window.clearTimeout(pongTimerRef.current);
+          if (anonPongTimerRef.current) window.clearTimeout(anonPongTimerRef.current);
           wsRef.current?.close();
           wsRef.current = null;
+          anonReadyRef.current = false;
           anonWsRef.current?.close();
           anonWsRef.current = null;
           setConnectionState('disconnected');
@@ -524,6 +563,7 @@ export function useLocalRelay({
     const handleOnline = () => verifyOrReconnect();
     const handleOffline = () => {
       wsRef.current?.close();
+      anonReadyRef.current = false;
       anonWsRef.current?.close();
       setConnectionState('disconnected');
     };
@@ -553,7 +593,23 @@ export function useLocalRelay({
       }
       const anonSocket = anonWsRef.current;
       if (!inCall && anonSocket && anonSocket.readyState === WebSocket.OPEN) {
-        anonSocket.send(JSON.stringify({ type: 'ping' }));
+        try {
+          anonSocket.send(JSON.stringify({ type: 'ping' }));
+          if (anonPongTimerRef.current) window.clearTimeout(anonPongTimerRef.current);
+          anonPongTimerRef.current = window.setTimeout(() => {
+            anonPongTimerRef.current = null;
+            if (anonWsRef.current === anonSocket) {
+              anonReadyRef.current = false;
+              anonSocket.close();
+              anonWsRef.current = null;
+              connectAnonSender();
+            }
+          }, 4000);
+        } catch {
+          anonReadyRef.current = false;
+          anonSocket.close();
+          anonWsRef.current = null;
+        }
       }
     }, 1750);
 
@@ -561,8 +617,10 @@ export function useLocalRelay({
       if (reconnectTimerRef.current) window.clearTimeout(reconnectTimerRef.current);
       if (anonReconnectTimerRef.current) window.clearTimeout(anonReconnectTimerRef.current);
       if (pongTimerRef.current) window.clearTimeout(pongTimerRef.current);
+      if (anonPongTimerRef.current) window.clearTimeout(anonPongTimerRef.current);
       wsRef.current?.close();
       wsRef.current = null;
+      anonReadyRef.current = false;
       anonWsRef.current?.close();
       anonWsRef.current = null;
       setConnectionState('disconnected');
@@ -587,9 +645,11 @@ export function useLocalRelay({
       if (reconnectTimerRef.current) window.clearTimeout(reconnectTimerRef.current);
       if (anonReconnectTimerRef.current) window.clearTimeout(anonReconnectTimerRef.current);
       if (pongTimerRef.current) window.clearTimeout(pongTimerRef.current);
+      if (anonPongTimerRef.current) window.clearTimeout(anonPongTimerRef.current);
       if (bgCloseTimerRef.current) window.clearTimeout(bgCloseTimerRef.current);
       wsRef.current?.close();
       wsRef.current = null;
+      anonReadyRef.current = false;
       anonWsRef.current?.close();
       anonWsRef.current = null;
     };
@@ -694,25 +754,35 @@ export function useLocalRelay({
       ephemeral?: boolean;
     }): boolean => {
       const anonSocket = anonWsRef.current;
-      if (anonSocket && anonSocket.readyState === WebSocket.OPEN) {
-        anonSocket.send(
+      if (anonSocket && anonSocket.readyState === WebSocket.OPEN && anonReadyRef.current) {
+        try {
+          anonSocket.send(
+            JSON.stringify({
+              type: 'relay:sealed',
+              ...payload,
+            })
+          );
+          return true;
+        } catch {
+          anonReadyRef.current = false;
+          anonSocket.close();
+          anonWsRef.current = null;
+        }
+      }
+      connectAnonSender();
+      const socket = wsRef.current;
+      if (!socket || socket.readyState !== WebSocket.OPEN) return false;
+      try {
+        socket.send(
           JSON.stringify({
             type: 'relay:sealed',
             ...payload,
           })
         );
         return true;
+      } catch {
+        return false;
       }
-      connectAnonSender();
-      const socket = wsRef.current;
-      if (!socket || socket.readyState !== WebSocket.OPEN) return false;
-      socket.send(
-        JSON.stringify({
-          type: 'relay:sealed',
-          ...payload,
-        })
-      );
-      return true;
     },
     [connectAnonSender]
   );
@@ -794,25 +864,35 @@ export function useLocalRelay({
       timestamp: number;
     }): boolean => {
       const anonSocket = anonWsRef.current;
-      if (anonSocket && anonSocket.readyState === WebSocket.OPEN) {
-        anonSocket.send(
+      if (anonSocket && anonSocket.readyState === WebSocket.OPEN && anonReadyRef.current) {
+        try {
+          anonSocket.send(
+            JSON.stringify({
+              type: 'relay:live-pulse',
+              ...payload,
+            })
+          );
+          return true;
+        } catch {
+          anonReadyRef.current = false;
+          anonSocket.close();
+          anonWsRef.current = null;
+        }
+      }
+      connectAnonSender();
+      const socket = wsRef.current;
+      if (!socket || socket.readyState !== WebSocket.OPEN) return false;
+      try {
+        socket.send(
           JSON.stringify({
             type: 'relay:live-pulse',
             ...payload,
           })
         );
         return true;
+      } catch {
+        return false;
       }
-      connectAnonSender();
-      const socket = wsRef.current;
-      if (!socket || socket.readyState !== WebSocket.OPEN) return false;
-      socket.send(
-        JSON.stringify({
-          type: 'relay:live-pulse',
-          ...payload,
-        })
-      );
-      return true;
     },
     [connectAnonSender]
   );

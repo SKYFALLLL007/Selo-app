@@ -82,10 +82,22 @@ export const DecryptPacketPanel: React.FC<DecryptPacketPanelProps> = ({
     e.preventDefault();
     setErrorMsg('');
     setSuccessMsg('');
-    const trimmed = rawPacket.trim();
-    if (!trimmed) {
+    const rawTrimmed = rawPacket.trim();
+    if (!rawTrimmed) {
       setErrorMsg('Cole o pacote criptografado.');
       return;
+    }
+
+    let trimmed = rawTrimmed;
+    if (rawTrimmed.startsWith('{')) {
+      try {
+        const parsedJson = JSON.parse(rawTrimmed) as { format?: unknown; packet?: unknown };
+        if (parsedJson?.format === 'selo-msg-v1' && typeof parsedJson.packet === 'string') {
+          trimmed = parsedJson.packet.trim();
+        }
+      } catch {
+        // Ignore non-JSON or legacy envelope parsing below
+      }
     }
 
     try {

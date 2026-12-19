@@ -6,6 +6,7 @@ import {
   X,
 } from 'lucide-react';
 import { copyTextToClipboard } from '../lib/clipboard';
+import { saveBlobToDevice } from '../lib/fileDownload';
 
 interface PacketExportModalProps {
   recipientName: string;
@@ -21,6 +22,7 @@ export const PacketExportModal: React.FC<PacketExportModalProps> = ({
   onClose,
 }) => {
   const [copied, setCopied] = useState(false);
+  const [downloaded, setDownloaded] = useState(false);
 
   const handleCopy = async () => {
     const ok = await copyTextToClipboard(packet);
@@ -30,7 +32,7 @@ export const PacketExportModal: React.FC<PacketExportModalProps> = ({
     }
   };
 
-  const handleDownloadMsg = () => {
+  const handleDownloadMsg = async () => {
     const fileContent = JSON.stringify(
       {
         format: 'selo-msg-v1',
@@ -43,14 +45,15 @@ export const PacketExportModal: React.FC<PacketExportModalProps> = ({
       2
     );
     const blob = new Blob([fileContent], { type: 'application/json;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `mensagem-${messageId.slice(0, 8)}.msg`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    const res = await saveBlobToDevice(
+      blob,
+      `mensagem-${messageId.slice(0, 8)}.msg`,
+      'application/json'
+    );
+    if (res.ok) {
+      setDownloaded(true);
+      window.setTimeout(() => setDownloaded(false), 2200);
+    }
   };
 
   return (
@@ -90,11 +93,11 @@ export const PacketExportModal: React.FC<PacketExportModalProps> = ({
             </button>
             <button
               type="button"
-              onClick={handleDownloadMsg}
+              onClick={() => void handleDownloadMsg()}
               className="min-h-[44px] flex items-center justify-center gap-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-4 py-2.5 text-sm font-medium text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
             >
-              <Download className="w-4 h-4" />
-              <span>Baixar Arquivo .msg</span>
+              {downloaded ? <Check className="w-4 h-4 text-emerald-600 dark:text-emerald-400" /> : <Download className="w-4 h-4" />}
+              <span>{downloaded ? 'Arquivo .msg Salvo' : 'Baixar Arquivo .msg'}</span>
             </button>
           </div>
         </div>

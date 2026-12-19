@@ -406,6 +406,21 @@ export default function App() {
 
   const isOnline = useOnlineStatus();
   const threadEndRef = useRef<HTMLDivElement>(null);
+  const threadScrollContainerRef = useRef<HTMLDivElement>(null);
+  const shouldAutoScrollRef = useRef<boolean>(true);
+  const prevThreadMetaRef = useRef<{
+    peerId: string | null;
+    view: string;
+    locked: boolean;
+    count: number;
+    lastId: string | null;
+  }>({
+    peerId: null,
+    view: 'chats',
+    locked: false,
+    count: 0,
+    lastId: null,
+  });
   const fileAttachInputRef = useRef<HTMLInputElement>(null);
   const compactCacheRef = useRef<Map<string, Uint8Array>>(new Map());
   const peerLockRef = useRef<Map<string, Promise<unknown>>>(new Map());
@@ -3079,7 +3094,11 @@ export default function App() {
                 });
           if (sent) {
             setMessages((prev) =>
-              prev.map((m) => (m.id === item.id ? { ...m, status: 'sending' } : m))
+              prev.map((m) =>
+                m.id === item.id && m.status !== 'read' && m.status !== 'delivered'
+                  ? { ...m, status: 'sending' }
+                  : m
+              )
             );
           } else {
             remaining.push(item);
@@ -3169,10 +3188,6 @@ export default function App() {
     };
   }, [isOnline]);
 
-  useEffect(() => {
-    threadEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages.length, selectedPeerId, youtubeOpenByPeer]);
-
   const [readVisibilityTick, setReadVisibilityTick] = useState(0);
   useEffect(() => {
     const bump = () => {
@@ -3190,14 +3205,22 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (!identity || !selectedPeerId || isAppLocked) return;
+    if (
+      !identity ||
+      !selectedPeerId ||
+      isAppLocked ||
+      activeView !== 'chats' ||
+      connectionState !== 'connected'
+    ) {
+      return;
+    }
     if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
 
     const unreadIncoming = messages.filter(
       (m) =>
         m.contactPeerId === selectedPeerId &&
         m.direction === 'incoming' &&
-        m.transport === 'local-network' &&
+        (m.transport === 'local-network' || m.transport === 'stego-png') &&
         m.status === 'received' &&
         !sentReadIdsRef.current.has(m.id)
     );
@@ -3225,25 +3248,33 @@ export default function App() {
     if (!contact) return;
 
     void withPeerLock(targetPeerId, async () => {
-      const latest = contactsRef.current.find((c) => c.peerId === targetPeerId);
-      const myId = identityRef.current;
-      if (!latest || !myId) return;
-      const effId = latest.myLocalIdentity || myId;
-      const wireBytes = padWirePayload(
-        encodeControlWirePayload({
-          action: 'messages-read',
-          messageIds: unreadIds,
-          sentAt: Date.now(),
-        })
-      );
-      const res = await ratchetEncryptBytes(effId, latest, wireBytes);
-      updateContactRatchet(latest.peerId, res.nextRatchet);
-      await deliverRatchetPayload(latest, res.rawPacket, res.envelope.id, res.envelope.ts, false);
+      try {
+        const latest = contactsRef.current.find((c) => c.peerId === targetPeerId);
+        const myId = identityRef.current;
+        if (!latest || !myId) {
+          unreadIds.forEach((id) => sentReadIdsRef.current.delete(id));
+          return;
+        }
+        const effId = latest.myLocalIdentity || myId;
+        const wireBytes = padWirePayload(
+          encodeControlWirePayload({
+            action: 'messages-read',
+            messageIds: unreadIds,
+            sentAt: Date.now(),
+          })
+        );
+        const res = await ratchetEncryptBytes(effId, latest, wireBytes);
+        updateContactRatchet(latest.peerId, res.nextRatchet);
+        await deliverRatchetPayload(latest, res.rawPacket, res.envelope.id, res.envelope.ts, false);
+      } catch {
+        unreadIds.forEach((id) => sentReadIdsRef.current.delete(id));
+      }
     });
   }, [
     identity,
     selectedPeerId,
     isAppLocked,
+    activeView,
     messages,
     readVisibilityTick,
     connectionState,
@@ -3276,6 +3307,73 @@ export default function App() {
         : [],
     [messages, selectedPeerId]
   );
+
+  const lastActiveMsgId = activeThread.length > 0 ? activeThread[activeThread.length - 1].id : null;
+
+  const scrollThreadToBottom = useCallback((behavior: ScrollBehavior = 'smooth') => {
+    window.requestAnimationFrame(() => {
+      const container = threadScrollContainerRef.current;
+      if (container) {
+        if (behavior === 'smooth') {
+          container.scrollTo({ top: container.scrollHeight, behavior: 'smooth' });
+        } else {
+          container.scrollTop = container.scrollHeight;
+        }
+      }
+      threadEndRef.current?.scrollIntoView({ block: 'end', behavior });
+    });
+  }, []);
+
+  const handleThreadMediaLoaded = useCallback(() => {
+    if (shouldAutoScrollRef.current) {
+      scrollThreadToBottom('auto');
+    }
+  }, [scrollThreadToBottom]);
+
+  useEffect(() => {
+    if (activeView !== 'chats' || !selectedPeerId || isAppLocked) {
+      prevThreadMetaRef.current = {
+        peerId: selectedPeerId,
+        view: activeView,
+        locked: isAppLocked,
+        count: activeThread.length,
+        lastId: lastActiveMsgId,
+      };
+      return;
+    }
+
+    const prev = prevThreadMetaRef.current;
+    const enteredChat =
+      prev.peerId !== selectedPeerId ||
+      prev.view !== 'chats' ||
+      (prev.locked && !isAppLocked);
+    const hasNewMessage =
+      prev.lastId !== lastActiveMsgId || activeThread.length > prev.count;
+
+    prevThreadMetaRef.current = {
+      peerId: selectedPeerId,
+      view: activeView,
+      locked: isAppLocked,
+      count: activeThread.length,
+      lastId: lastActiveMsgId,
+    };
+
+    if (enteredChat) {
+      shouldAutoScrollRef.current = true;
+      scrollThreadToBottom('auto');
+    } else if (hasNewMessage || youtubeOpenByPeer[selectedPeerId]) {
+      shouldAutoScrollRef.current = true;
+      scrollThreadToBottom('smooth');
+    }
+  }, [
+    activeView,
+    selectedPeerId,
+    isAppLocked,
+    activeThread.length,
+    lastActiveMsgId,
+    youtubeOpenByPeer,
+    scrollThreadToBottom,
+  ]);
 
   const filteredContacts = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -6348,7 +6446,15 @@ export default function App() {
               )}
 
               {/* Message Thread (Scrolls cleanly underneath pinned video) */}
-              <div className="flex-1 min-h-0 overflow-y-auto p-3 sm:p-5 space-y-3">
+              <div
+                ref={threadScrollContainerRef}
+                onScroll={(e) => {
+                  const el = e.currentTarget;
+                  const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+                  shouldAutoScrollRef.current = distanceFromBottom < 180;
+                }}
+                className="flex-1 min-h-0 overflow-y-auto p-3 sm:p-5 space-y-3"
+              >
                 {activeThread.length === 0 ? (
                   <div className="max-w-md mx-auto my-8 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 text-center space-y-2">
                     <Lock className="w-5 h-5 text-teal-700 dark:text-teal-400 mx-auto" />
@@ -6404,6 +6510,7 @@ export default function App() {
                               isOutgoing={isOutgoing}
                               onRevealStegoSecret={handleRevealStegoSecret}
                               onConsumeViewOnce={handleConsumeViewOnce}
+                              onMediaLoaded={handleThreadMediaLoaded}
                             />
                           ) : msg.youtubeShare ? (
                             <div className="space-y-2 min-w-[210px]">

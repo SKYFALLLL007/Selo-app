@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  Check,
   Download,
   Eye,
   EyeOff,
@@ -13,6 +14,7 @@ import {
   Volume2,
   X,
 } from 'lucide-react';
+import { saveBlobToDevice } from '../lib/fileDownload';
 import { loadAttachmentBlob } from '../lib/fileStore';
 import { formatFileSize, isPreviewableImageMime, sanitizeFileName } from '../lib/wirePayload';
 import type { ChatMessage } from '../types';
@@ -22,6 +24,7 @@ interface AttachmentBubbleProps {
   isOutgoing: boolean;
   onRevealStegoSecret: (message: ChatMessage, blob: Blob) => Promise<void>;
   onConsumeViewOnce?: (message: ChatMessage) => void;
+  onMediaLoaded?: () => void;
 }
 
 export const SAFE_AUDIO_MIMES = new Set([
@@ -34,6 +37,8 @@ export const SAFE_AUDIO_MIMES = new Set([
   'audio/mp4',
   'audio/aac',
   'audio/x-m4a',
+  'audio/opus',
+  'audio/flac',
 ]);
 
 const WAVEFORM_BAR_CLASSES = [
@@ -73,6 +78,7 @@ export const AttachmentBubble: React.FC<AttachmentBubbleProps> = ({
   isOutgoing,
   onRevealStegoSecret,
   onConsumeViewOnce,
+  onMediaLoaded,
 }) => {
   const attachment = message.attachment;
   const isViewOnce = Boolean(attachment?.viewOnce || message.viewOnce);
@@ -84,6 +90,8 @@ export const AttachmentBubble: React.FC<AttachmentBubbleProps> = ({
   const [showSecret, setShowSecret] = useState(false);
   const [revealing, setRevealing] = useState(false);
   const [revealError, setRevealError] = useState('');
+  const [downloadSaved, setDownloadSaved] = useState(false);
+  const [downloading, setDownloading] = useState(false);
 
   // WhatsApp-style capsule audio playback state
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -139,6 +147,12 @@ export const AttachmentBubble: React.FC<AttachmentBubbleProps> = ({
     };
   }, [message.id, isAlreadyViewed, isOutgoing]);
 
+  useEffect(() => {
+    if (objectUrl && onMediaLoaded) {
+      onMediaLoaded();
+    }
+  }, [objectUrl, onMediaLoaded]);
+
   const baseMime = (attachment?.mimeType || '').split(';')[0].trim().toLowerCase();
   const isImage = Boolean(attachment) && isPreviewableImageMime(baseMime);
   const isAudio = Boolean(attachment) && SAFE_AUDIO_MIMES.has(baseMime);
@@ -146,16 +160,22 @@ export const AttachmentBubble: React.FC<AttachmentBubbleProps> = ({
   if (!attachment) return null;
   const safeName = sanitizeFileName(attachment.name);
 
-  const handleDownload = () => {
-    if (!blob || isViewOnce) return;
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = safeName;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+  const handleDownload = async () => {
+    if (!blob || isViewOnce || downloading) return;
+    setDownloading(true);
+    try {
+      const res = await saveBlobToDevice(
+        blob,
+        safeName,
+        blob.type || attachment.mimeType || 'application/octet-stream'
+      );
+      if (res.ok) {
+        setDownloadSaved(true);
+        window.setTimeout(() => setDownloadSaved(false), 2200);
+      }
+    } finally {
+      setDownloading(false);
+    }
   };
 
   const toggleAudioPlay = () => {
@@ -422,6 +442,7 @@ export const AttachmentBubble: React.FC<AttachmentBubbleProps> = ({
           <img
             src={objectUrl}
             alt={safeName}
+            onLoad={() => onMediaLoaded?.()}
             onClick={() => setImageZoomOpen(true)}
             className="block max-h-80 w-auto max-w-full object-cover cursor-pointer"
             referrerPolicy="no-referrer"
@@ -429,15 +450,20 @@ export const AttachmentBubble: React.FC<AttachmentBubbleProps> = ({
           {blob && (
             <button
               type="button"
+              disabled={downloading}
               onClick={(e) => {
                 e.stopPropagation();
-                handleDownload();
+                void handleDownload();
               }}
               title="Baixar foto"
               aria-label="Baixar foto"
-              className="absolute bottom-2 right-2 h-8 w-8 rounded-full bg-black/55 hover:bg-black/75 text-white backdrop-blur-xs flex items-center justify-center shadow-sm transition-colors cursor-pointer"
+              className="absolute bottom-2 right-2 h-8 w-8 rounded-full bg-black/60 hover:bg-black/80 text-white backdrop-blur-xs flex items-center justify-center shadow-sm transition-colors cursor-pointer disabled:opacity-60"
             >
-              <Download className="w-4 h-4" />
+              {downloadSaved ? (
+                <Check className="w-4 h-4 text-emerald-400" />
+              ) : (
+                <Download className="w-4 h-4" />
+              )}
             </button>
           )}
         </div>
@@ -528,12 +554,17 @@ export const AttachmentBubble: React.FC<AttachmentBubbleProps> = ({
           {blob && (
             <button
               type="button"
-              onClick={handleDownload}
+              disabled={downloading}
+              onClick={() => void handleDownload()}
               title="Baixar áudio"
               aria-label="Baixar áudio"
-              className="h-9 w-9 rounded-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 flex items-center justify-center shadow-xs transition-colors cursor-pointer shrink-0"
+              className="h-9 w-9 rounded-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 flex items-center justify-center shadow-xs transition-colors cursor-pointer shrink-0 disabled:opacity-60"
             >
-              <Download className="w-4 h-4" />
+              {downloadSaved ? (
+                <Check className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+              ) : (
+                <Download className="w-4 h-4" />
+              )}
             </button>
           )}
         </div>
@@ -621,15 +652,25 @@ export const AttachmentBubble: React.FC<AttachmentBubbleProps> = ({
           {blob ? (
             <button
               type="button"
-              onClick={handleDownload}
-              className={`min-h-[32px] inline-flex items-center gap-1 rounded-lg px-2.5 py-1 font-medium cursor-pointer shrink-0 transition-colors ${
+              disabled={downloading}
+              onClick={() => void handleDownload()}
+              className={`min-h-[32px] inline-flex items-center gap-1 rounded-lg px-2.5 py-1 font-medium cursor-pointer shrink-0 transition-colors disabled:opacity-60 ${
                 isOutgoing
                   ? 'bg-white/15 hover:bg-white/25 text-white'
                   : 'bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100'
               }`}
             >
-              <Download className="w-3.5 h-3.5" />
-              <span>Baixar</span>
+              {downloadSaved ? (
+                <>
+                  <Check className="w-3.5 h-3.5 text-emerald-500" />
+                  <span>Salvo</span>
+                </>
+              ) : (
+                <>
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Baixar</span>
+                </>
+              )}
             </button>
           ) : (
             !loadingBlob && (
@@ -656,12 +697,17 @@ export const AttachmentBubble: React.FC<AttachmentBubbleProps> = ({
             {blob && (
               <button
                 type="button"
-                onClick={handleDownload}
+                disabled={downloading}
+                onClick={() => void handleDownload()}
                 title="Baixar foto"
                 aria-label="Baixar foto"
-                className="min-h-[44px] min-w-[44px] rounded-full bg-white/10 hover:bg-white/20 text-white flex items-center justify-center transition-colors cursor-pointer"
+                className="min-h-[44px] min-w-[44px] rounded-full bg-white/10 hover:bg-white/20 text-white flex items-center justify-center transition-colors cursor-pointer disabled:opacity-60"
               >
-                <Download className="w-5 h-5" />
+                {downloadSaved ? (
+                  <Check className="w-5 h-5 text-emerald-400" />
+                ) : (
+                  <Download className="w-5 h-5" />
+                )}
               </button>
             )}
             <button
