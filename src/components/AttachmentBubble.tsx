@@ -354,18 +354,14 @@ export const AttachmentBubble: React.FC<AttachmentBubbleProps> = ({
           />
         </div>
       ) : isAudio && objectUrl ? (
-        <div className="flex items-center gap-3">
-          <audio controls src={objectUrl} className="w-full max-w-[240px] h-10" />
+        <div className="flex items-center gap-3 rounded-full bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 px-3 py-1.5 shadow-xs max-w-xs">
+          <audio controls src={objectUrl} className="w-full max-w-[210px] h-9" />
           {blob && (
             <button
               type="button"
               onClick={handleDownload}
               title="Baixar áudio"
-              className={`p-2 rounded-xl transition-colors cursor-pointer shrink-0 ${
-                isOutgoing
-                  ? 'bg-white/15 hover:bg-white/25 text-white'
-                  : 'bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100'
-              }`}
+              className="p-2 rounded-full bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition-colors cursor-pointer shrink-0"
             >
               <Download className="w-4 h-4" />
             </button>

@@ -186,7 +186,7 @@ export const PacketExportModal: React.FC<PacketExportModalProps> = ({
                 {packet}
               </p>
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="flex flex-col gap-3">
               <button
                 type="button"
                 onClick={handleCopy}
@@ -230,7 +230,7 @@ export const PacketExportModal: React.FC<PacketExportModalProps> = ({
               </div>
             )}
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="flex flex-col gap-3">
               <button
                 type="button"
                 onClick={() => coverInputRef.current?.click()}
