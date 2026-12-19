@@ -3,10 +3,8 @@ import {
   ShieldCheck,
   Lock,
   Zap,
-  HardDriveDownload,
   EyeOff,
   UserX,
-  FileSpreadsheet,
   X,
   CheckCircle2,
   Sparkles,
@@ -14,10 +12,9 @@ import {
 
 interface ProtectionSealProps {
   compact?: boolean;
-  onOpenVault?: () => void;
 }
 
-export const ProtectionSeal: React.FC<ProtectionSealProps> = ({ compact = false, onOpenVault }) => {
+export const ProtectionSeal: React.FC<ProtectionSealProps> = ({ compact = false }) => {
   const [isOpen, setIsOpen] = useState(false);
 
   return (
@@ -139,21 +136,21 @@ export const ProtectionSeal: React.FC<ProtectionSealProps> = ({ compact = false,
                 </div>
 
                 <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-3 flex items-start gap-3">
-                  <div className="h-7 w-7 rounded-lg bg-amber-100 dark:bg-amber-950/80 text-amber-700 dark:text-amber-400 flex items-center justify-center shrink-0">
-                    <HardDriveDownload className="w-4 h-4" />
+                  <div className="h-7 w-7 rounded-lg bg-cyan-100 dark:bg-cyan-950/80 text-cyan-700 dark:text-cyan-400 flex items-center justify-center shrink-0">
+                    <Sparkles className="w-4 h-4" />
                   </div>
                   <div>
                     <h4 className="font-semibold text-slate-900 dark:text-slate-100">
-                      Cofre Blindado sem Nuvem (.selo)
+                      Selo Sentinel AI™ (Guardian de Segurança)
                     </h4>
                     <p className="text-slate-600 dark:text-slate-400 mt-0.5">
-                      Exporte suas chaves e contatos em um arquivo único criptografado com PBKDF2 (150.000 iterações) para trocar de aparelho sem depender de ninguém.
+                      Inteligência autônoma de ameaças e armadilhas Honeypot integradas para quarentena de IPs maliciosos e auditoria de pacotes em tempo real.
                     </p>
                   </div>
                 </div>
 
                 <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-3 flex items-start gap-3">
-                  <div className="h-7 w-7 rounded-lg bg-purple-100 dark:purple-950/80 text-purple-700 dark:text-purple-400 flex items-center justify-center shrink-0">
+                  <div className="h-7 w-7 rounded-lg bg-purple-100 dark:bg-purple-950/80 text-purple-700 dark:text-purple-400 flex items-center justify-center shrink-0">
                     <UserX className="w-4 h-4" />
                   </div>
                   <div>
@@ -169,24 +166,11 @@ export const ProtectionSeal: React.FC<ProtectionSealProps> = ({ compact = false,
             </div>
 
             {/* Quick Actions */}
-            <div className="flex flex-col sm:flex-row gap-2 pt-1 border-t border-slate-100 dark:border-slate-800">
-              {onOpenVault && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIsOpen(false);
-                    onOpenVault();
-                  }}
-                  className="flex-1 min-h-[42px] inline-flex items-center justify-center gap-2 rounded-xl bg-teal-700 px-4 py-2 text-xs sm:text-sm font-semibold text-white hover:bg-teal-800 transition-colors cursor-pointer"
-                >
-                  <HardDriveDownload className="w-4 h-4" />
-                  <span>Gerenciar Cofre de Backup (.selo)</span>
-                </button>
-              )}
+            <div className="flex justify-end pt-1 border-t border-slate-100 dark:border-slate-800">
               <button
                 type="button"
                 onClick={() => setIsOpen(false)}
-                className="min-h-[42px] px-4 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-xs sm:text-sm font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                className="min-h-[40px] px-5 py-2 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-xs sm:text-sm font-semibold cursor-pointer transition-colors"
               >
                 Entendido
               </button>

@@ -5003,7 +5003,7 @@ export default function App() {
               <div>
                 <div className="flex items-center gap-2">
                   <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100">Selo</h1>
-                  <ProtectionSeal compact onOpenVault={() => setShowVaultModal(true)} />
+                  <ProtectionSeal compact />
                 </div>
                 <p className="text-xs text-slate-500 dark:text-slate-400">Mensagens privadas sem internet</p>
               </div>
@@ -5224,7 +5224,7 @@ export default function App() {
           >
             Selo
           </button>
-          <ProtectionSeal onOpenVault={() => setShowVaultModal(true)} />
+          <ProtectionSeal />
           <button
             type="button"
             onClick={() => setShowSettingsModal(true)}

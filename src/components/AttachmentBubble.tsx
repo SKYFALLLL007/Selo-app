@@ -354,12 +354,22 @@ export const AttachmentBubble: React.FC<AttachmentBubbleProps> = ({
           />
         </div>
       ) : isAudio && objectUrl ? (
-        <div className="space-y-2">
-          <div className="flex items-center gap-2 text-sm font-medium min-w-0">
-            <Volume2 className="w-4 h-4 shrink-0" />
-            <span className="truncate">{safeName}</span>
-          </div>
-          <audio controls src={objectUrl} className="w-full max-w-[260px] h-10" />
+        <div className="flex items-center gap-3">
+          <audio controls src={objectUrl} className="w-full max-w-[240px] h-10" />
+          {blob && (
+            <button
+              type="button"
+              onClick={handleDownload}
+              title="Baixar áudio"
+              className={`p-2 rounded-xl transition-colors cursor-pointer shrink-0 ${
+                isOutgoing
+                  ? 'bg-white/15 hover:bg-white/25 text-white'
+                  : 'bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100'
+              }`}
+            >
+              <Download className="w-4 h-4" />
+            </button>
+          )}
         </div>
       ) : (
         <div className="flex items-center gap-2.5">
@@ -436,32 +446,34 @@ export const AttachmentBubble: React.FC<AttachmentBubbleProps> = ({
         </div>
       )}
 
-      <div className="flex items-center justify-between gap-3 text-xs">
-        <span className={`truncate tabular-nums ${isOutgoing ? 'text-teal-100' : 'text-slate-500 dark:text-slate-400'}`}>
-          {safeName} · {formatFileSize(attachment.size)}
-          {attachment.metadataStripped ? ' · Metadados limpos' : ''}
-        </span>
-        {blob ? (
-          <button
-            type="button"
-            onClick={handleDownload}
-            className={`min-h-[32px] inline-flex items-center gap-1 rounded-lg px-2.5 py-1 font-medium cursor-pointer shrink-0 transition-colors ${
-              isOutgoing
-                ? 'bg-white/15 hover:bg-white/25 text-white'
-                : 'bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100'
-            }`}
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span>Baixar</span>
-          </button>
-        ) : (
-          !loadingBlob && (
-            <span className={isOutgoing ? 'text-teal-100/80' : 'text-slate-400 dark:text-slate-500'}>
-              Arquivo indisponível
-            </span>
-          )
-        )}
-      </div>
+      {!isAudio && (
+        <div className="flex items-center justify-between gap-3 text-xs">
+          <span className={`truncate tabular-nums ${isOutgoing ? 'text-teal-100' : 'text-slate-500 dark:text-slate-400'}`}>
+            {safeName} · {formatFileSize(attachment.size)}
+            {attachment.metadataStripped ? ' · Metadados limpos' : ''}
+          </span>
+          {blob ? (
+            <button
+              type="button"
+              onClick={handleDownload}
+              className={`min-h-[32px] inline-flex items-center gap-1 rounded-lg px-2.5 py-1 font-medium cursor-pointer shrink-0 transition-colors ${
+                isOutgoing
+                  ? 'bg-white/15 hover:bg-white/25 text-white'
+                  : 'bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100'
+              }`}
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>Baixar</span>
+            </button>
+          ) : (
+            !loadingBlob && (
+              <span className={isOutgoing ? 'text-teal-100/80' : 'text-slate-400 dark:text-slate-500'}>
+                Arquivo indisponível
+              </span>
+            )
+          )}
+        </div>
+      )}
     </div>
   );
 };
