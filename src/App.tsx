@@ -3608,19 +3608,7 @@ export default function App() {
     );
   };
 
-  const handleSaveAudioTranscript = useCallback((messageId: string, transcript: string) => {
-    const clean = transcript.trim();
-    if (!clean) return;
-    setMessages((prev) => {
-      const next = prev.map((m) =>
-        m.id === messageId && m.attachment
-          ? { ...m, attachment: { ...m.attachment, audioTranscript: clean } }
-          : m
-      );
-      saveMessages(next);
-      return next;
-    });
-  }, []);
+
 
   const handleSendYouTubeSync = async (event: YouTubeSyncEvent) => {
     if (!identity || !activeContact) return;
@@ -6340,8 +6328,6 @@ export default function App() {
                               isOutgoing={isOutgoing}
                               onRevealStegoSecret={handleRevealStegoSecret}
                               onConsumeViewOnce={handleConsumeViewOnce}
-                              onSaveTranscript={handleSaveAudioTranscript}
-                              autoTranscribe={Boolean(appearance.autoTranscribeAudio)}
                             />
                           ) : msg.youtubeShare ? (
                             <div className="space-y-2 min-w-[210px]">

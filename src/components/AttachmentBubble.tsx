@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  Captions,
   Download,
   Eye,
   EyeOff,
@@ -13,7 +12,6 @@ import {
   Volume2,
   X,
 } from 'lucide-react';
-import { transcribeAudioBlob } from '../lib/audioTranscribe';
 import { loadAttachmentBlob } from '../lib/fileStore';
 import { formatFileSize, isPreviewableImageMime, sanitizeFileName } from '../lib/wirePayload';
 import type { ChatMessage } from '../types';
@@ -23,8 +21,6 @@ interface AttachmentBubbleProps {
   isOutgoing: boolean;
   onRevealStegoSecret: (message: ChatMessage, blob: Blob) => Promise<void>;
   onConsumeViewOnce?: (message: ChatMessage) => void;
-  onSaveTranscript?: (messageId: string, transcript: string) => void;
-  autoTranscribe?: boolean;
 }
 
 const SAFE_AUDIO_MIMES = new Set([
@@ -44,8 +40,6 @@ export const AttachmentBubble: React.FC<AttachmentBubbleProps> = ({
   isOutgoing,
   onRevealStegoSecret,
   onConsumeViewOnce,
-  onSaveTranscript,
-  autoTranscribe = false,
 }) => {
   const attachment = message.attachment;
   const isViewOnce = Boolean(attachment?.viewOnce || message.viewOnce);
@@ -58,21 +52,9 @@ export const AttachmentBubble: React.FC<AttachmentBubbleProps> = ({
   const [revealing, setRevealing] = useState(false);
   const [revealError, setRevealError] = useState('');
 
-  // Audio-to-text transcription state
-  const [transcribing, setTranscribing] = useState(false);
-  const [transcriptError, setTranscriptError] = useState('');
-  const [localTranscript, setLocalTranscript] = useState<string | undefined>(
-    attachment?.audioTranscript
-  );
-  const autoTranscribedIdRef = useRef<string | null>(null);
-
   // View-once active viewing state
   const [viewingOnceOpen, setViewingOnceOpen] = useState(false);
   const ephemeralAudioRef = useRef<HTMLAudioElement | null>(null);
-
-  useEffect(() => {
-    setLocalTranscript(attachment?.audioTranscript);
-  }, [attachment?.audioTranscript, message.id]);
 
   useEffect(() => {
     if (isAlreadyViewed && !isOutgoing) {
@@ -107,51 +89,6 @@ export const AttachmentBubble: React.FC<AttachmentBubbleProps> = ({
   const baseMime = (attachment?.mimeType || '').split(';')[0].trim().toLowerCase();
   const isImage = Boolean(attachment) && isPreviewableImageMime(baseMime);
   const isAudio = Boolean(attachment) && SAFE_AUDIO_MIMES.has(baseMime);
-  const effectiveTranscript = attachment?.audioTranscript || localTranscript;
-
-  const handleTranscribeAudio = useCallback(async () => {
-    if (!blob || !attachment || transcribing) return;
-    setTranscribing(true);
-    setTranscriptError('');
-    try {
-      const text = await transcribeAudioBlob(blob, attachment.mimeType);
-      setLocalTranscript(text);
-      onSaveTranscript?.(message.id, text);
-    } catch (err) {
-      setTranscriptError(
-        err instanceof Error ? err.message : 'Não foi possível transformar o áudio em texto.'
-      );
-    } finally {
-      setTranscribing(false);
-    }
-  }, [attachment, blob, message.id, onSaveTranscript, transcribing]);
-
-  useEffect(() => {
-    if (
-      !autoTranscribe ||
-      !isAudio ||
-      isViewOnce ||
-      isAlreadyViewed ||
-      !blob ||
-      effectiveTranscript ||
-      transcribing ||
-      autoTranscribedIdRef.current === message.id
-    ) {
-      return;
-    }
-    autoTranscribedIdRef.current = message.id;
-    void handleTranscribeAudio();
-  }, [
-    autoTranscribe,
-    blob,
-    effectiveTranscript,
-    handleTranscribeAudio,
-    isAlreadyViewed,
-    isAudio,
-    isViewOnce,
-    message.id,
-    transcribing,
-  ]);
 
   if (!attachment) return null;
   const safeName = sanitizeFileName(attachment.name);
@@ -332,37 +269,6 @@ export const AttachmentBubble: React.FC<AttachmentBubbleProps> = ({
                     onEnded={handleCloseAndDestroyViewOnce}
                     className="w-full"
                   />
-                  <div className="pt-2 space-y-2 text-left">
-                    <button
-                      type="button"
-                      onClick={() => void handleTranscribeAudio()}
-                      disabled={transcribing || !blob}
-                      className="w-full min-h-[40px] inline-flex items-center justify-center gap-2 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-semibold px-3 py-2 cursor-pointer transition-colors disabled:opacity-50"
-                    >
-                      {transcribing ? (
-                        <>
-                          <Loader2 className="w-4 h-4 animate-spin" />
-                          <span>Transcrevendo áudio em texto...</span>
-                        </>
-                      ) : (
-                        <>
-                          <Captions className="w-4 h-4 text-teal-300" />
-                          <span>{effectiveTranscript ? 'Atualizar texto do áudio' : 'Ler áudio em palavras (Texto)'}</span>
-                        </>
-                      )}
-                    </button>
-                    {effectiveTranscript && (
-                      <div className="rounded-xl border border-white/15 bg-black/40 p-3 text-sm leading-relaxed text-white whitespace-pre-wrap break-words">
-                        <p className="text-[11px] font-semibold uppercase tracking-wider text-teal-300 mb-1">
-                          Transcrição
-                        </p>
-                        <p>{effectiveTranscript}</p>
-                      </div>
-                    )}
-                    {transcriptError && (
-                      <p className="text-xs text-red-400 font-medium">{transcriptError}</p>
-                    )}
-                  </div>
                 </div>
               ) : (
                 <p className="text-center text-sm text-slate-300 py-6">Mídia carregada.</p>
@@ -449,63 +355,11 @@ export const AttachmentBubble: React.FC<AttachmentBubbleProps> = ({
         </div>
       ) : isAudio && objectUrl ? (
         <div className="space-y-2">
-          <div className="flex items-center justify-between gap-2 text-sm font-medium">
-            <div className="flex items-center gap-2 min-w-0">
-              <Volume2 className="w-4 h-4 shrink-0" />
-              <span className="truncate">{safeName}</span>
-            </div>
-            <button
-              type="button"
-              onClick={() => void handleTranscribeAudio()}
-              disabled={transcribing || !blob}
-              aria-label="Transformar áudio em palavras"
-              className={`min-h-[34px] inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-50 ${
-                isOutgoing
-                  ? 'bg-white/15 hover:bg-white/25 text-white'
-                  : 'bg-teal-50 dark:bg-teal-950/60 border border-teal-200 dark:border-teal-800 text-teal-800 dark:text-teal-200 hover:bg-teal-100 dark:hover:bg-teal-900'
-              }`}
-            >
-              {transcribing ? (
-                <>
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  <span>Lendo áudio...</span>
-                </>
-              ) : (
-                <>
-                  <Captions className="w-3.5 h-3.5" />
-                  <span>{effectiveTranscript ? 'Rever texto' : 'Ler em Texto'}</span>
-                </>
-              )}
-            </button>
+          <div className="flex items-center gap-2 text-sm font-medium min-w-0">
+            <Volume2 className="w-4 h-4 shrink-0" />
+            <span className="truncate">{safeName}</span>
           </div>
-
           <audio controls src={objectUrl} className="w-full max-w-[260px] h-10" />
-
-          {effectiveTranscript && (
-            <div
-              className={`rounded-xl p-3 text-sm leading-relaxed whitespace-pre-wrap break-words ${
-                isOutgoing
-                  ? 'bg-teal-800/75 text-white border border-white/15'
-                  : 'bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-700'
-              }`}
-            >
-              <p
-                className={`text-[11px] font-semibold uppercase tracking-wider mb-1 flex items-center gap-1 ${
-                  isOutgoing ? 'text-teal-200' : 'text-teal-700 dark:text-teal-400'
-                }`}
-              >
-                <Captions className="w-3.5 h-3.5" />
-                <span>Áudio em palavras</span>
-              </p>
-              <p>{effectiveTranscript}</p>
-            </div>
-          )}
-
-          {transcriptError && (
-            <p className={`text-xs font-medium ${isOutgoing ? 'text-amber-200' : 'text-red-600 dark:text-red-400'}`}>
-              {transcriptError}
-            </p>
-          )}
         </div>
       ) : (
         <div className="flex items-center gap-2.5">

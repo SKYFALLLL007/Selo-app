@@ -90,7 +90,6 @@ export interface MessageAttachmentMeta {
   isViewed?: boolean;
   viewedAt?: number;
   metadataStripped?: boolean;
-  audioTranscript?: string;
 }
 
 export interface YouTubeShareMeta {
