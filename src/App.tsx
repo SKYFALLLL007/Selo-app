@@ -4,11 +4,11 @@ import {
   ArrowLeft,
   AudioWaveform,
   Bell,
-  Captions,
   Check,
   CheckCheck,
   CheckSquare,
   ChevronRight,
+  Copy,
   Download,
   Eraser,
   Eye,
@@ -103,11 +103,6 @@ import {
   type NativeVoiceCallEvent,
   type SeloNotificationPermission,
 } from './lib/notifications';
-import {
-  isSpeechSynthesisSupported,
-  speakTextMessage,
-  stopSpeakingText,
-} from './lib/audioTranscribe';
 import { loadPinLockConfig, type PinLockConfig } from './lib/pinLock';
 import {
   applyAppearancePreferences,
@@ -405,7 +400,7 @@ export default function App() {
   } | null>(null);
   const [callDurationSec, setCallDurationSec] = useState(0);
   const [isSpeakerOn, setIsSpeakerOn] = useState(false);
-  const [speakingMsgId, setSpeakingMsgId] = useState<string | null>(null);
+  const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
 
   const isOnline = useOnlineStatus();
   const threadEndRef = useRef<HTMLDivElement>(null);
@@ -1481,6 +1476,21 @@ export default function App() {
 
             if (decoded.kind === 'control') {
               const ev = decoded.event;
+              if (ev.action === 'clear-history') {
+                const idsToDelete = messagesRef.current
+                  .filter((m) => m.contactPeerId === latestContact.peerId)
+                  .map((m) => m.id);
+                for (const msgId of idsToDelete) {
+                  void deleteAttachmentBlob(msgId);
+                }
+                setMessages((prev) => {
+                  const next = prev.filter((m) => m.contactPeerId !== latestContact.peerId);
+                  saveMessages(next);
+                  return next;
+                });
+                return;
+              }
+
               if (ev.action === 'media-viewed') {
                 const viewedId = ev.messageId;
                 setMessages((prev) => {
@@ -3383,10 +3393,6 @@ export default function App() {
 
   const handleSendFileAttachment = async (file: File, forceViewOnce?: boolean) => {
     if (!identity || !activeContact || sending) return;
-    if (connectionState !== 'connected') {
-      setComposerError('Conecte-se à Rede Local para enviar arquivos diretamente na conversa.');
-      return;
-    }
     if (file.size > MAX_ATTACHMENT_BYTES) {
       setComposerError('Arquivo grande demais. O limite para envio direto na rede é 4 MB.');
       return;
@@ -4680,34 +4686,61 @@ export default function App() {
     });
   };
 
-  const handleClearContactMessages = useCallback((peerId: string) => {
-    const contact = contactsRef.current.find((c) => c.peerId === peerId);
-    const idsToDelete = messagesRef.current
-      .filter((m) => m.contactPeerId === peerId)
-      .map((m) => m.id);
-    for (const msgId of idsToDelete) {
-      void deleteAttachmentBlob(msgId);
-    }
+  const handleClearContactMessages = useCallback(
+    (peerId: string, clearBoth?: boolean) => {
+      const contact = contactsRef.current.find((c) => c.peerId === peerId);
+      const idsToDelete = messagesRef.current
+        .filter((m) => m.contactPeerId === peerId)
+        .map((m) => m.id);
+      for (const msgId of idsToDelete) {
+        void deleteAttachmentBlob(msgId);
+      }
 
-    setMessages((prev) => prev.filter((m) => m.contactPeerId !== peerId));
-    setOutbox((prev) => {
-      const next = prev.filter(
-        (item) =>
-          item.toPeerId !== peerId &&
-          item.toTargetId !== peerId &&
-          (!contact?.theirAliasId || item.toTargetId !== contact.theirAliasId)
-      );
-      outboxRef.current = next;
-      return next;
-    });
-    setContacts((prev) => {
-      const next = prev.map((c) =>
-        c.peerId === peerId ? { ...c, lastMessageAt: undefined } : c
-      );
-      contactsRef.current = next;
-      return next;
-    });
-  }, []);
+      if (clearBoth && contact && identityRef.current) {
+        void (async () => {
+          try {
+            const wireBytes = padWirePayload(
+              encodeControlWirePayload({
+                action: 'clear-history',
+                sentAt: Date.now(),
+              })
+            );
+            const effId = contact.myLocalIdentity || identityRef.current!;
+            const res = await ratchetEncryptBytes(effId, contact, wireBytes);
+            updateContactRatchet(contact.peerId, res.nextRatchet);
+            await deliverRatchetPayload(
+              contact,
+              res.rawPacket,
+              res.envelope.id,
+              res.envelope.ts
+            );
+          } catch (err) {
+            console.warn('Falha ao enviar ordem de limpar histórico para par:', err);
+          }
+        })();
+      }
+
+      setMessages((prev) => prev.filter((m) => m.contactPeerId !== peerId));
+      setOutbox((prev) => {
+        const next = prev.filter(
+          (item) =>
+            item.toPeerId !== peerId &&
+            item.toTargetId !== peerId &&
+            (!contact?.theirAliasId || item.toTargetId !== contact.theirAliasId)
+        );
+        outboxRef.current = next;
+        return next;
+      });
+      setContacts((prev) => {
+        const next = prev.map((c) =>
+          c.peerId === peerId ? { ...c, lastMessageAt: undefined } : c
+        );
+        contactsRef.current = next;
+        return next;
+      });
+    },
+    [deliverRatchetPayload, updateContactRatchet]
+  );
 
   const removeContactLocally = useCallback(
     (peerId: string, revokeSilently: boolean) => {
@@ -4812,8 +4845,6 @@ export default function App() {
   const handleWipeAll = () => {
     cleanupVoiceCall();
     cleanupAudioRecorder();
-    stopSpeakingText();
-    setSpeakingMsgId(null);
     void disableBlindPush();
     wipeAllLocalData();
     outboxRef.current = [];
@@ -4846,8 +4877,6 @@ export default function App() {
   const handleDuressUnlock = useCallback(async () => {
     cleanupVoiceCall();
     cleanupAudioRecorder();
-    stopSpeakingText();
-    setSpeakingMsgId(null);
     void disableBlindPush();
     wipeAllLocalData();
     outboxRef.current = [];
@@ -6009,32 +6038,6 @@ export default function App() {
                     )}
                   </button>
 
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setAppearance((prev) => ({
-                        ...prev,
-                        autoTranscribeAudio: !prev.autoTranscribeAudio,
-                      }))
-                    }
-                    aria-label={
-                      appearance.autoTranscribeAudio
-                        ? 'Desativar transcrição automática de áudios'
-                        : 'Ativar transcrição automática de áudios'
-                    }
-                    title={
-                      appearance.autoTranscribeAudio
-                        ? 'Áudio em texto automático: ATIVO (toque para desativar)'
-                        : 'Transformar áudios recebidos em texto automaticamente'
-                    }
-                    className={`min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-xl border px-2.5 py-1.5 transition-colors cursor-pointer ${
-                      appearance.autoTranscribeAudio
-                        ? 'border-teal-600/40 bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-300'
-                        : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700'
-                    }`}
-                  >
-                    <Captions className="w-4 h-4" />
-                  </button>
 
                   <button
                     type="button"
@@ -6123,27 +6126,6 @@ export default function App() {
                             )}
                           </button>
 
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setComposerMode('stego-png');
-                              setShowChatManageMenu(false);
-                              setShowDisappearMenu(false);
-                            }}
-                            className={`w-full min-h-[38px] flex items-center justify-between gap-2.5 rounded-xl px-3 py-2 text-xs sm:text-sm font-medium transition-colors cursor-pointer text-left ${
-                              composerMode === 'stego-png'
-                                ? 'bg-teal-50 dark:bg-teal-950/60 text-teal-800 dark:text-teal-300'
-                                : 'text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
-                            }`}
-                          >
-                            <span className="flex items-center gap-2.5 min-w-0">
-                              <ImagePlus className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
-                              <span className="truncate">Foto Selada</span>
-                            </span>
-                            {composerMode === 'stego-png' && (
-                              <Check className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
-                            )}
-                          </button>
 
                           <div className="my-1 border-t border-slate-200 dark:border-slate-800" />
 
@@ -6406,45 +6388,33 @@ export default function App() {
                               </button>
                             </div>
                           ) : (
-                            <div className="space-y-1.5">
-                              <span>{msg.plaintext}</span>
-                              {appearance.speakTextMessages &&
-                                isSpeechSynthesisSupported() &&
-                                msg.plaintext.trim() && (
-                                  <div className="pt-0.5">
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        if (speakingMsgId === msg.id) {
-                                          stopSpeakingText();
-                                          setSpeakingMsgId(null);
-                                          return;
-                                        }
-                                        setSpeakingMsgId(msg.id);
-                                        speakTextMessage(msg.plaintext, () => {
-                                          setSpeakingMsgId((cur) => (cur === msg.id ? null : cur));
-                                        });
-                                      }}
-                                      className={`min-h-[32px] inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer ${
-                                        isOutgoing
-                                          ? 'bg-white/15 text-white hover:bg-white/25'
-                                          : 'border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-teal-700 dark:text-teal-300 hover:bg-slate-100 dark:hover:bg-slate-700'
-                                      }`}
-                                      aria-label={
-                                        speakingMsgId === msg.id
-                                          ? 'Parar leitura'
-                                          : 'Ouvir mensagem em voz alta'
-                                      }
-                                    >
-                                      {speakingMsgId === msg.id ? (
-                                        <Square className="w-3 h-3 fill-current shrink-0" />
-                                      ) : (
-                                        <Volume2 className="w-3.5 h-3.5 shrink-0" />
-                                      )}
-                                      <span>{speakingMsgId === msg.id ? 'Parar' : 'Ouvir'}</span>
-                                    </button>
-                                  </div>
-                                )}
+                            <div className="flex items-start justify-between gap-2.5">
+                              <span className="break-words select-text">{msg.plaintext}</span>
+                              {msg.plaintext.trim() && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    void navigator.clipboard.writeText(msg.plaintext);
+                                    setCopiedMsgId(msg.id);
+                                    window.setTimeout(() => {
+                                      setCopiedMsgId((cur) => (cur === msg.id ? null : cur));
+                                    }, 2000);
+                                  }}
+                                  className={`shrink-0 p-1 rounded-md transition-colors cursor-pointer ${
+                                    isOutgoing
+                                      ? 'text-white/80 hover:text-white hover:bg-white/10'
+                                      : 'text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                                  }`}
+                                  title="Copiar mensagem"
+                                  aria-label="Copiar mensagem"
+                                >
+                                  {copiedMsgId === msg.id ? (
+                                    <Check className="w-3.5 h-3.5 text-teal-400 shrink-0" />
+                                  ) : (
+                                    <Copy className="w-3.5 h-3.5 shrink-0" />
+                                  )}
+                                </button>
+                              )}
                             </div>
                           )}
                         </div>
@@ -6589,8 +6559,6 @@ export default function App() {
                             : viewOnceDraft
                             ? `Mensagem para ${activeContact.displayName} (mídia 1x ativa)...`
                             : `Mensagem cifrada para ${activeContact.displayName}...`
-                          : composerMode === 'stego-png'
-                          ? 'Foto Selada: escreva para ocultar na foto PNG...'
                           : 'Pacote .msg: escreva para cifrar offline...'
                       }
                       className="flex-1 min-h-[48px] max-h-32 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3.5 py-2.5 text-base text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:bg-white dark:focus:bg-slate-950 resize-none"
@@ -6599,21 +6567,11 @@ export default function App() {
                       type="button"
                       disabled={sending}
                       onClick={() => {
-                        if (composerMode !== 'local-network' || connectionState !== 'connected') {
-                          setComposerError(
-                            'Conecte-se à Rede Local e selecione Rede Local nos 3 pontos para anexar arquivos.'
-                          );
-                          return;
-                        }
                         fileAttachInputRef.current?.click();
                       }}
-                      title="Enviar arquivo"
-                      aria-label="Enviar arquivo"
-                      className={`min-h-[48px] min-w-[48px] inline-flex items-center justify-center rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors cursor-pointer shrink-0 disabled:opacity-45 ${
-                        composerMode !== 'local-network' || connectionState !== 'connected'
-                          ? 'opacity-50'
-                          : ''
-                      }`}
+                      title="Enviar arquivo ou foto"
+                      aria-label="Enviar arquivo ou foto"
+                      className="min-h-[48px] min-w-[48px] inline-flex items-center justify-center rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors cursor-pointer shrink-0 disabled:opacity-45"
                     >
                       <Paperclip className="w-5 h-5 text-teal-700 dark:text-teal-400" />
                     </button>

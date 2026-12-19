@@ -140,6 +140,10 @@ export type ControlSyncEvent =
       action: 'tactile-pulse';
       patternMs: number[];
       sentAt: number;
+    }
+  | {
+      action: 'clear-history';
+      sentAt: number;
     };
 
 export type CallSignalKind =

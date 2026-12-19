@@ -3,7 +3,6 @@ import {
   Archive,
   Bell,
   Brain,
-  Captions,
   Check,
   Download,
   EyeOff,
@@ -21,7 +20,6 @@ import {
   Trash2,
   Type,
   UserX,
-  Volume2,
   Waves,
   X,
 } from 'lucide-react';
@@ -454,72 +452,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </div>
         </div>
 
-        {/* Accessibility: Audio <-> Text */}
-        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-3.5 space-y-3">
-          <div className="flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <Captions className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
-              <div className="min-w-0">
-                <p className="text-sm font-semibold text-slate-900 dark:text-white">
-                  Transformar Áudios em Texto
-                </p>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  {appearance.autoTranscribeAudio
-                    ? 'Ativo · Transcreve automaticamente áudios recebidos no chat'
-                    : 'Manual · Use o botão "Ler em Texto" em cada áudio'}
-                </p>
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={() =>
-                onChangeAppearance({
-                  ...appearance,
-                  autoTranscribeAudio: !appearance.autoTranscribeAudio,
-                })
-              }
-              className={`min-h-[40px] px-3.5 rounded-xl text-sm font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                appearance.autoTranscribeAudio
-                  ? 'bg-teal-700 text-white'
-                  : 'border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-200'
-              }`}
-            >
-              {appearance.autoTranscribeAudio ? 'Automático' : 'Manual'}
-            </button>
-          </div>
-
-          <div className="pt-2.5 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <Volume2 className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
-              <div className="min-w-0">
-                <p className="text-sm font-semibold text-slate-900 dark:text-white">
-                  Botão "Ouvir" nas Mensagens Escritas
-                </p>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  {appearance.speakTextMessages
-                    ? 'Ativo · Permite ouvir textos falados em voz alta no chat'
-                    : 'Ajuda quem não sabe ler a ouvir mensagens de texto'}
-                </p>
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={() =>
-                onChangeAppearance({
-                  ...appearance,
-                  speakTextMessages: !appearance.speakTextMessages,
-                })
-              }
-              className={`min-h-[40px] px-3.5 rounded-xl text-sm font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                appearance.speakTextMessages
-                  ? 'bg-teal-700 text-white'
-                  : 'border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-200'
-              }`}
-            >
-              {appearance.speakTextMessages ? 'Ativo' : 'Ativar'}
-            </button>
-          </div>
-        </div>
 
         {/* Anti-Screenshot / Screen Capture Protection */}
         <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-3.5 flex items-center justify-between gap-3">
@@ -694,15 +626,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </p>
             </div>
           </div>
-          <div className="grid grid-cols-3 gap-1.5">
+          <div className="grid grid-cols-2 gap-1.5">
             {(
               [
-                { id: 'always', label: 'Tocar sempre' },
-                { id: 'headset', label: 'Só no fone' },
+                { id: 'headset', label: 'Tocar No Fone' },
                 { id: 'off', label: 'Desligado' },
               ] as const satisfies ReadonlyArray<{ id: BackgroundLiveAudioMode; label: string }>
             ).map((opt) => {
-              const activeMode = appearance.backgroundLiveAudio ?? 'always';
+              const activeMode = appearance.backgroundLiveAudio === 'off' ? 'off' : 'headset';
               const isSelected = activeMode === opt.id;
               return (
                 <button
@@ -733,24 +664,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 Foto ao vivo no Pulso Tátil (Privacidade)
               </p>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Controla quando uma foto instantânea pode abrir na sua tela e se aceita imagens enviadas pelo contato ou apenas a sua foto secreta.
+                Controla se uma foto instantânea ao vivo pode abrir na sua tela quando receber um pulso tátil.
               </p>
             </div>
           </div>
 
           <div className="space-y-1.5">
-            <p className="text-[11px] font-medium text-slate-600 dark:text-slate-300">
-              Quando exibir na tela
-            </p>
-            <div className="grid grid-cols-3 gap-1.5">
+            <div className="grid grid-cols-2 gap-1.5">
               {(
                 [
                   { id: 'always', label: 'Sempre' },
-                  { id: 'open-only', label: 'Só app aberto' },
                   { id: 'off', label: 'Desligado' },
                 ] as const satisfies ReadonlyArray<{ id: BackgroundLivePhotoMode; label: string }>
               ).map((opt) => {
-                const activeMode = appearance.backgroundLivePhoto ?? 'always';
+                const activeMode = appearance.backgroundLivePhoto === 'off' ? 'off' : 'always';
                 const isSelected = activeMode === opt.id;
                 return (
                   <button
@@ -758,39 +685,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     type="button"
                     onClick={() =>
                       onChangeAppearance({ ...appearance, backgroundLivePhoto: opt.id })
-                    }
-                    className={`min-h-[38px] rounded-lg border px-2 py-1.5 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
-                      isSelected
-                        ? 'border-teal-700 bg-teal-700 text-white'
-                        : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700'
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          <div className="space-y-1.5">
-            <p className="text-[11px] font-medium text-slate-600 dark:text-slate-300">
-              Qual foto permitir
-            </p>
-            <div className="grid grid-cols-2 gap-1.5">
-              {(
-                [
-                  { id: 'both', label: 'Enviada ou minha' },
-                  { id: 'secret-only', label: 'Só minha foto secreta' },
-                ] as const satisfies ReadonlyArray<{ id: LivePhotoSourceMode; label: string }>
-              ).map((opt) => {
-                const activeSource = appearance.livePhotoSourcePrivacy ?? 'both';
-                const isSelected = activeSource === opt.id;
-                return (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    onClick={() =>
-                      onChangeAppearance({ ...appearance, livePhotoSourcePrivacy: opt.id })
                     }
                     className={`min-h-[38px] rounded-lg border px-2 py-1.5 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
                       isSelected

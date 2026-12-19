@@ -1,14 +1,11 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Check, Copy, Download, Edit3, KeyRound, QrCode, RefreshCw, ShieldCheck, X } from 'lucide-react';
+import { Check, Copy, Edit3, KeyRound, RefreshCw, ShieldCheck, X } from 'lucide-react';
 import {
   exportContactCode,
   exportDisposableContactCode,
-  exportDisposableKeyFileContent,
-  exportKeyFileContent,
   generateDisposableAlias,
 } from '../lib/crypto';
 import type { PendingAliasRecord, UserIdentity } from '../types';
-import { QRCodeView } from './QRCodeView';
 
 interface MyKeyModalProps {
   identity: UserIdentity;
@@ -31,7 +28,6 @@ export const MyKeyPanel: React.FC<MyKeyModalProps> = ({
 
   const [contactCode, setContactCode] = useState<string>('');
   const [copied, setCopied] = useState(false);
-  const [showQR, setShowQR] = useState(false);
   const [editingName, setEditingName] = useState(false);
   const [nameInput, setNameInput] = useState(identity.displayName);
   const [savingName, setSavingName] = useState(false);
@@ -79,27 +75,6 @@ export const MyKeyPanel: React.FC<MyKeyModalProps> = ({
     } catch {
       // Fallback selection
     }
-  };
-
-  const handleExportKeyFile = async () => {
-    const content =
-      keyMode === 'disposable' && disposableAlias
-        ? await exportDisposableKeyFileContent(disposableAlias)
-        : await exportKeyFileContent(identity);
-    const blob = new Blob([content], { type: 'application/json;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const slug =
-      identity.displayName
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/g, '-')
-        .replace(/^-|-$/g, '') || 'contato';
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = keyMode === 'disposable' ? `selo-${slug}-descartavel.key` : `selo-${slug}.key`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    window.setTimeout(() => URL.revokeObjectURL(url), 10000);
   };
 
   const handleSaveName = async (e: React.FormEvent) => {
@@ -281,45 +256,16 @@ export const MyKeyPanel: React.FC<MyKeyModalProps> = ({
           </p>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div>
           <button
             type="button"
             onClick={handleCopy}
-            className="min-h-[44px] flex items-center justify-center gap-2 rounded-xl bg-teal-700 px-4 py-2.5 text-sm font-medium text-white hover:bg-teal-800 transition-colors cursor-pointer whitespace-nowrap"
+            className="w-full min-h-[44px] flex items-center justify-center gap-2 rounded-xl bg-teal-700 px-4 py-2.5 text-sm font-medium text-white hover:bg-teal-800 transition-colors cursor-pointer whitespace-nowrap shadow-sm"
           >
             {copied ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
             <span>{copied ? 'Código Copiado' : 'Copiar Código'}</span>
           </button>
-
-          <button
-            type="button"
-            onClick={handleExportKeyFile}
-            className="min-h-[44px] flex items-center justify-center gap-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-4 py-2.5 text-sm font-medium text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap"
-          >
-            <Download className="w-4 h-4" />
-            <span>Exportar Arquivo .key</span>
-          </button>
         </div>
-
-        <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
-          <p className="text-xs text-slate-500 dark:text-slate-400">
-            A outra pessoa deve abrir <strong className="text-slate-700 dark:text-slate-200">Adicionar Contato → Ler QR Code</strong> ou colar o código.
-          </p>
-          <button
-            type="button"
-            onClick={() => setShowQR((v) => !v)}
-            className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap"
-          >
-            <QrCode className="w-4 h-4" />
-            <span>{showQR ? 'Ocultar QR Code' : 'Mostrar QR Code'}</span>
-          </button>
-        </div>
-
-        {showQR && contactCode && (
-          <div className="pt-2 flex justify-center">
-            <QRCodeView value={contactCode} size={208} label="Escaneie para adicionar contato" />
-          </div>
-        )}
       </div>
     </div>
   );

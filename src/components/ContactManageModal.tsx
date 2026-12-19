@@ -7,7 +7,7 @@ export type ContactManageAction = 'clear' | 'delete' | 'unlink';
 interface ContactManageModalProps {
   contact: Contact;
   initialAction?: ContactManageAction;
-  onClearMessages: (peerId: string) => void;
+  onClearMessages: (peerId: string, clearBoth?: boolean) => void;
   onDeleteContact: (peerId: string) => void;
   onSilentUnlink: (peerId: string) => void;
   onClose: () => void;
@@ -22,10 +22,11 @@ export const ContactManageModal: React.FC<ContactManageModalProps> = ({
   onClose,
 }) => {
   const [selectedAction, setSelectedAction] = useState<ContactManageAction>(initialAction);
+  const [clearBoth, setClearBoth] = useState(false);
 
   const handleConfirm = () => {
     if (selectedAction === 'clear') {
-      onClearMessages(contact.peerId);
+      onClearMessages(contact.peerId, clearBoth);
     } else if (selectedAction === 'delete') {
       onDeleteContact(contact.peerId);
     } else {
@@ -73,7 +74,7 @@ export const ContactManageModal: React.FC<ContactManageModalProps> = ({
                 Limpar conversa
               </p>
               <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5 leading-relaxed">
-                Apaga apenas as mensagens e arquivos salvos desta conversa neste aparelho. O contato e as chaves continuam pareados.
+                Apaga as mensagens e arquivos desta conversa. Você pode escolher apagar também no aparelho do contato.
               </p>
             </div>
           </button>
@@ -94,7 +95,7 @@ export const ContactManageModal: React.FC<ContactManageModalProps> = ({
                 Apagar contato da lista
               </p>
               <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5 leading-relaxed">
-                Remove {contact.displayName} e todas as mensagens da sua lista de conversas. Vocês podem voltar a conversar se adicionarem novamente.
+                Remove {contact.displayName} e todas as mensagens da sua lista de conversas.
               </p>
             </div>
           </button>
@@ -115,17 +116,34 @@ export const ContactManageModal: React.FC<ContactManageModalProps> = ({
                 <span>Desvincular silenciosamente</span>
               </p>
               <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5 leading-relaxed">
-                Apaga o contato e o histórico, destrói a sessão de criptografia, desativa a caixa descartável pareada no relê e ignora silenciosamente novas tentativas do código antigo — sem enviar nenhum aviso pela rede.
+                Apaga o contato e o histórico, destrói a sessão de criptografia e desativa a caixa descartável pareada.
               </p>
             </div>
           </button>
         </div>
 
+        {selectedAction === 'clear' && (
+          <div className="rounded-xl border border-teal-200 dark:border-teal-900/60 bg-teal-50/70 dark:bg-teal-950/30 p-3.5 space-y-1">
+            <label className="flex items-center gap-2.5 cursor-pointer text-xs font-semibold text-slate-900 dark:text-slate-100 select-none">
+              <input
+                type="checkbox"
+                checked={clearBoth}
+                onChange={(e) => setClearBoth(e.target.checked)}
+                className="w-4 h-4 rounded border-slate-300 text-teal-700 focus:ring-teal-600 cursor-pointer shrink-0"
+              />
+              <span>Também limpar para {contact.displayName} (apagar nos 2 aparelhos)</span>
+            </label>
+            <p className="text-[11px] text-slate-600 dark:text-slate-400 pl-6.5 leading-relaxed">
+              Envia uma ordem criptografada para limpar as mensagens no aparelho dele e não deixar rastros.
+            </p>
+          </div>
+        )}
+
         {selectedAction === 'unlink' && (
           <div className="rounded-xl border border-red-200 dark:border-red-900/60 bg-red-50/70 dark:bg-red-950/30 p-3 flex items-start gap-2.5 text-xs text-red-900 dark:text-red-200">
             <ShieldOff className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0 mt-0.5" />
             <span>
-              Desvinculação 100% silenciosa: nenhuma notificação sai do seu aparelho e nenhum registro é salvo no servidor. Para falar novamente no futuro, será necessário parear novas chaves do zero.
+              Desvinculação 100% silenciosa: nenhuma notificação sai do seu aparelho e nenhum registro é salvo no servidor.
             </span>
           </div>
         )}
@@ -143,7 +161,9 @@ export const ContactManageModal: React.FC<ContactManageModalProps> = ({
             }`}
           >
             {selectedAction === 'clear'
-              ? 'Limpar Conversa'
+              ? clearBoth
+                ? 'Limpar nos 2 Aparelhos'
+                : 'Limpar Neste Aparelho'
               : selectedAction === 'delete'
               ? 'Apagar Contato'
               : 'Desvincular Silenciosamente'}

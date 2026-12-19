@@ -593,7 +593,7 @@ export const TactilePulseModal: React.FC<TactilePulseModalProps> = ({
             className="hidden"
             onChange={(e) => void handlePickMySecretPhoto(e)}
           />
-          <div className="grid grid-cols-3 gap-1.5">
+          <div className="grid grid-cols-2 gap-1.5">
             <button
               type="button"
               onClick={() => {
@@ -607,17 +607,6 @@ export const TactilePulseModal: React.FC<TactilePulseModalProps> = ({
               }`}
             >
               Sem foto
-            </button>
-            <button
-              type="button"
-              onClick={() => sendPhotoInputRef.current?.click()}
-              className={`min-h-[38px] rounded-xl border px-2 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
-                photoMode === 'send-photo'
-                  ? 'border-teal-700 bg-teal-700 text-white'
-                  : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200'
-              }`}
-            >
-              Enviar foto
             </button>
             <button
               type="button"
@@ -635,79 +624,11 @@ export const TactilePulseModal: React.FC<TactilePulseModalProps> = ({
             </button>
           </div>
 
-          {photoMode === 'send-photo' && attachedPhoto && (
-            <div className="flex items-center justify-between gap-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 p-2">
-              <div className="flex items-center gap-2 min-w-0">
-                <img
-                  src={attachedPhoto.dataUrl}
-                  alt="Prévia do flash"
-                  className="h-10 w-10 rounded-lg object-cover shrink-0"
-                />
-                <span className="text-xs text-slate-700 dark:text-slate-200 truncate">
-                  Abre na tela do contato e evapora em segundos
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setAttachedPhoto(null);
-                  setPhotoMode('none');
-                }}
-                className="min-h-[32px] min-w-[32px] inline-flex items-center justify-center rounded-lg text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 cursor-pointer shrink-0"
-                aria-label="Remover foto"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          )}
-
           {photoMode === 'recipient-choice' && (
             <p className="text-[11px] text-teal-700 dark:text-teal-300">
-              Ao enviar, aparecerá na tela do contato a foto que ele próprio escolheu no aparelho dele.
+              Ao enviar, o contato receberá o pulso com a foto associada.
             </p>
           )}
-
-          {/* Local user's own secret photo preference */}
-          <div className="pt-2 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2 min-w-0">
-              {recipientSecretPhoto ? (
-                <img
-                  src={`data:image/jpeg;base64,${recipientSecretPhoto}`}
-                  alt="Minha foto do pulso"
-                  className="h-8 w-8 rounded-lg object-cover shrink-0 border border-slate-300 dark:border-slate-700"
-                />
-              ) : (
-                <ImagePlus className="w-4 h-4 text-slate-400 shrink-0" />
-              )}
-              <span className="text-[11px] text-slate-600 dark:text-slate-300 truncate">
-                {recipientSecretPhoto
-                  ? 'Sua foto secreta está salva neste aparelho'
-                  : 'Escolha sua foto para quando receber "Foto do contato"'}
-              </span>
-            </div>
-            <div className="flex items-center gap-1 shrink-0">
-              <button
-                type="button"
-                onClick={() => mySecretPhotoInputRef.current?.click()}
-                className="min-h-[32px] px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 cursor-pointer whitespace-nowrap"
-              >
-                {recipientSecretPhoto ? 'Trocar' : 'Escolher'}
-              </button>
-              {recipientSecretPhoto && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    saveRecipientSecretPhoto('');
-                    setRecipientSecretPhoto('');
-                    onRecipientPhotoChanged?.('');
-                  }}
-                  className="min-h-[32px] px-2 rounded-lg text-[11px] text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 cursor-pointer"
-                >
-                  Limpar
-                </button>
-              )}
-            </div>
-          </div>
         </div>
 
         {/* Hardware & Fallback Note */}

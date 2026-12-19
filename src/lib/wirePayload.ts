@@ -207,6 +207,11 @@ export function encodeControlWirePayload(event: ControlSyncEvent): Uint8Array {
       patternMs,
       sentAt: Number.isFinite(event.sentAt) ? event.sentAt : Date.now(),
     };
+  } else if (event.action === 'clear-history') {
+    clean = {
+      action: 'clear-history',
+      sentAt: Number.isFinite(event.sentAt) ? event.sentAt : Date.now(),
+    };
   } else {
     clean = {
       action: 'media-viewed',
@@ -482,6 +487,13 @@ export function decodeWirePayload(bytes: Uint8Array): DecodedWirePayload {
       return {
         kind: 'control',
         event: { action: 'tactile-pulse', patternMs, sentAt },
+      };
+    }
+
+    if (action === 'clear-history') {
+      return {
+        kind: 'control',
+        event: { action: 'clear-history', sentAt },
       };
     }
 
