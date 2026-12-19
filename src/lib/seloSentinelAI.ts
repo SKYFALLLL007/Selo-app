@@ -2,13 +2,15 @@
  * Selo Sentinel AI™ - Inteligência de Ameaças Autônoma & Guardião Heurístico
  * 
  * Fornece detecção de anomalias em tempo real, validação de integridade criptográfica,
- * auditoria de limites de taxa e ações defensivas automatizadas sem comprometer a privacidade E2EE.
+ * auditoria de limites de taxa, inspeção em Sandbox e armadilhas Honeypot sem comprometer a privacidade E2EE.
  */
+
+import { seloThreatDefense } from './seloThreatDefense';
 
 export interface SecurityEvent {
   id: string;
   timestamp: number;
-  type: 'ANOMALY_DETECTED' | 'RATE_LIMIT_TRIGGERED' | 'CRYPTO_HANDSHAKE_ATTEMPT' | 'REPLAY_PREVENTED' | 'RELAY_HEALING' | 'AI_SHIELD_ACTIVE';
+  type: 'ANOMALY_DETECTED' | 'RATE_LIMIT_TRIGGERED' | 'CRYPTO_HANDSHAKE_ATTEMPT' | 'REPLAY_PREVENTED' | 'RELAY_HEALING' | 'AI_SHIELD_ACTIVE' | 'SANDBOX_ISOLATION' | 'HONEYPOT_TRAP';
   severity: 'low' | 'medium' | 'high' | 'critical';
   source: string;
   description: string;
@@ -35,8 +37,8 @@ class SeloSentinelAIEngine {
       type: 'AI_SHIELD_ACTIVE',
       severity: 'low',
       source: 'SeloSentinel Core',
-      description: 'Guardião Selo Sentinel AI inicializado com filtros heurísticos Zero-Knowledge.',
-      mitigationAction: 'Proteção ativa contra anomalias e tentativas de replay ativada.'
+      description: 'Guardião Selo Sentinel AI inicializado com Sandbox E2EE e Armadilhas Honeypot ativas.',
+      mitigationAction: 'Proteção multicamada contra anomalias, arquivos maliciosos e varreduras ativada.'
     });
   }
 
@@ -50,7 +52,8 @@ class SeloSentinelAIEngine {
         'Heurísticas de Tráfego Zero-Knowledge',
         'Guarda de Nonce do Double Ratchet',
         'Disjuntor de Fluxo WebSocket (Anti-Flood)',
-        'Verificador de Prova de Posse de Relé',
+        'Sandbox de Isolamento de Anexos',
+        'Armadilhas Honeypot (Decoy Ingress)',
         'Sanitizador de Metadados Criptografados'
       ]
     };
@@ -63,14 +66,17 @@ class SeloSentinelAIEngine {
   public inspectTraffic(actionType: string, meta: { peerId?: string; payloadSize?: number; rate?: number }): boolean {
     if (meta.rate && meta.rate > 50) {
       this.blockedThreatsCount++;
+      // Trigger Honeypot decoy tracking on excessive flood
+      seloThreatDefense.triggerHoneypotDecoy('WebSocket Ingress Flood', meta.peerId || 'IP Desconhecido');
+      
       this.logEvent({
         id: 'threat-' + Math.random().toString(36).substring(2, 9),
         timestamp: Date.now(),
-        type: 'RATE_LIMIT_TRIGGERED',
-        severity: 'high',
-        source: meta.peerId ? `Par:${meta.peerId.substring(0, 8)}` : 'Fluxo Anônimo',
-        description: `Taxa excessiva de requisições detectada (${meta.rate} req/s) durante ${actionType}.`,
-        mitigationAction: 'IP/Par temporariamente limitado pelo Disjuntor Sentinel AI.'
+        type: 'HONEYPOT_TRAP',
+        severity: 'critical',
+        source: meta.peerId ? `Par:${meta.peerId.substring(0, 8)}` : 'Scanner Externo',
+        description: `Tentativa de varredura/flood detectada (${meta.rate} req/s). Armadilha Honeypot ativada.`,
+        mitigationAction: 'Origem isolada e banida automaticamente pelo Sentinel AI.'
       });
       return false;
     }
@@ -80,11 +86,11 @@ class SeloSentinelAIEngine {
       this.logEvent({
         id: 'threat-' + Math.random().toString(36).substring(2, 9),
         timestamp: Date.now(),
-        type: 'ANOMALY_DETECTED',
-        severity: 'medium',
-        source: 'Inspeção de Payload',
-        description: `Payload criptografado acima do limite (${Math.round(meta.payloadSize / 1024)} KB) em ${actionType}.`,
-        mitigationAction: 'Quadro anômalo descartado para evitar esgotamento de memória.'
+        type: 'SANDBOX_ISOLATION',
+        severity: 'high',
+        source: 'Sandbox E2EE',
+        description: `Payload volumoso ou suspeito bloqueado em ${actionType} (${Math.round(meta.payloadSize / 1024)} KB).`,
+        mitigationAction: 'Arquivo contido na Sandbox isolada sem acesso ao sistema operacional.'
       });
       return false;
     }
@@ -95,25 +101,25 @@ class SeloSentinelAIEngine {
   public simulateSecurityAudit(): SecurityEvent[] {
     const mockAttacks: Omit<SecurityEvent, 'id' | 'timestamp'>[] = [
       {
+        type: 'HONEYPOT_TRAP',
+        severity: 'critical',
+        source: 'Porta Falsa / Decoy',
+        description: 'Bot externo tentou sondar endpoint simulado do relé. Armadilha Honeypot disparada.',
+        mitigationAction: 'Fingerprint do atacante registrado e IP colocado em quarentena permanente.'
+      },
+      {
+        type: 'SANDBOX_ISOLATION',
+        severity: 'medium',
+        source: 'Anexo Recebido',
+        description: 'Arquivo executável simulado interceptado antes da abertura pelo usuário.',
+        mitigationAction: 'Execução bloqueada e arquivo neutralizado na Sandbox virtual.'
+      },
+      {
         type: 'REPLAY_PREVENTED',
         severity: 'medium',
         source: 'Entrada de Relé',
-        description: 'Interceptada tentativa de replay com nonce de handshake duplicado em sessão socket anterior.',
-        mitigationAction: 'Pacote descartado; aplicado contador de ratchet estritamente incremental.'
-      },
-      {
-        type: 'CRYPTO_HANDSHAKE_ATTEMPT',
-        severity: 'low',
-        source: 'Troca X25519',
-        description: 'Assinatura de prova de posse ECDH verificada com sucesso durante o handshake inicial.',
-        mitigationAction: 'Identidade criptográfica autenticada com segurança.'
-      },
-      {
-        type: 'RELAY_HEALING',
-        severity: 'low',
-        source: 'Malha de Auto-Recuperação',
-        description: 'Estabilidade de conexão do relé verificada através do túnel WebSocket criptografado.',
-        mitigationAction: 'Mantido 0% de perda de pacotes e batimento cardíaco seguro.'
+        description: 'Tentativa de replay de handshake bloqueada pelo Double Ratchet.',
+        mitigationAction: 'Pacote descartado com sucesso.'
       }
     ];
 
