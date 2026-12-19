@@ -369,6 +369,55 @@ async function startServer() {
     return raw.slice(0, 64);
   }
 
+  interface ServerSecurityEvent {
+    id: string;
+    timestamp: number;
+    type:
+      | 'ANOMALY_DETECTED'
+      | 'RATE_LIMIT_TRIGGERED'
+      | 'CRYPTO_HANDSHAKE_ATTEMPT'
+      | 'REPLAY_PREVENTED'
+      | 'HONEYPOT_TRAP';
+    severity: 'low' | 'medium' | 'high' | 'critical';
+    source: string;
+    description: string;
+    mitigationAction: string;
+  }
+
+  const serverSecurityEvents: ServerSecurityEvent[] = [];
+  const serverEventDedupe = new Map<string, number>();
+  const quarantinedIps = new Map<string, number>(); // ip -> expiresAt
+
+  function maskIpTag(ip: string): string {
+    const hash = crypto.createHash('sha256').update(ip).digest('hex').slice(0, 8);
+    return `Origem #${hash}`;
+  }
+
+  function recordServerSecurityEvent(
+    ev: Omit<ServerSecurityEvent, 'id' | 'timestamp'>,
+    dedupeKey?: string
+  ): void {
+    const now = Date.now();
+    if (dedupeKey) {
+      const prev = serverEventDedupe.get(dedupeKey) || 0;
+      if (now - prev < 20_000) return;
+      serverEventDedupe.set(dedupeKey, now);
+      if (serverEventDedupe.size > 500) {
+        for (const [k, ts] of serverEventDedupe.entries()) {
+          if (now - ts > 60_000) serverEventDedupe.delete(k);
+        }
+      }
+    }
+    serverSecurityEvents.unshift({
+      ...ev,
+      id: `srv-${now}-${crypto.randomBytes(3).toString('hex')}`,
+      timestamp: now,
+    });
+    if (serverSecurityEvents.length > 60) {
+      serverSecurityEvents.length = 60;
+    }
+  }
+
   function createRateLimiter(maxRequests: number, windowMs: number) {
     const hits = new Map<string, { count: number; resetAt: number }>();
     return (req: express.Request, res: express.Response, next: express.NextFunction) => {
@@ -386,6 +435,17 @@ async function startServer() {
         return;
       }
       if (entry.count >= maxRequests) {
+        const tag = maskIpTag(key);
+        recordServerSecurityEvent(
+          {
+            type: 'RATE_LIMIT_TRIGGERED',
+            severity: 'high',
+            source: `${tag} (${req.path})`,
+            description: `Excesso de requisições HTTP bloqueado em ${req.path} (${entry.count}/${maxRequests}).`,
+            mitigationAction: 'Tráfego excedente bloqueado com HTTP 429 pelo limite de taxa.',
+          },
+          `rl:${key}:${req.path}`
+        );
         res.status(429).json({ ok: false, error: 'Muitas requisições em pouco tempo. Aguarde alguns segundos.' });
         return;
       }
@@ -450,6 +510,62 @@ async function startServer() {
       return;
     }
     next();
+  });
+
+  const HONEYPOT_DECOY_PATHS = new Set([
+    '/.env',
+    '/.git/config',
+    '/wp-login.php',
+    '/wp-admin',
+    '/phpmyadmin',
+    '/admin',
+    '/admin/login',
+    '/api/admin',
+    '/api/internal/dump',
+  ]);
+
+  app.use((req, res, next) => {
+    const ip = getClientIp(req);
+    const now = Date.now();
+    const qExp = quarantinedIps.get(ip);
+    if (qExp && qExp > now) {
+      res.status(403).json({ ok: false, error: 'Acesso bloqueado por quarentena de segurança.' });
+      return;
+    } else if (qExp) {
+      quarantinedIps.delete(ip);
+    }
+
+    const lowerPath = req.path.toLowerCase();
+    if (HONEYPOT_DECOY_PATHS.has(lowerPath)) {
+      quarantinedIps.set(ip, now + 15 * 60_000);
+      if (quarantinedIps.size > 2000) {
+        for (const [k, exp] of quarantinedIps.entries()) {
+          if (exp <= now) quarantinedIps.delete(k);
+        }
+      }
+      const tag = maskIpTag(ip);
+      recordServerSecurityEvent(
+        {
+          type: 'HONEYPOT_TRAP',
+          severity: 'critical',
+          source: `Honeypot · ${tag}`,
+          description: `Sondagem externa interceptada na rota armadilha "${req.path}".`,
+          mitigationAction: 'Origem colocada em quarentena automática por 15 minutos (HTTP 403).',
+        },
+        `hp:${ip}:${lowerPath}`
+      );
+      res.status(403).json({ ok: false, error: 'Forbidden' });
+      return;
+    }
+
+    next();
+  });
+
+  app.get('/api/sentinel/events', rateLimitNamesCheck, (_req, res) => {
+    res.json({
+      ok: true,
+      events: serverSecurityEvents,
+    });
   });
 
   app.post('/api/audio/transcribe', rateLimitMedia, express.json({ limit: '10mb' }), async (req, res) => {
@@ -1558,6 +1674,16 @@ async function startServer() {
 
     if (seloTargets.length > 0) {
       if (!consumeHttpChallenge(body?.nonce)) {
+        recordServerSecurityEvent(
+          {
+            type: 'CRYPTO_HANDSHAKE_ATTEMPT',
+            severity: 'high',
+            source: maskIpTag(getClientIp(req)),
+            description: 'Registro Push rejeitado por desafio criptográfico inválido ou expirado.',
+            mitigationAction: 'Requisição bloqueada com HTTP 403.',
+          },
+          `auth-push:${getClientIp(req)}`
+        );
         res.status(403).json({ error: 'Desafio criptográfico expirado ou ausente para registro Push.' });
         return;
       }
@@ -1573,6 +1699,16 @@ async function startServer() {
           derivePeerIdFromPublicKeyJwk(entry.publicKeyJwk) !== seloId ||
           !verifyRelayAuthProof(entry.publicKeyJwk, body?.nonce, seloId, entry.proof)
         ) {
+          recordServerSecurityEvent(
+            {
+              type: 'CRYPTO_HANDSHAKE_ATTEMPT',
+              severity: 'high',
+              source: maskIpTag(getClientIp(req)),
+              description: 'Assinatura ECDSA inválida detectada no registro Push.',
+              mitigationAction: 'Tentativa não autenticada bloqueada com HTTP 403.',
+            },
+            `auth-push-sig:${getClientIp(req)}`
+          );
           res.status(403).json({ error: 'Assinatura criptográfica inválida para identificador Push.' });
           return;
         }
@@ -1659,6 +1795,16 @@ async function startServer() {
       return;
     }
     if (derivePeerIdFromPublicKeyJwk(body.publicKeyJwk) !== body.peerId) {
+      recordServerSecurityEvent(
+        {
+          type: 'CRYPTO_HANDSHAKE_ATTEMPT',
+          severity: 'high',
+          source: maskIpTag(getClientIp(req)),
+          description: 'Tentativa de registro de nome com ID incompatível com a chave pública.',
+          mitigationAction: 'Registro falsificado bloqueado com HTTP 403.',
+        },
+        `auth-name-id:${getClientIp(req)}`
+      );
       res.status(403).json({ ok: false, error: 'Identificador não corresponde à chave pública informada.' });
       return;
     }
@@ -1666,6 +1812,16 @@ async function startServer() {
       !consumeHttpChallenge(body.nonce) ||
       !verifyRelayAuthProof(body.publicKeyJwk, body.nonce, body.peerId, body.authProof)
     ) {
+      recordServerSecurityEvent(
+        {
+          type: 'CRYPTO_HANDSHAKE_ATTEMPT',
+          severity: 'high',
+          source: maskIpTag(getClientIp(req)),
+          description: 'Prova criptográfica inválida ou expirada ao registrar nome.',
+          mitigationAction: 'Autenticação rejeitada com HTTP 403.',
+        },
+        `auth-name-proof:${getClientIp(req)}`
+      );
       res.status(403).json({ ok: false, error: 'Prova criptográfica de identidade inválida ou expirada.' });
       return;
     }
@@ -2198,6 +2354,17 @@ async function startServer() {
       } else {
         wsRateCount += 1;
         if (wsRateCount > 240) {
+          const ip = getClientIp(req as unknown as express.Request);
+          recordServerSecurityEvent(
+            {
+              type: 'RATE_LIMIT_TRIGGERED',
+              severity: 'high',
+              source: `WebSocket · ${maskIpTag(ip)}`,
+              description: `Flood no WebSocket interceptado (${wsRateCount} quadros em < 3s).`,
+              mitigationAction: 'Quadros excedentes descartados em tempo real pelo relé.',
+            },
+            `ws-rl:${ip}`
+          );
           return;
         }
       }

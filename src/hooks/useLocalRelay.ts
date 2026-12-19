@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { computeRelayAuthProof, isValidPublicKeyJwk } from '../lib/crypto';
+import { seloSentinelAI } from '../lib/seloSentinelAI';
 import {
   buildRelayWsUrl,
   isNativeCapacitorRuntime,
@@ -276,6 +277,9 @@ export function useLocalRelay({
       }
       try {
         const data = JSON.parse(event.data) as Record<string, unknown>;
+        if (data.type !== 'relay:call' && !seloSentinelAI.recordInboundFrame('Relé WebSocket')) {
+          return;
+        }
         if (
           data.type === 'relay:challenge' &&
           typeof data.nonce === 'string' &&
@@ -413,7 +417,15 @@ export function useLocalRelay({
           });
         }
       } catch {
-        // Ignore malformed packets
+        seloSentinelAI.recordThreat({
+          type: 'ANOMALY_DETECTED',
+          severity: 'medium',
+          source: 'Entrada WebSocket',
+          description: 'Quadro WebSocket malformado ou fora do protocolo Selo interceptado.',
+          mitigationAction: 'Pacote descartado com segurança antes do processamento.',
+          dedupeKey: 'ws-malformed',
+          dedupeMs: 10_000,
+        });
       }
     };
 

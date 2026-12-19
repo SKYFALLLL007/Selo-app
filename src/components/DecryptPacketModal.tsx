@@ -14,6 +14,7 @@ import {
   ratchetDecryptBytes,
 } from '../lib/ratchet';
 import { decodeWirePayload } from '../lib/wirePayload';
+import { seloSentinelAI } from '../lib/seloSentinelAI';
 import type { ChatMessage, Contact, RatchetState, UserIdentity } from '../types';
 
 interface DecryptPacketPanelProps {
@@ -162,11 +163,20 @@ export const DecryptPacketPanel: React.FC<DecryptPacketPanelProps> = ({
         window.setTimeout(onClose, 900);
       }
     } catch (err) {
-      setErrorMsg(
+      const reason =
         err instanceof Error
           ? err.message
-          : 'Falha ao decifrar. O pacote pode estar adulterado ou usar outra chave.'
-      );
+          : 'Falha ao decifrar. O pacote pode estar adulterado ou usar outra chave.';
+      seloSentinelAI.recordThreat({
+        type: 'REPLAY_PREVENTED',
+        severity: 'high',
+        source: 'Decodificador Offline',
+        description: `Pacote cifrado rejeitado na verificação criptográfica: ${reason}`,
+        mitigationAction: 'Pacote adulterado ou inválido descartado sem gravar na conversa.',
+        dedupeKey: `decrypt-offline:${reason.slice(0, 24)}`,
+        dedupeMs: 4_000,
+      });
+      setErrorMsg(reason);
     }
   };
 

@@ -1,9 +1,8 @@
 /**
  * Selo Threat Defense Engine (Sandbox & Honeypot Guard)
- * 
- * Provides runtime sandboxed attachment isolation, payload verification,
- * and decoy honeypot trap telemetry to intercept and quarantine malicious probes
- * without impacting core E2EE messaging or system stability.
+ *
+ * Inspeciona anexos antes da abertura/envio na Sandbox E2EE e registra
+ * bloqueios reais no Selo Sentinel AI™.
  */
 
 import { seloSentinelAI } from './seloSentinelAI';
@@ -15,47 +14,101 @@ export interface SandboxInspectionResult {
   details: string;
 }
 
-export interface HoneypotProbeRecord {
-  id: string;
-  timestamp: number;
-  decoyTarget: string;
-  sourceIpOrPeer: string;
-  actionTaken: string;
-}
+const DANGEROUS_EXTENSIONS = [
+  '.exe',
+  '.bat',
+  '.cmd',
+  '.scr',
+  '.pif',
+  '.jar',
+  '.apk.1',
+  '.sh',
+  '.vbs',
+  '.vbe',
+  '.ps1',
+  '.msi',
+  '.com',
+  '.hta',
+  '.cpl',
+  '.dll',
+];
+
+const DANGEROUS_MIMES = new Set([
+  'application/x-msdownload',
+  'application/x-msdos-program',
+  'application/x-executable',
+  'application/x-dosexec',
+  'application/x-sh',
+  'application/x-csh',
+  'application/x-bat',
+  'text/javascript',
+  'application/javascript',
+]);
 
 class SeloThreatDefenseEngine {
-  private honeypotTrapsTriggered: HoneypotProbeRecord[] = [];
-
-  constructor() {
-    // Initialize threat defense subsystem
-  }
-
   /**
    * Sandbox Isolation Inspector:
-   * Inspects incoming files/attachments in a secure virtual boundary before rendering or opening.
+   * Verifica arquivos recebidos ou prestes a serem enviados antes de gravar ou abrir.
    */
-  public inspectFileInSandbox(filename: string, mimeType: string, sizeBytes: number): SandboxInspectionResult {
-    const cleanName = filename.replace(/[^a-zA-Z0-9_.-]/g, '_');
-    
-    // Check for dangerous extensions or payloads
-    const dangerousExtensions = ['.exe', '.bat', '.cmd', '.scr', '.pif', '.jar', '.apk.1', '.sh'];
-    const isDangerousExt = dangerousExtensions.some(ext => cleanName.toLowerCase().endsWith(ext));
+  public inspectFileInSandbox(
+    filename: string,
+    mimeType: string,
+    sizeBytes: number,
+    direction: 'incoming' | 'outgoing' = 'incoming'
+  ): SandboxInspectionResult {
+    const cleanName = (filename || 'arquivo')
+      .replace(/\0/g, '')
+      .replace(/[^a-zA-Z0-9_.\-() ]/g, '_')
+      .trim() || 'arquivo';
 
-    if (isDangerousExt) {
+    const lowerName = cleanName.toLowerCase();
+    const lowerMime = (mimeType || '').split(';')[0].trim().toLowerCase();
+    const directionLabel = direction === 'incoming' ? 'Anexo Recebido' : 'Anexo de Envio';
+
+    const matchedExt = DANGEROUS_EXTENSIONS.find((ext) => lowerName.endsWith(ext));
+    const isDangerousMime = DANGEROUS_MIMES.has(lowerMime);
+
+    if (matchedExt || isDangerousMime) {
+      const reason = matchedExt
+        ? `Extensão executável/script perigosa (${matchedExt}) bloqueada pela Sandbox.`
+        : `Tipo de arquivo executável/script (${lowerMime}) bloqueado pela Sandbox.`;
+
+      seloSentinelAI.recordThreat({
+        type: 'SANDBOX_ISOLATION',
+        severity: 'high',
+        source: directionLabel,
+        description: `${reason} Arquivo "${cleanName}" foi barrado.`,
+        mitigationAction:
+          'Execução e armazenamento bloqueados automaticamente na Sandbox isolada.',
+        dedupeKey: `sandbox-ext:${direction}:${cleanName}`,
+        dedupeMs: 4_000,
+      });
+
       return {
         isSafe: false,
         sanitizedFilename: cleanName,
         threatLevel: 'high',
-        details: 'Extensão executável bloqueada pela Sandbox do Selo.'
+        details: reason,
       };
     }
 
-    if (sizeBytes > 50 * 1024 * 1024) {
+    if (sizeBytes > 6 * 1024 * 1024) {
+      const reason = `Arquivo "${cleanName}" excede o limite seguro da Sandbox (${Math.round(sizeBytes / 1024)} KB).`;
+      seloSentinelAI.recordThreat({
+        type: 'SANDBOX_ISOLATION',
+        severity: 'medium',
+        source: directionLabel,
+        description: reason,
+        mitigationAction: 'Payload excessivo descartado sem gravar em disco.',
+        dedupeKey: `sandbox-size:${direction}:${cleanName}`,
+        dedupeMs: 4_000,
+      });
+
       return {
         isSafe: false,
         sanitizedFilename: cleanName,
         threatLevel: 'medium',
-        details: 'Arquivo excede o limite seguro de tamanho da Sandbox.'
+        details: reason,
       };
     }
 
@@ -63,31 +116,8 @@ class SeloThreatDefenseEngine {
       isSafe: true,
       sanitizedFilename: cleanName,
       threatLevel: 'none',
-      details: 'Arquivo inspecionado e isolado com sucesso na Sandbox E2EE.'
+      details: 'Arquivo inspecionado e aprovado na Sandbox E2EE.',
     };
-  }
-
-  /**
-   * Honeypot Decoy Trap:
-   * Traps unauthorized socket or endpoint probes simulating vulnerable entry points.
-   */
-  public triggerHoneypotDecoy(decoyTarget: string, source: string): void {
-    const record: HoneypotProbeRecord = {
-      id: 'trap-' + Math.random().toString(36).substring(2, 9),
-      timestamp: Date.now(),
-      decoyTarget,
-      sourceIpOrPeer: source,
-      actionTaken: 'Atacante isolado em armadilha Honeypot; IP/Peer banido do relé.'
-    };
-
-    this.honeypotTrapsTriggered.unshift(record);
-    if (this.honeypotTrapsTriggered.length > 30) {
-      this.honeypotTrapsTriggered = this.honeypotTrapsTriggered.slice(0, 30);
-    }
-  }
-
-  public getHoneypotLogs(): HoneypotProbeRecord[] {
-    return [...this.honeypotTrapsTriggered];
   }
 }
 

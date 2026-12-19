@@ -227,6 +227,8 @@ import {
   type NameCheckResult,
 } from './lib/uniqueName';
 import type { SeloVaultPayload } from './lib/vault';
+import { seloSentinelAI } from './lib/seloSentinelAI';
+import { seloThreatDefense } from './lib/seloThreatDefense';
 
 type WorkspaceView = 'chats' | 'add-contact' | 'my-key' | 'decrypt';
 
@@ -1038,6 +1040,15 @@ export default function App() {
           revokedPeersRef.current.includes(incoming.fromPeerId) ||
           revokedPeersRef.current.includes(derived.peerId)
         ) {
+          seloSentinelAI.recordThreat({
+            type: 'ANOMALY_DETECTED',
+            severity: 'medium',
+            source: 'Filtro de Pares Revogados',
+            description: `Mensagem recebida de contato bloqueado/revogado (${derived.peerId.slice(0, 12)}).`,
+            mitigationAction: 'Pacote descartado silenciosamente antes da descriptografia.',
+            dedupeKey: `revoked:${derived.peerId}`,
+            dedupeMs: 15_000,
+          });
           return;
         }
         const safety = await computeSafetyVerification(myId.publicKeyJwk, incoming.fromPublicKeyJwk);
@@ -1066,6 +1077,15 @@ export default function App() {
           if (incoming.iv === 'dr3' || incoming.ciphertext.startsWith('SELO-DR3:')) {
             const env = parseRatchetTextPacket(incoming.ciphertext);
             if (!env || env.fromPeerId !== latestContact.peerId || env.toPeerId !== effectiveId.peerId) {
+              seloSentinelAI.recordThreat({
+                type: 'ANOMALY_DETECTED',
+                severity: 'high',
+                source: `Par ${latestContact.displayName}`,
+                description: 'Envelope Double Ratchet com remetente/destinatário divergente ou corrompido.',
+                mitigationAction: 'Pacote inválido rejeitado pelo verificador de integridade.',
+                dedupeKey: `invalid-env:${latestContact.peerId}`,
+                dedupeMs: 10_000,
+              });
               return;
             }
             const res = await ratchetDecryptBytes(effectiveId, latestContact, env);
@@ -1593,6 +1613,15 @@ export default function App() {
             }
 
             if (decoded.kind === 'file') {
+              const sandboxResult = seloThreatDefense.inspectFileInSandbox(
+                decoded.meta.name,
+                decoded.meta.mimeType,
+                decoded.fileBytes.length,
+                'incoming'
+              );
+              if (!sandboxResult.isSafe) {
+                return;
+              }
               const blob = new Blob([new Uint8Array(decoded.fileBytes)], { type: decoded.meta.mimeType });
               await saveAttachmentBlob(incoming.id, blob);
               const isAudio = decoded.meta.mimeType.toLowerCase().startsWith('audio/');
@@ -1680,8 +1709,19 @@ export default function App() {
             latestContact.peerId,
             'Nova mensagem privada recebida'
           );
-        } catch {
-          // Invalid ciphertext or key mismatch ignored silently
+        } catch (err) {
+          seloSentinelAI.recordThreat({
+            type: 'REPLAY_PREVENTED',
+            severity: 'high',
+            source: `Par ${latestContact.displayName}`,
+            description:
+              err instanceof Error
+                ? `Falha na autenticação criptográfica E2EE: ${err.message}`
+                : 'Pacote com assinatura AES-GCM inválida ou repetido (possível replay).',
+            mitigationAction: 'Pacote rejeitado e descartado pelo Double Ratchet.',
+            dedupeKey: `decrypt-err:${latestContact.peerId}`,
+            dedupeMs: 10_000,
+          });
         }
       });
     },
@@ -1830,6 +1870,15 @@ export default function App() {
     }
 
     if (revokedPeersRef.current.includes(derived.peerId)) {
+      seloSentinelAI.recordThreat({
+        type: 'CRYPTO_HANDSHAKE_ATTEMPT',
+        severity: 'medium',
+        source: 'Handshake de Rede',
+        description: `Tentativa de conexão recebida de identidade revogada (${derived.peerId.slice(0, 12)}).`,
+        mitigationAction: 'Solicitação de vínculo bloqueada automaticamente.',
+        dedupeKey: `hs-revoked:${derived.peerId}`,
+        dedupeMs: 15_000,
+      });
       return;
     }
 
@@ -3386,6 +3435,17 @@ export default function App() {
     if (!identity || !activeContact || sending) return;
     if (file.size > MAX_ATTACHMENT_BYTES) {
       setComposerError('Arquivo grande demais. O limite para envio direto na rede é 4 MB.');
+      return;
+    }
+
+    const sandboxCheck = seloThreatDefense.inspectFileInSandbox(
+      file.name,
+      file.type,
+      file.size,
+      'outgoing'
+    );
+    if (!sandboxCheck.isSafe) {
+      setComposerError(sandboxCheck.details);
       return;
     }
 
@@ -6746,7 +6806,17 @@ export default function App() {
       )}
 
       {showSentinelModal && (
-        <SeloSentinelModal onClose={() => setShowSentinelModal(false)} />
+        <SeloSentinelModal
+          auditSnapshot={{
+            hasIdentity: Boolean(identity),
+            contactsCount: contacts.length,
+            verifiedContactsCount: contacts.filter((c) => c.verified).length,
+            pinEnabled: Boolean(pinConfig?.enabled),
+            stripMetadataEnabled: appearance.stripMetadata !== false,
+            relayConnected: connectionState === 'connected',
+          }}
+          onClose={() => setShowSentinelModal(false)}
+        />
       )}
 
       {safetyModalContact && (
