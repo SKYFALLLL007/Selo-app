@@ -67,14 +67,14 @@ const ALL_MODULES: MotorModuleId[] = [
 ];
 
 const DEFAULT_LABELS: Record<MotorModuleId, string> = {
-  core: 'ECDH P-256 & AES-256-GCM prontos',
-  ratchet: 'Rotação de chaves em espera',
-  sealed: 'Envelopes SELO-SS1 prontos',
-  sandbox: 'Inspetor de anexos e metadados ativo',
-  vault: 'Cofre local protegido',
-  relay: 'Monitorando canal WebSocket',
+  core: 'ECDH P-256 + ML-KEM-768 & AES-256-GCM prontos',
+  ratchet: 'Double Ratchet + trava de troca de chave prontos',
+  sealed: 'Envelopes SELO-SS1/SS2 (PQ híbrido) prontos',
+  sandbox: 'Inspetor de anexos, EXIF e CSP estrita ativos',
+  vault: 'Cofre cifrado + escudo anti-força bruta',
+  relay: 'Túnel WS + verificação ECDSA de OTA',
   sentinel: 'Escudo heurístico em vigília',
-  stealth: 'Esteganografia e pulso tátil prontos',
+  stealth: 'Pulso tátil e sinal ao vivo prontos',
 };
 
 const ALL_TRACES: MotorTraceId[] = [
@@ -244,8 +244,13 @@ class SeloMotorTelemetryBus {
         trace: 'ratchet-sealed',
         traceDirection: 'forward',
         direction: 'internal',
-        label: 'Cadeias Double Ratchet sincronizadas',
-        status: 'ok',
+        label:
+          (snapshot?.keyChangeBlockedCount ?? 0) > 0
+            ? `Alerta: ${snapshot?.keyChangeBlockedCount} troca(s) de chave travada(s)`
+            : snapshot?.pqReady
+            ? 'Double Ratchet + trava de chave + PQ ativos'
+            : 'Cadeias Double Ratchet sincronizadas',
+        status: (snapshot?.keyChangeBlockedCount ?? 0) > 0 ? 'blocked' : 'ok',
         silentLog: true,
       });
     } else if (step === 1) {
@@ -264,8 +269,10 @@ class SeloMotorTelemetryBus {
         trace: 'core-sandbox',
         traceDirection: 'reverse',
         direction: 'internal',
-        label: snapshot?.stripMetadataEnabled
-          ? 'Sandbox + limpeza EXIF em vigília'
+        label: snapshot?.webviewHardened
+          ? 'WebView endurecida + Sandbox + EXIF'
+          : snapshot?.stripMetadataEnabled
+          ? 'Sandbox + limpeza EXIF + CSP estrita'
           : 'Sandbox de anexos em vigília',
         status: 'ok',
         silentLog: true,
@@ -276,7 +283,11 @@ class SeloMotorTelemetryBus {
         trace: 'sealed-relay',
         traceDirection: snapshot?.relayConnected ? 'reverse' : 'forward',
         direction: 'internal',
-        label: snapshot?.relayConnected ? 'Túnel WebSocket ativo e estável' : 'Modo offline local',
+        label: snapshot?.relayConnected
+          ? snapshot?.otaSignaturePinned
+            ? 'Relé WS + OTA assinada (ECDSA)'
+            : 'Túnel WebSocket ativo e estável'
+          : 'Modo offline local',
         status: snapshot?.relayConnected ? 'active' : 'warn',
         silentLog: true,
       });
@@ -285,7 +296,9 @@ class SeloMotorTelemetryBus {
         trace: 'sentinel-relay',
         traceDirection: 'reverse',
         direction: 'internal',
-        label: 'Canal Sealed Sender SELO-SS1 pronto',
+        label: snapshot?.pqReady
+          ? 'Sealed Sender SELO-SS2 (PQ híbrido) pronto'
+          : 'Canal Sealed Sender SELO-SS1 pronto',
         status: 'ok',
         silentLog: true,
       });
@@ -295,8 +308,16 @@ class SeloMotorTelemetryBus {
         trace: 'core-vault',
         traceDirection: 'reverse',
         direction: 'internal',
-        label: snapshot?.pinEnabled ? 'Cofre local protegido por PIN' : 'Cofre local ativo',
-        status: 'ok',
+        label: snapshot?.pinLockoutActive
+          ? 'Cofre em bloqueio anti-força bruta'
+          : snapshot?.pinEnabled
+          ? snapshot?.keystoreActive
+            ? 'Keystore + PIN anti-força bruta ativos'
+            : 'Cofre cifrado + PIN anti-força bruta'
+          : snapshot?.keystoreActive
+          ? 'Cofre protegido por Android Keystore'
+          : 'Cofre local cifrado ativo',
+        status: snapshot?.pinLockoutActive ? 'blocked' : 'ok',
         silentLog: true,
       });
       this.emit({
@@ -304,7 +325,7 @@ class SeloMotorTelemetryBus {
         trace: 'core-stealth',
         traceDirection: 'forward',
         direction: 'internal',
-        label: 'Foto Selada PNG e Pulso Tátil prontos',
+        label: 'Pulso Tátil e Sinal prontos',
         status: 'ok',
         silentLog: true,
       });
@@ -414,16 +435,23 @@ class SeloMotorTelemetryBus {
       module: 'ratchet',
       trace: 'ratchet-sealed',
       direction: 'internal',
-      label: 'Motor Double Ratchet verificado',
-      detail: 'Derivação HKDF e avanço de cadeia prontos',
-      status: 'active',
+      label:
+        (snapshot?.keyChangeBlockedCount ?? 0) > 0
+          ? `Key-Change Pinning: ${snapshot?.keyChangeBlockedCount} bloqueio(s) ativo(s)`
+          : 'Double Ratchet + trava de chave ativos',
+      detail: snapshot?.pqReady
+        ? 'Suporte híbrido PQ + proteção contra troca silenciosa de chave'
+        : 'Derivação HKDF e avanço de cadeia prontos',
+      status: (snapshot?.keyChangeBlockedCount ?? 0) > 0 ? 'blocked' : 'active',
     });
 
     this.emit({
       module: 'sealed',
       trace: 'sealed-relay',
       direction: 'internal',
-      label: 'Empacotamento Sealed Sender pronto',
+      label: snapshot?.pqReady
+        ? 'Sealed Sender SELO-SS2 (ML-KEM-768) pronto'
+        : 'Empacotamento Sealed Sender pronto',
       detail: 'Padding de tamanho quantizado ativo',
       status: 'active',
     });
@@ -432,19 +460,29 @@ class SeloMotorTelemetryBus {
       module: 'vault',
       trace: 'core-vault',
       direction: 'internal',
-      label: snapshot?.pinEnabled ? 'Cofre local protegido por PIN' : 'Cofre local ativo (PIN opcional)',
+      label: snapshot?.pinEnabled
+        ? snapshot?.pinWipeOnMaxAttempts
+          ? 'PIN + bloqueio progressivo + auto-limpeza'
+          : 'PIN + bloqueio progressivo anti-força bruta'
+        : snapshot?.keystoreActive
+        ? 'Cofre em Android Keystore (PIN opcional)'
+        : 'Cofre local cifrado (PIN opcional)',
       detail: snapshot?.hasIdentity ? 'Identidade criptográfica carregada' : 'Aguardando identidade',
-      status: snapshot?.pinEnabled ? 'active' : 'ok',
+      status: snapshot?.pinLockoutActive ? 'blocked' : snapshot?.pinEnabled ? 'active' : 'ok',
     });
 
     this.emit({
       module: 'sandbox',
       trace: 'core-sandbox',
       direction: 'internal',
-      label: snapshot?.stripMetadataEnabled
-        ? 'Sandbox + remoção de EXIF ativos'
+      label: snapshot?.webviewHardened
+        ? 'WebView endurecida + Sandbox + EXIF ativos'
+        : snapshot?.stripMetadataEnabled
+        ? 'Sandbox + limpeza EXIF + CSP estrita'
         : 'Sandbox de executáveis ativa',
-      detail: 'Bloqueio automático de extensões e payloads > 6 MB',
+      detail: snapshot?.webviewHardened
+        ? 'Sem mixed-content, file-URL access ou debug em produção'
+        : 'Bloqueio automático de extensões, payloads > 6 MB e scripts inline',
       status: 'active',
     });
 
@@ -452,8 +490,8 @@ class SeloMotorTelemetryBus {
       module: 'stealth',
       trace: 'core-stealth',
       direction: 'internal',
-      label: 'Foto Selada & Pulso Tátil prontos',
-      detail: 'Esteganografia PNG LSB e canal SELO-LP1 ativos',
+      label: 'Pulso Tátil & Sinal prontos',
+      detail: 'Canal tátil cifrado SELO-LP1 ativo',
       status: 'ok',
     });
 

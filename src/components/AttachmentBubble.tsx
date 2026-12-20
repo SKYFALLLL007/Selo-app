@@ -3,12 +3,10 @@ import {
   Check,
   Download,
   Eye,
-  EyeOff,
   FileText,
   Flame,
   Image as ImageIcon,
   Lock,
-  LockOpen,
   Pause,
   Play,
   Volume2,
@@ -22,7 +20,6 @@ import type { ChatMessage } from '../types';
 interface AttachmentBubbleProps {
   message: ChatMessage;
   isOutgoing: boolean;
-  onRevealStegoSecret: (message: ChatMessage, blob: Blob) => Promise<void>;
   onConsumeViewOnce?: (message: ChatMessage) => void;
   onMediaLoaded?: () => void;
 }
@@ -76,7 +73,6 @@ function formatAudioSeconds(sec: number): string {
 export const AttachmentBubble: React.FC<AttachmentBubbleProps> = ({
   message,
   isOutgoing,
-  onRevealStegoSecret,
   onConsumeViewOnce,
   onMediaLoaded,
 }) => {
@@ -87,9 +83,6 @@ export const AttachmentBubble: React.FC<AttachmentBubbleProps> = ({
   const [blob, setBlob] = useState<Blob | null>(null);
   const [objectUrl, setObjectUrl] = useState<string>('');
   const [loadingBlob, setLoadingBlob] = useState(!isAlreadyViewed);
-  const [showSecret, setShowSecret] = useState(false);
-  const [revealing, setRevealing] = useState(false);
-  const [revealError, setRevealError] = useState('');
   const [downloadSaved, setDownloadSaved] = useState(false);
   const [downloading, setDownloading] = useState(false);
 
@@ -196,28 +189,6 @@ export const AttachmentBubble: React.FC<AttachmentBubbleProps> = ({
     const ratio = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
     el.currentTime = ratio * audioDuration;
     setAudioCurrentTime(el.currentTime);
-  };
-
-  const handleRevealClick = async () => {
-    if (isOutgoing) {
-      setShowSecret((v) => !v);
-      return;
-    }
-    if (attachment.revealedSecret !== undefined) {
-      setShowSecret((v) => !v);
-      return;
-    }
-    if (!blob || revealing) return;
-    setRevealing(true);
-    setRevealError('');
-    try {
-      await onRevealStegoSecret(message, blob);
-      setShowSecret(true);
-    } catch (err) {
-      setRevealError(err instanceof Error ? err.message : 'Não foi possível extrair a mensagem oculta.');
-    } finally {
-      setRevealing(false);
-    }
   };
 
   const handleCloseAndDestroyViewOnce = () => {
@@ -433,7 +404,7 @@ export const AttachmentBubble: React.FC<AttachmentBubbleProps> = ({
   }
 
   // 4. REGULAR ATTACHMENTS (PERSISTENT / NORMAL FILES & PHOTOS)
-  const revealedText = isOutgoing ? message.plaintext : attachment.revealedSecret;
+
 
   return (
     <div className="space-y-2.5">
@@ -583,63 +554,6 @@ export const AttachmentBubble: React.FC<AttachmentBubbleProps> = ({
               {formatFileSize(attachment.size)}
             </p>
           </div>
-        </div>
-      )}
-
-      {attachment.isStegoPng && (
-        <div
-          className={`rounded-xl p-2.5 text-xs space-y-2 ${
-            isOutgoing
-              ? 'bg-teal-800/70 text-white'
-              : 'bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100'
-          }`}
-        >
-          <div className="flex items-center justify-between gap-2">
-            <span className="font-medium">
-              {isOutgoing ? 'Foto Selada enviada' : 'Foto Selada recebida'}
-            </span>
-            <button
-              type="button"
-              onClick={handleRevealClick}
-              disabled={revealing || (!isOutgoing && !blob)}
-              className={`min-h-[32px] inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50 ${
-                isOutgoing
-                  ? 'bg-white/15 hover:bg-white/25 text-white'
-                  : 'bg-teal-700 hover:bg-teal-800 text-white'
-              }`}
-            >
-              {revealing ? (
-                <span>Decifrando...</span>
-              ) : showSecret && revealedText !== undefined ? (
-                <>
-                  <EyeOff className="w-3.5 h-3.5" />
-                  <span>Ocultar</span>
-                </>
-              ) : revealedText !== undefined ? (
-                <>
-                  <Eye className="w-3.5 h-3.5" />
-                  <span>Ver Texto</span>
-                </>
-              ) : (
-                <>
-                  <LockOpen className="w-3.5 h-3.5" />
-                  <span>Revelar Mensagem</span>
-                </>
-              )}
-            </button>
-          </div>
-
-          {showSecret && revealedText !== undefined && (
-            <p
-              className={`text-sm leading-relaxed whitespace-pre-wrap break-words pt-1.5 border-t ${
-                isOutgoing ? 'border-white/20 text-teal-50' : 'border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100'
-              }`}
-            >
-              {revealedText}
-            </p>
-          )}
-
-          {revealError && <p className="text-xs text-red-500 dark:text-red-400 font-medium">{revealError}</p>}
         </div>
       )}
 

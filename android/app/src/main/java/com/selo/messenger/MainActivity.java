@@ -4,6 +4,7 @@ import android.app.KeyguardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.graphics.Color;
@@ -12,6 +13,7 @@ import android.os.Bundle;
 import android.view.View;
 import android.view.Window;
 import android.view.WindowManager;
+import android.webkit.WebSettings;
 import android.webkit.WebView;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
@@ -37,13 +39,37 @@ public class MainActivity extends BridgeActivity {
         SeloNotificationHelper.resetPendingBadge(getApplicationContext());
         SeloApkUpdater.cleanupOldCachedApk(getApplicationContext());
         if (this.bridge != null && this.bridge.getWebView() != null) {
-            this.bridge.getWebView().addJavascriptInterface(
+            WebView webView = this.bridge.getWebView();
+            hardenWebViewSettings(webView);
+            webView.addJavascriptInterface(
                 new SeloNativeBridge(this),
                 "SeloAndroid"
             );
         }
 
         configureSystemBarInsets();
+    }
+
+    @SuppressWarnings("deprecation")
+    private void hardenWebViewSettings(WebView webView) {
+        try {
+            boolean isDebuggable =
+                (getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT) {
+                WebView.setWebContentsDebuggingEnabled(isDebuggable);
+            }
+            WebSettings settings = webView.getSettings();
+            if (settings != null) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                    settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+                }
+                settings.setAllowFileAccessFromFileURLs(false);
+                settings.setAllowUniversalAccessFromFileURLs(false);
+                settings.setGeolocationEnabled(false);
+                settings.setSaveFormData(false);
+            }
+        } catch (Throwable ignored) {
+        }
     }
 
     public static final String PREFS_UI = "selo_ui_prefs";

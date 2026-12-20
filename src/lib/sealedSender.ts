@@ -1,5 +1,12 @@
 import type { PublicKeyJwk, UserIdentity } from '../types';
 import { derivePeerIdAndFingerprint, isValidPublicKeyJwk } from './crypto';
+import {
+  deriveHybridAesKey,
+  isValidPqPublicKeyB64,
+  isValidPqSecretKeyB64,
+  pqDecapsulate,
+  pqEncapsulate,
+} from './postQuantum';
 import { seloMotorTelemetry } from './seloMotorTelemetry';
 
 const encoder = new TextEncoder();
@@ -61,6 +68,7 @@ export interface UnsealedRelayMessage {
   fromPeerId: string;
   fromName: string;
   fromPublicKeyJwk: PublicKeyJwk;
+  fromPqPublicKeyB64?: string;
   ciphertext: string;
   iv: string;
   timestamp: number;
@@ -68,9 +76,11 @@ export interface UnsealedRelayMessage {
 
 export async function sealMessageForRecipient(params: {
   recipientPublicKeyJwk: PublicKeyJwk;
+  recipientPqPublicKeyB64?: string;
   recipientRoutingId: string;
   senderPeerId: string;
   senderPublicKeyJwk: PublicKeyJwk;
+  senderPqPublicKeyB64?: string;
   senderName: string;
   innerId: string;
   iv: string;
@@ -93,13 +103,9 @@ export async function sealMessageForRecipient(params: {
     []
   );
 
-  const aesKey = await deriveSealedKey(
-    ephPair.privateKey,
-    recipientPub,
-    params.recipientRoutingId
-  );
+  const usePqHybrid = isValidPqPublicKeyB64(params.recipientPqPublicKeyB64);
 
-  const innerPayload = {
+  const innerPayload: Record<string, unknown> = {
     v: 1,
     fp: params.senderPeerId,
     fk: {
@@ -115,6 +121,9 @@ export async function sealMessageForRecipient(params: {
     ct: params.ciphertext,
     ts: params.timestamp,
   };
+  if (isValidPqPublicKeyB64(params.senderPqPublicKeyB64)) {
+    innerPayload.fpk = params.senderPqPublicKeyB64;
+  }
 
   const jsonBytes = encoder.encode(JSON.stringify(innerPayload));
   const paddedLen = quantizeSealedSize(jsonBytes.length);
@@ -130,6 +139,44 @@ export async function sealMessageForRecipient(params: {
   plainBuf.set(jsonBytes, 4);
 
   const iv = crypto.getRandomValues(new Uint8Array(12));
+
+  if (usePqHybrid) {
+    const pqEnc = pqEncapsulate(params.recipientPqPublicKeyB64!);
+    const sharedBits = await crypto.subtle.deriveBits(
+      { name: 'ECDH', public: recipientPub },
+      ephPair.privateKey,
+      256
+    );
+    const hybridKey = await deriveHybridAesKey({
+      ecdhSharedBits: sharedBits,
+      pqSharedSecret: pqEnc.sharedSecret,
+      saltLabel: 'selo-ss-salt-v2',
+      infoLabel: `selo-ss-v2|${params.recipientRoutingId}`,
+    });
+    const aad = encoder.encode(`selo-ss2|${params.recipientRoutingId}|${epkB64}|${pqEnc.cipherTextB64}`);
+    const encrypted = await crypto.subtle.encrypt(
+      { name: 'AES-GCM', iv, additionalData: aad },
+      hybridKey,
+      plainBuf
+    );
+    const sealed = `SELO-SS2:${epkB64}.${pqEnc.cipherTextB64}.${bytesToB64Url(iv)}.${bytesToB64Url(new Uint8Array(encrypted))}`;
+    seloMotorTelemetry.emit({
+      module: 'sealed',
+      trace: 'sealed-relay',
+      traceDirection: 'forward',
+      direction: 'out',
+      label: `Envelope PQ híbrido SELO-SS2 selado (${paddedLen} B)`,
+      bytes: sealed.length,
+      status: 'active',
+    });
+    return sealed;
+  }
+
+  const aesKey = await deriveSealedKey(
+    ephPair.privateKey,
+    recipientPub,
+    params.recipientRoutingId
+  );
   const aad = encoder.encode(`selo-ss1|${params.recipientRoutingId}|${epkB64}`);
   const encrypted = await crypto.subtle.encrypt(
     { name: 'AES-GCM', iv, additionalData: aad },
@@ -155,40 +202,91 @@ export async function unsealMessageEnvelope(params: {
   routingId: string;
   sealedEnvelope: string;
 }): Promise<UnsealedRelayMessage> {
-  if (!params.sealedEnvelope.startsWith('SELO-SS1:')) {
+  const isV2 = params.sealedEnvelope.startsWith('SELO-SS2:');
+  const isV1 = params.sealedEnvelope.startsWith('SELO-SS1:');
+  if (!isV2 && !isV1) {
     throw new Error('Envelope selado inválido.');
   }
-  const parts = params.sealedEnvelope.slice('SELO-SS1:'.length).split('.');
-  if (parts.length !== 3) {
-    throw new Error('Formato de envelope selado inválido.');
+
+  let decrypted: ArrayBuffer;
+  if (isV2) {
+    const parts = params.sealedEnvelope.slice('SELO-SS2:'.length).split('.');
+    if (parts.length !== 4) {
+      throw new Error('Formato de envelope pós-quântico inválido.');
+    }
+    if (!isValidPqSecretKeyB64(params.myIdentity.pqSecretKeyB64)) {
+      throw new Error('Chave privada pós-quântica ausente neste aparelho.');
+    }
+    const [epkB64, pqCtB64, ivB64, ctB64] = parts;
+    const ephPubRaw = b64UrlToBytes(epkB64);
+    const iv = b64UrlToBytes(ivB64);
+    const ct = b64UrlToBytes(ctB64);
+
+    const ephPubKey = await crypto.subtle.importKey(
+      'raw',
+      new Uint8Array(ephPubRaw),
+      { name: 'ECDH', namedCurve: 'P-256' },
+      false,
+      []
+    );
+    const myPrivKey = await crypto.subtle.importKey(
+      'jwk',
+      params.myIdentity.privateKeyJwk as JsonWebKey,
+      { name: 'ECDH', namedCurve: 'P-256' },
+      false,
+      ['deriveBits']
+    );
+    const sharedBits = await crypto.subtle.deriveBits(
+      { name: 'ECDH', public: ephPubKey },
+      myPrivKey,
+      256
+    );
+    const pqSharedSecret = pqDecapsulate(pqCtB64, params.myIdentity.pqSecretKeyB64);
+    const hybridKey = await deriveHybridAesKey({
+      ecdhSharedBits: sharedBits,
+      pqSharedSecret,
+      saltLabel: 'selo-ss-salt-v2',
+      infoLabel: `selo-ss-v2|${params.routingId}`,
+    });
+    const aad = encoder.encode(`selo-ss2|${params.routingId}|${epkB64}|${pqCtB64}`);
+    decrypted = await crypto.subtle.decrypt(
+      { name: 'AES-GCM', iv: new Uint8Array(iv), additionalData: aad },
+      hybridKey,
+      new Uint8Array(ct)
+    );
+  } else {
+    const parts = params.sealedEnvelope.slice('SELO-SS1:'.length).split('.');
+    if (parts.length !== 3) {
+      throw new Error('Formato de envelope selado inválido.');
+    }
+    const [epkB64, ivB64, ctB64] = parts;
+    const ephPubRaw = b64UrlToBytes(epkB64);
+    const iv = b64UrlToBytes(ivB64);
+    const ct = b64UrlToBytes(ctB64);
+
+    const ephPubKey = await crypto.subtle.importKey(
+      'raw',
+      new Uint8Array(ephPubRaw),
+      { name: 'ECDH', namedCurve: 'P-256' },
+      false,
+      []
+    );
+    const myPrivKey = await crypto.subtle.importKey(
+      'jwk',
+      params.myIdentity.privateKeyJwk as JsonWebKey,
+      { name: 'ECDH', namedCurve: 'P-256' },
+      false,
+      ['deriveBits']
+    );
+
+    const aesKey = await deriveSealedKey(myPrivKey, ephPubKey, params.routingId);
+    const aad = encoder.encode(`selo-ss1|${params.routingId}|${epkB64}`);
+    decrypted = await crypto.subtle.decrypt(
+      { name: 'AES-GCM', iv: new Uint8Array(iv), additionalData: aad },
+      aesKey,
+      new Uint8Array(ct)
+    );
   }
-  const [epkB64, ivB64, ctB64] = parts;
-  const ephPubRaw = b64UrlToBytes(epkB64);
-  const iv = b64UrlToBytes(ivB64);
-  const ct = b64UrlToBytes(ctB64);
-
-  const ephPubKey = await crypto.subtle.importKey(
-    'raw',
-    new Uint8Array(ephPubRaw),
-    { name: 'ECDH', namedCurve: 'P-256' },
-    false,
-    []
-  );
-  const myPrivKey = await crypto.subtle.importKey(
-    'jwk',
-    params.myIdentity.privateKeyJwk as JsonWebKey,
-    { name: 'ECDH', namedCurve: 'P-256' },
-    false,
-    ['deriveBits']
-  );
-
-  const aesKey = await deriveSealedKey(myPrivKey, ephPubKey, params.routingId);
-  const aad = encoder.encode(`selo-ss1|${params.routingId}|${epkB64}`);
-  const decrypted = await crypto.subtle.decrypt(
-    { name: 'AES-GCM', iv: new Uint8Array(iv), additionalData: aad },
-    aesKey,
-    new Uint8Array(ct)
-  );
 
   const plainBuf = new Uint8Array(decrypted);
   if (plainBuf.length < 4) {
@@ -225,7 +323,7 @@ export async function unsealMessageEnvelope(params: {
     trace: 'ratchet-sealed',
     traceDirection: 'reverse',
     direction: 'in',
-    label: 'Envelope SELO-SS1 aberto',
+    label: isV2 ? 'Envelope PQ híbrido SELO-SS2 aberto' : 'Envelope SELO-SS1 aberto',
     bytes: plainBuf.byteLength,
     status: 'active',
   });
@@ -235,6 +333,7 @@ export async function unsealMessageEnvelope(params: {
     fromPeerId: parsed.fp,
     fromName: typeof parsed.fn === 'string' && parsed.fn.trim() ? parsed.fn.trim().slice(0, 40) : 'Contato',
     fromPublicKeyJwk: parsed.fk,
+    fromPqPublicKeyB64: isValidPqPublicKeyB64(parsed.fpk) ? parsed.fpk : undefined,
     ciphertext: parsed.ct,
     iv: parsed.iv,
     timestamp: typeof parsed.ts === 'number' && Number.isFinite(parsed.ts) ? parsed.ts : Date.now(),

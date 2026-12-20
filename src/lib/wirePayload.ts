@@ -99,7 +99,6 @@ export function encodeFileWirePayload(
     name: sanitizeFileName(meta.name),
     mimeType: (meta.mimeType || 'application/octet-stream').slice(0, 120),
     size: fileBytes.length,
-    isStegoPng: Boolean(meta.isStegoPng),
     viewOnce: Boolean(meta.viewOnce),
     ...(meta.metadataStripped ? { metadataStripped: true } : {}),
   };
@@ -373,7 +372,6 @@ export function decodeWirePayload(bytes: Uint8Array): DecodedWirePayload {
           ? rawMeta.mimeType.trim().slice(0, 120)
           : 'application/octet-stream',
       size: fileBytes.length,
-      isStegoPng: Boolean(rawMeta.isStegoPng),
       viewOnce: Boolean(rawMeta.viewOnce),
       ...(rawMeta.metadataStripped ? { metadataStripped: true } : {}),
     };

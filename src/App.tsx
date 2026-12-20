@@ -103,7 +103,13 @@ import {
   type NativeVoiceCallEvent,
   type SeloNotificationPermission,
 } from './lib/notifications';
-import { loadPinLockConfig, type PinLockConfig } from './lib/pinLock';
+import {
+  getPinSecurityStatus,
+  loadPinLockConfig,
+  type PinLockConfig,
+} from './lib/pinLock';
+import { getNativeHardeningStatus } from './lib/nativeHardening';
+import { seloMotorTelemetry } from './lib/seloMotorTelemetry';
 import {
   applyAppearancePreferences,
   loadAppearancePreferences,
@@ -116,6 +122,7 @@ import {
   ratchetDecryptBytes,
   ratchetEncryptBytes,
 } from './lib/ratchet';
+import { generatePqKeyPair } from './lib/postQuantum';
 import { sealMessageForRecipient, unsealMessageEnvelope } from './lib/sealedSender';
 import {
   buildApiUrl,
@@ -123,7 +130,6 @@ import {
   isRelayServerAvailable,
   SERVER_ENDPOINT_CHANGED_EVENT,
 } from './lib/serverEndpoint';
-import { extractPacketFromPng } from './lib/steganography';
 import {
   loadRecipientSecretPhoto,
   playBase64AudioClip,
@@ -242,9 +248,9 @@ function formatTime(ts: number): string {
 }
 
 function sourceLabel(source: Contact['source']): string {
-  if (source === 'key-file') return 'Arquivo .key';
+  if (source === 'key-file') return 'Chave importada';
   if (source === 'local-network') return 'Rede local';
-  if (source === 'qr') return 'QR Code';
+  if (source === 'qr') return 'Contato adicionado';
   if (source === 'directory') return 'Busca por nome';
   return 'Código de contato';
 }
@@ -521,7 +527,17 @@ export default function App() {
   }, [appearance]);
 
   useEffect(() => {
-    if (identity) saveIdentity(identity);
+    if (!identity) return;
+    if (!identity.pqPublicKeyB64 || !identity.pqSecretKeyB64) {
+      const pq = generatePqKeyPair();
+      setIdentity((prev) =>
+        prev && (!prev.pqPublicKeyB64 || !prev.pqSecretKeyB64)
+          ? { ...prev, pqPublicKeyB64: pq.pqPublicKeyB64, pqSecretKeyB64: pq.pqSecretKeyB64 }
+          : prev
+      );
+      return;
+    }
+    saveIdentity(identity);
   }, [identity]);
 
   useEffect(() => {
@@ -780,22 +796,52 @@ export default function App() {
         const next =
           idx === -1
             ? [contact, ...prev]
-            : prev.map((item, i) =>
-                i === idx
-                  ? {
-                      ...item,
-                      displayName: contact.displayName || item.displayName,
-                      publicKeyJwk: contact.publicKeyJwk,
-                      fingerprint: contact.fingerprint,
-                      safetyDigits: contact.safetyDigits,
-                      safetySymbols: contact.safetySymbols,
-                      source: item.source || contact.source,
-                      myLocalIdentity: item.myLocalIdentity || contact.myLocalIdentity,
-                      myAliasId: item.myAliasId || contact.myAliasId,
-                      theirAliasId: item.theirAliasId || contact.theirAliasId,
-                    }
-                  : item
-              );
+            : prev.map((item, i) => {
+                if (i !== idx) return item;
+                const sameKey =
+                  item.publicKeyJwk.crv === contact.publicKeyJwk.crv &&
+                  item.publicKeyJwk.x === contact.publicKeyJwk.x &&
+                  item.publicKeyJwk.y === contact.publicKeyJwk.y;
+                if (!sameKey) {
+                  seloSentinelAI.recordThreat({
+                    type: 'CRYPTO_HANDSHAKE_ATTEMPT',
+                    severity: 'critical',
+                    source: 'Trava de Chave de Contato',
+                    description: `Troca inesperada de chave detectada para ${item.displayName} (${item.peerId.slice(0, 12)}).`,
+                    mitigationAction:
+                      'Chave original mantida travada. Envios bloqueados até confirmação manual em Verificação de Segurança.',
+                    dedupeKey: `key-swap:${item.peerId}:${contact.fingerprint}`,
+                    dedupeMs: 30_000,
+                  });
+                  seloMotorTelemetry.emit({
+                    module: 'ratchet',
+                    trace: 'sentinel-core',
+                    direction: 'block',
+                    label: `Troca de chave bloqueada: ${item.displayName}`,
+                    detail: `Nova impressão ${contact.fingerprint} rejeitada até confirmação`,
+                    status: 'blocked',
+                  });
+                  return {
+                    ...item,
+                    verified: false,
+                    keyChangeBlocked: true,
+                    pendingNewKeyFingerprint: contact.fingerprint,
+                  };
+                }
+                return {
+                  ...item,
+                  displayName: contact.displayName || item.displayName,
+                  publicKeyJwk: item.publicKeyJwk,
+                  fingerprint: item.fingerprint,
+                  safetyDigits: item.safetyDigits,
+                  safetySymbols: item.safetySymbols,
+                  pqPublicKeyB64: item.pqPublicKeyB64 || contact.pqPublicKeyB64,
+                  source: item.source || contact.source,
+                  myLocalIdentity: item.myLocalIdentity || contact.myLocalIdentity,
+                  myAliasId: item.myAliasId || contact.myAliasId,
+                  theirAliasId: item.theirAliasId || contact.theirAliasId,
+                };
+              });
         contactsRef.current = next;
         return next;
       });
@@ -817,6 +863,17 @@ export default function App() {
     ): Promise<boolean> => {
       const myId = identityRef.current;
       if (!myId) return false;
+      if (latestContact.keyChangeBlocked) {
+        seloMotorTelemetry.emit({
+          module: 'ratchet',
+          trace: 'sentinel-core',
+          direction: 'block',
+          label: `Envio pausado (${latestContact.displayName})`,
+          detail: 'Chave alterada aguardando confirmação em Verificação de Segurança',
+          status: 'blocked',
+        });
+        return false;
+      }
       const effId = latestContact.myLocalIdentity || myId;
       const targetId = latestContact.theirAliasId || latestContact.peerId;
       const useSealed = appearanceRef.current.sealedSender !== false;
@@ -824,9 +881,11 @@ export default function App() {
       if (useSealed) {
         const sealedEnvelope = await sealMessageForRecipient({
           recipientPublicKeyJwk: latestContact.publicKeyJwk,
+          recipientPqPublicKeyB64: latestContact.pqPublicKeyB64,
           recipientRoutingId: targetId,
           senderPeerId: effId.peerId,
           senderPublicKeyJwk: effId.publicKeyJwk,
+          senderPqPublicKeyB64: effId.pqPublicKeyB64,
           senderName: myId.displayName,
           innerId: envelopeId,
           iv: 'dr3',
@@ -1651,9 +1710,7 @@ export default function App() {
                 id: incoming.id,
                 contactPeerId: latestContact.peerId,
                 direction: 'incoming',
-                plaintext: decoded.meta.isStegoPng
-                  ? 'Foto Selada recebida'
-                  : isViewOnce
+                plaintext: isViewOnce
                   ? isAudio
                     ? 'Áudio de visualização única recebido'
                     : 'Foto de visualização única recebida'
@@ -1661,7 +1718,7 @@ export default function App() {
                   ? 'Mensagem de áudio recebida'
                   : `Arquivo: ${decoded.meta.name}`,
                 timestamp: incoming.timestamp,
-                transport: decoded.meta.isStegoPng ? 'stego-png' : 'local-network',
+                transport: 'local-network',
                 status: 'received',
                 ratchetStep: res.stepNumber,
                 viewOnce: isViewOnce,
@@ -1675,9 +1732,7 @@ export default function App() {
               notifyIfNeeded(
                 latestContact.displayName,
                 latestContact.peerId,
-                decoded.meta.isStegoPng
-                  ? 'Foto Selada recebida'
-                  : isViewOnce
+                isViewOnce
                   ? isAudio
                     ? 'Enviou um áudio de visualização única (1x)'
                     : 'Enviou uma foto de visualização única (1x)'
@@ -1833,6 +1888,7 @@ export default function App() {
                 addedAt: Date.now(),
                 myLocalIdentity: candidate.identity,
                 myAliasId: candidate.pendingAlias.mailboxId,
+                pqPublicKeyB64: unsealed.fromPqPublicKeyB64,
               };
               contactsRef.current = [promoted, ...contactsRef.current];
               setContacts((prev) =>
@@ -1845,6 +1901,24 @@ export default function App() {
               setPendingAliases(remainingAliases);
               matchedContact = promoted;
             }
+          }
+
+          if (
+            matchedContact &&
+            unsealed.fromPqPublicKeyB64 &&
+            matchedContact.pqPublicKeyB64 !== unsealed.fromPqPublicKeyB64
+          ) {
+            const updatedContact: Contact = {
+              ...matchedContact,
+              pqPublicKeyB64: unsealed.fromPqPublicKeyB64,
+            };
+            contactsRef.current = contactsRef.current.map((c) =>
+              c.peerId === updatedContact.peerId ? updatedContact : c
+            );
+            setContacts((prev) =>
+              prev.map((c) => (c.peerId === updatedContact.peerId ? updatedContact : c))
+            );
+            matchedContact = updatedContact;
           }
 
           await handleIncomingRelayMessage(unsealed, matchedContact);
@@ -3225,7 +3299,7 @@ export default function App() {
       (m) =>
         m.contactPeerId === selectedPeerId &&
         m.direction === 'incoming' &&
-        (m.transport === 'local-network' || m.transport === 'stego-png') &&
+        m.transport === 'local-network' &&
         m.status === 'received' &&
         !sentReadIdsRef.current.has(m.id)
     );
@@ -3590,17 +3664,7 @@ export default function App() {
     setSending(true);
     const isViewOnce = forceViewOnce !== undefined ? forceViewOnce : viewOnceDraft;
     try {
-      let isStegoPng = false;
-      if (file.type === 'image/png') {
-        try {
-          await extractPacketFromPng(file);
-          isStegoPng = true;
-        } catch {
-          isStegoPng = false;
-        }
-      }
-
-      const shouldStrip = !isStegoPng && appearance.stripMetadata !== false;
+      const shouldStrip = appearance.stripMetadata !== false;
       const sanitized = shouldStrip
         ? await sanitizeFileMetadata(file)
         : { file, stripped: false };
@@ -3620,7 +3684,6 @@ export default function App() {
             name: safeName,
             mimeType,
             size: rawBytes.length,
-            isStegoPng,
             viewOnce: isViewOnce,
             metadataStripped: sanitized.stripped,
           },
@@ -3648,9 +3711,7 @@ export default function App() {
           id: res.envelope.id,
           contactPeerId: latestContact.peerId,
           direction: 'outgoing',
-          plaintext: isStegoPng
-            ? 'Foto Selada enviada'
-            : isViewOnce
+          plaintext: isViewOnce
             ? isAudio
               ? 'Áudio de visualização única enviado'
               : 'Foto de visualização única enviada'
@@ -3658,7 +3719,7 @@ export default function App() {
             ? 'Mensagem de áudio enviada'
             : `Arquivo: ${safeName}`,
           timestamp: res.envelope.ts,
-          transport: isStegoPng ? 'stego-png' : 'local-network',
+          transport: 'local-network',
           status: sent ? 'sending' : 'peer_offline',
           ratchetStep: res.stepNumber,
           viewOnce: isViewOnce,
@@ -3667,7 +3728,6 @@ export default function App() {
             name: safeName,
             mimeType,
             size: rawBytes.length,
-            isStegoPng,
             viewOnce: isViewOnce,
             isViewed: false,
             metadataStripped: sanitized.stripped,
@@ -3760,41 +3820,6 @@ export default function App() {
     }
     setShowVaultModal(false);
   }, []);
-
-  const handleRevealStegoSecret = async (msg: ChatMessage, blob: Blob) => {
-    if (!identity) return;
-    const pngFile = new File([blob], msg.attachment?.name || 'foto-selada.png', {
-      type: 'image/png',
-    });
-    const bytes = await extractPacketFromPng(pngFile);
-
-    let secretText = '';
-    if (bytes[0] === 0x54 || bytes[0] === 0x55) {
-      const env = compactBytesToRatchetEnvelope(bytes);
-      await withPeerLock(msg.contactPeerId, async () => {
-        const sender = contactsRef.current.find((c) => c.peerId === env.fromPeerId);
-        if (!sender) {
-          throw new Error('Remetente não encontrado na lista de contatos.');
-        }
-        const effId = sender.myLocalIdentity || identity;
-        const res = await ratchetDecryptBytes(effId, sender, env);
-        updateContactRatchet(sender.peerId, res.nextRatchet);
-        const decoded = decodeWirePayload(res.data);
-        secretText = decoded.kind === 'text' ? decoded.text : '';
-      });
-    } else {
-      const legacy = await decryptCompactBinaryPacket(identity, contactsRef.current, bytes);
-      secretText = legacy.plaintext;
-    }
-
-    setMessages((prev) =>
-      prev.map((m) =>
-        m.id === msg.id && m.attachment
-          ? { ...m, attachment: { ...m.attachment, revealedSecret: secretText } }
-          : m
-      )
-    );
-  };
 
 
 
@@ -4423,7 +4448,17 @@ export default function App() {
 
   const handleToggleVerified = (peerId: string) => {
     setContacts((prev) =>
-      prev.map((c) => (c.peerId === peerId ? { ...c, verified: !c.verified } : c))
+      prev.map((c) => {
+        if (c.peerId !== peerId) return c;
+        const nextVerified = !c.verified;
+        return {
+          ...c,
+          verified: nextVerified,
+          ...(nextVerified
+            ? { keyChangeBlocked: false, pendingNewKeyFingerprint: undefined }
+            : {}),
+        };
+      })
     );
   };
 
@@ -5185,12 +5220,12 @@ export default function App() {
             <div className="flex items-center gap-3">
               <img
                 src="/pwa-192x192.png"
-                alt="Selo"
+                alt="SeloChat"
                 className="h-11 w-11 rounded-2xl border border-slate-200 dark:border-slate-700 shadow-xs shrink-0"
               />
               <div>
                 <div className="flex items-center gap-2">
-                  <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100">Selo</h1>
+                  <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100">SeloChat</h1>
                   <ProtectionSeal compact />
                 </div>
                 <p className="text-xs text-slate-500 dark:text-slate-400">Mensagens privadas sem internet</p>
@@ -5307,8 +5342,8 @@ export default function App() {
           </div>
 
           <div className="pt-4 border-t border-slate-100 dark:border-slate-800 space-y-2 text-xs text-slate-500 dark:text-slate-400">
-            <p>· Adicione contatos por QR Code, Código de Contato ou arquivo <span className="font-mono">.key</span>.</p>
-            <p>· Troque pacotes cifrados offline (<span className="font-mono">.msg</span>) ou converse e ligue pela rede Wi-Fi local.</p>
+            <p>· Adicione contatos pelo apelido ou pela rede local.</p>
+            <p>· Troque pacotes cifrados em texto offline ou converse e ligue com criptografia ponta a ponta.</p>
           </div>
 
           {!isNativeCapacitorRuntime() && (
@@ -5836,8 +5871,8 @@ export default function App() {
                   </p>
                   <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
                     {contacts.length === 0 && !searchQuery.trim()
-                      ? 'Digite o nome da pessoa em Buscar acima para enviar sua chave automaticamente pelo Selo, ou use QR Code / chave.'
-                      : 'Nenhuma pessoa encontrada com esse nome. Confira o apelido ou use Chave / QR.'}
+                      ? 'Digite o nome da pessoa em Buscar acima para enviar sua chave automaticamente pelo Selo.'
+                      : 'Nenhuma pessoa encontrada com esse nome. Confira o apelido digitado.'}
                   </p>
                 </div>
                 {contacts.length === 0 && (
@@ -6080,7 +6115,7 @@ export default function App() {
                     Conversas criptografadas sem internet
                   </h2>
                   <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-                    Selecione um contato ao lado ou troque chaves por QR Code, texto ou arquivo <span className="font-mono text-slate-800 dark:text-slate-200">.key</span> para iniciar uma conversa privada.
+                    Selecione um contato ao lado ou busque pelo apelido para iniciar uma conversa privada.
                   </p>
                 </div>
 
@@ -6091,7 +6126,7 @@ export default function App() {
                     className="min-h-[48px] flex items-center justify-center gap-2 rounded-xl bg-teal-700 px-4 py-3 text-sm font-medium text-white hover:bg-teal-800 transition-colors cursor-pointer"
                   >
                     <UserPlus className="w-4 h-4" />
-                    <span>Colar Chave / QR</span>
+                    <span>Adicionar Contato</span>
                   </button>
                   <button
                     type="button"
@@ -6099,7 +6134,7 @@ export default function App() {
                     className="min-h-[48px] flex items-center justify-center gap-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-4 py-3 text-sm font-medium text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors cursor-pointer"
                   >
                     <KeyRound className="w-4 h-4" />
-                    <span>Exportar Minha Chave</span>
+                    <span>Ver Minha Chave</span>
                   </button>
                 </div>
 
@@ -6110,7 +6145,7 @@ export default function App() {
                     onClick={() => setActiveView('decrypt')}
                     className="font-medium text-teal-700 dark:text-teal-400 hover:underline cursor-pointer"
                   >
-                    Decifrar pacote .msg recebido →
+                    Decifrar pacote em texto recebido →
                   </button>
                 </div>
               </div>
@@ -6299,7 +6334,7 @@ export default function App() {
                           >
                             <span className="flex items-center gap-2.5 min-w-0">
                               <PackageCheck className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
-                              <span className="truncate">Pacote .msg</span>
+                              <span className="truncate">Pacote Offline</span>
                             </span>
                             {composerMode === 'offline-packet' && (
                               <Check className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
@@ -6522,7 +6557,6 @@ export default function App() {
                     const isRegularImageBubble =
                       Boolean(msg.attachment) &&
                       isPreviewableImageMime(attMime) &&
-                      !msg.attachment?.isStegoPng &&
                       !msg.attachment?.viewOnce &&
                       !msg.viewOnce &&
                       !msg.attachment?.isViewed &&
@@ -6551,7 +6585,6 @@ export default function App() {
                             <AttachmentBubble
                               message={msg}
                               isOutgoing={isOutgoing}
-                              onRevealStegoSecret={handleRevealStegoSecret}
                               onConsumeViewOnce={handleConsumeViewOnce}
                               onMediaLoaded={handleThreadMediaLoaded}
                             />
@@ -6695,9 +6728,7 @@ export default function App() {
                           )}
                           <span aria-hidden="true">·</span>
                           <span>
-                            {msg.transport === 'stego-png'
-                              ? 'Foto selada (.png)'
-                              : msg.transport === 'offline-packet'
+                            {msg.transport === 'offline-packet'
                               ? 'Pacote offline'
                               : msg.status === 'read'
                               ? 'Visualizada'
@@ -6812,7 +6843,7 @@ export default function App() {
                             : viewOnceDraft
                             ? `Mensagem para ${activeContact.displayName} (mídia 1x ativa)...`
                             : `Mensagem cifrada para ${activeContact.displayName}...`
-                          : 'Pacote .msg: escreva para cifrar offline...'
+                          : 'Pacote offline: escreva para cifrar em texto...'
                       }
                       className="flex-1 min-h-[48px] max-h-32 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3.5 py-2.5 text-base text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:bg-white dark:focus:bg-slate-950 resize-none"
                     />
@@ -6968,34 +6999,45 @@ export default function App() {
         />
       )}
 
-      {showSentinelModal && (
-        <SeloSentinelModal
-          auditSnapshot={{
-            hasIdentity: Boolean(identity),
-            contactsCount: contacts.length,
-            verifiedContactsCount: contacts.filter((c) => c.verified).length,
-            pinEnabled: Boolean(pinConfig?.enabled),
-            stripMetadataEnabled: appearance.stripMetadata !== false,
-            relayConnected: connectionState === 'connected',
-          }}
-          onClose={() => setShowSentinelModal(false)}
-        />
-      )}
-
-      {showMotorDigitalModal && (
-        <SeloMotorDigitalModal
-          connectionState={connectionState}
-          auditSnapshot={{
-            hasIdentity: Boolean(identity),
-            contactsCount: contacts.length,
-            verifiedContactsCount: contacts.filter((c) => c.verified).length,
-            pinEnabled: Boolean(pinConfig?.enabled),
-            stripMetadataEnabled: appearance.stripMetadata !== false,
-            relayConnected: connectionState === 'connected',
-          }}
-          onClose={() => setShowMotorDigitalModal(false)}
-        />
-      )}
+      {(showSentinelModal || showMotorDigitalModal) && (() => {
+        const pinSec = getPinSecurityStatus();
+        const nativeHard = getNativeHardeningStatus();
+        const sharedAuditSnapshot = {
+          hasIdentity: Boolean(identity),
+          contactsCount: contacts.length,
+          verifiedContactsCount: contacts.filter((c) => c.verified).length,
+          pinEnabled: Boolean(pinConfig?.enabled),
+          pinWipeOnMaxAttempts: pinSec.wipeOnMaxAttempts,
+          pinLockoutActive: pinSec.isLockedOut,
+          pinFailedAttempts: pinSec.failedAttempts,
+          pqReady: Boolean(identity?.pqPublicKeyB64 && identity?.pqSecretKeyB64),
+          pqContactsCount: contacts.filter((c) => Boolean(c.pqPublicKeyB64)).length,
+          keyChangeBlockedCount: contacts.filter((c) => Boolean(c.keyChangeBlocked)).length,
+          otaSignaturePinned: nativeHard.otaSignaturePinned,
+          webviewHardened: nativeHard.webviewHardened,
+          keystoreActive: nativeHard.keystore,
+          stripMetadataEnabled: appearance.stripMetadata !== false,
+          relayConnected: connectionState === 'connected',
+        };
+        return (
+          <>
+            {showSentinelModal && (
+              <SeloSentinelModal
+                identity={identity}
+                auditSnapshot={sharedAuditSnapshot}
+                onClose={() => setShowSentinelModal(false)}
+              />
+            )}
+            {showMotorDigitalModal && (
+              <SeloMotorDigitalModal
+                connectionState={connectionState}
+                auditSnapshot={sharedAuditSnapshot}
+                onClose={() => setShowMotorDigitalModal(false)}
+              />
+            )}
+          </>
+        );
+      })()}
 
       {safetyModalContact && (
         <SafetyVerifyModal

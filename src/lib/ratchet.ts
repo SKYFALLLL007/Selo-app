@@ -163,11 +163,33 @@ async function ecdhWithRawOrJwk(
 
 export async function createInitialRatchetState(
   identity: UserIdentity,
-  contactPubKeyJwk: PublicKeyJwk
+  contactPubKeyJwk: PublicKeyJwk,
+  pqSecret?: Uint8Array
 ): Promise<RatchetState> {
   const staticDh = await ecdhWithRawOrJwk(identity.privateKeyJwk, contactPubKeyJwk);
-  const rk0 = await hkdfBytes(staticDh, encoder.encode('selo-dr-init-v3'), 'selo-dr-rk0', 32);
+  const usePq = Boolean(pqSecret && pqSecret.length >= 32);
+  let ikm = staticDh;
+  let saltLabel = 'selo-dr-init-v3';
+  if (usePq && pqSecret) {
+    const combined = new Uint8Array(staticDh.length + pqSecret.length);
+    combined.set(staticDh, 0);
+    combined.set(pqSecret, staticDh.length);
+    ikm = combined;
+    saltLabel = 'selo-dr-init-pq-v4';
+  }
+  const rk0 = await hkdfBytes(ikm, encoder.encode(saltLabel), 'selo-dr-rk0', 32);
   const rk0B64 = bytesToB64Url(rk0);
+
+  if (usePq) {
+    seloMotorTelemetry.emit({
+      module: 'ratchet',
+      trace: 'core-ratchet',
+      traceDirection: 'forward',
+      direction: 'internal',
+      label: 'Ratchet iniciado com entropia híbrida PQ',
+      status: 'active',
+    });
+  }
 
   return {
     rootKeyB64: rk0B64,
@@ -181,6 +203,29 @@ export async function createInitialRatchetState(
     initialRootBackupB64: rk0B64,
     skippedKeys: {},
     totalRatchetSteps: 0,
+    ...(usePq ? { pqHybrid: true } : {}),
+  };
+}
+
+export async function mixPqSecretIntoRootKey(
+  state: RatchetState,
+  pqSecret: Uint8Array
+): Promise<RatchetState> {
+  if (!pqSecret || pqSecret.length < 32) return state;
+  const currentRk = b64UrlToBytes(state.rootKeyB64);
+  const nextRk = await hkdfBytes(pqSecret, currentRk, 'selo-dr-pq-rekey-v4', 32);
+  seloMotorTelemetry.emit({
+    module: 'ratchet',
+    trace: 'ratchet-sealed',
+    traceDirection: 'forward',
+    direction: 'internal',
+    label: 'Root key reforçada com ML-KEM-768',
+    status: 'active',
+  });
+  return {
+    ...state,
+    rootKeyB64: bytesToB64Url(nextRk),
+    pqHybrid: true,
   };
 }
 

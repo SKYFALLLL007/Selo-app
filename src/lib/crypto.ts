@@ -5,6 +5,7 @@ import type {
   PublicKeyJwk,
   UserIdentity,
 } from '../types';
+import { generatePqKeyPair } from './postQuantum';
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -134,6 +135,7 @@ export async function generateIdentity(displayName: string): Promise<UserIdentit
 
   const { peerId, fingerprint } = await derivePeerIdAndFingerprint(publicKeyJwk);
   const cleanName = displayName.trim().slice(0, 32) || 'Usuário Local';
+  const pqKeys = generatePqKeyPair();
 
   return {
     peerId,
@@ -142,6 +144,8 @@ export async function generateIdentity(displayName: string): Promise<UserIdentit
     privateKeyJwk,
     fingerprint,
     createdAt: Date.now(),
+    pqPublicKeyB64: pqKeys.pqPublicKeyB64,
+    pqSecretKeyB64: pqKeys.pqSecretKeyB64,
   };
 }
 
@@ -192,22 +196,6 @@ export async function exportContactCode(identity: UserIdentity): Promise<string>
   return `SELO-KEY-V1:${encoded}`;
 }
 
-export async function exportKeyFileContent(identity: UserIdentity): Promise<string> {
-  const code = await exportContactCode(identity);
-  return JSON.stringify(
-    {
-      format: 'selo-key-v1',
-      displayName: identity.displayName,
-      peerId: identity.peerId,
-      fingerprint: identity.fingerprint,
-      exportedAt: new Date().toISOString(),
-      code,
-    },
-    null,
-    2
-  );
-}
-
 export function generateDisposableMailboxId(): string {
   const bytes = crypto.getRandomValues(new Uint8Array(12));
   const hex = Array.from(bytes)
@@ -249,23 +237,6 @@ export async function exportDisposableContactCode(alias: PendingAliasRecord): Pr
   return `SELO-KEY-V2:${encoded}`;
 }
 
-export async function exportDisposableKeyFileContent(alias: PendingAliasRecord): Promise<string> {
-  const code = await exportDisposableContactCode(alias);
-  return JSON.stringify(
-    {
-      format: 'selo-key-v2',
-      displayName: alias.displayName,
-      peerId: alias.peerId,
-      mailboxId: alias.mailboxId,
-      fingerprint: alias.fingerprint,
-      exportedAt: new Date().toISOString(),
-      code,
-    },
-    null,
-    2
-  );
-}
-
 export interface ParsedContactImport {
   peerId: string;
   displayName: string;
@@ -278,7 +249,7 @@ export interface ParsedContactImport {
 export async function parseContactImport(rawInput: string): Promise<ParsedContactImport> {
   const trimmed = rawInput.trim();
   if (!trimmed) {
-    throw new Error('Cole um código de contato ou selecione um arquivo .key.');
+    throw new Error('Cole um código de contato válido.');
   }
 
   let codeToken = trimmed;
@@ -298,7 +269,7 @@ export async function parseContactImport(rawInput: string): Promise<ParsedContac
         };
       }
     } catch {
-      throw new Error('O arquivo .key não está em um formato válido.');
+      throw new Error('Formato de chave de contato inválido.');
     }
   }
 
@@ -496,7 +467,7 @@ export function exportOfflineMessagePacket(envelope: OfflineMessageEnvelope): st
 export function parseOfflineMessagePacket(rawInput: string): OfflineMessageEnvelope {
   const trimmed = rawInput.trim();
   if (!trimmed) {
-    throw new Error('Cole um pacote criptografado ou selecione um arquivo .msg.');
+    throw new Error('Cole um pacote criptografado em texto.');
   }
 
   let token = trimmed;
@@ -507,7 +478,7 @@ export function parseOfflineMessagePacket(rawInput: string): OfflineMessageEnvel
         token = json.packet.trim();
       }
     } catch {
-      throw new Error('Arquivo de mensagem .msg inválido.');
+      throw new Error('Pacote de mensagem inválido.');
     }
   }
 

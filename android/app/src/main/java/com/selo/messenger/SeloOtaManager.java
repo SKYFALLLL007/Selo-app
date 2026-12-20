@@ -14,8 +14,13 @@ import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.net.URLEncoder;
+import android.util.Base64;
 import java.nio.charset.StandardCharsets;
+import java.security.KeyFactory;
 import java.security.MessageDigest;
+import java.security.PublicKey;
+import java.security.Signature;
+import java.security.spec.X509EncodedKeySpec;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -105,7 +110,9 @@ public final class SeloOtaManager {
 
                 String remoteIndexSha = manifest.optString("indexSha256", "").trim().toLowerCase(Locale.US);
                 String bundleHash = manifest.optString("bundleHash", "").trim().toLowerCase(Locale.US);
+                int versionCode = manifest.optInt("versionCode", 0);
                 String versionName = manifest.optString("versionName", "1.2").trim();
+                String signatureB64 = manifest.optString("signature", "").trim();
                 JSONArray files = manifest.optJSONArray("files");
 
                 if (
@@ -116,6 +123,14 @@ public final class SeloOtaManager {
                 ) {
                     dispatchStatus(activity, "up_to_date", "", "", "");
                     return;
+                }
+
+                if (hasPinnedPublicKey(ctx)) {
+                    String canonicalPayload = versionCode + "|" + versionName + "|" + remoteIndexSha + "|" + bundleHash;
+                    if (!verifyManifestSignature(ctx, canonicalPayload, signatureB64)) {
+                        dispatchStatus(activity, "error", versionName, bundleHash, "Assinatura digital da atualização inválida ou ausente.");
+                        return;
+                    }
                 }
 
                 String currentIndexSha = getCurrentIndexSha256(ctx);
@@ -268,6 +283,55 @@ public final class SeloOtaManager {
 
     private static boolean isValidSha256(String hex) {
         return hex != null && hex.matches("^[a-f0-9]{64}$");
+    }
+
+    public static boolean hasPinnedPublicKey(Context ctx) {
+        if (ctx == null) return false;
+        try {
+            int resId = ctx.getResources().getIdentifier(
+                "ota_signing_public_key_b64",
+                "string",
+                ctx.getPackageName()
+            );
+            if (resId == 0) return false;
+            String val = ctx.getString(resId);
+            return val != null && !val.trim().isEmpty();
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static boolean verifyManifestSignature(
+        Context ctx,
+        String canonicalPayload,
+        String signatureB64
+    ) {
+        if (ctx == null || signatureB64 == null || signatureB64.isEmpty()) {
+            return false;
+        }
+        try {
+            int resId = ctx.getResources().getIdentifier(
+                "ota_signing_public_key_b64",
+                "string",
+                ctx.getPackageName()
+            );
+            if (resId == 0) return false;
+            String pubKeyB64 = ctx.getString(resId).trim();
+            if (pubKeyB64.isEmpty()) return false;
+
+            byte[] keyBytes = Base64.decode(pubKeyB64, Base64.DEFAULT);
+            byte[] sigBytes = Base64.decode(signatureB64, Base64.DEFAULT);
+            X509EncodedKeySpec keySpec = new X509EncodedKeySpec(keyBytes);
+            KeyFactory keyFactory = KeyFactory.getInstance("EC");
+            PublicKey publicKey = keyFactory.generatePublic(keySpec);
+
+            Signature verifier = Signature.getInstance("SHA256withECDSA");
+            verifier.initVerify(publicKey);
+            verifier.update(canonicalPayload.getBytes(StandardCharsets.UTF_8));
+            return verifier.verify(sigBytes);
+        } catch (Throwable ignored) {
+            return false;
+        }
     }
 
     private static String normalizeBaseUrl(String raw) {

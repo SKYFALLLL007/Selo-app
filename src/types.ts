@@ -17,6 +17,8 @@ export interface UserIdentity {
   privateKeyJwk: PrivateKeyJwk;
   fingerprint: string;
   createdAt: number;
+  pqPublicKeyB64?: string;
+  pqSecretKeyB64?: string;
 }
 
 export type ContactSource = 'key-code' | 'key-file' | 'local-network' | 'qr' | 'directory';
@@ -38,6 +40,7 @@ export interface RatchetState {
   initialRootBackupB64: string | null;
   skippedKeys: Record<string, string>;
   totalRatchetSteps: number;
+  pqHybrid?: boolean;
 }
 
 export type VoiceMaskPreset = 'off' | 'neutro' | 'grave' | 'agudo';
@@ -68,9 +71,12 @@ export interface Contact {
   myLocalIdentity?: UserIdentity;
   myAliasId?: string;
   theirAliasId?: string;
+  pqPublicKeyB64?: string;
+  keyChangeBlocked?: boolean;
+  pendingNewKeyFingerprint?: string;
 }
 
-export type MessageTransport = 'local-network' | 'offline-packet' | 'stego-png';
+export type MessageTransport = 'local-network' | 'offline-packet';
 export type MessageDeliveryStatus =
   | 'local-only'
   | 'sending'
@@ -84,8 +90,6 @@ export interface MessageAttachmentMeta {
   name: string;
   mimeType: string;
   size: number;
-  isStegoPng?: boolean;
-  revealedSecret?: string;
   viewOnce?: boolean;
   isViewed?: boolean;
   viewedAt?: number;

@@ -65,6 +65,8 @@ import { createRoot } from 'react-dom/client';
 import App from './App.tsx';
 import './index.css';
 import { applyAppearancePreferences, loadAppearancePreferences } from './lib/preferences';
+import { hydrateSecureLocalStore } from './lib/secureLocalStore';
+import { seloSentinelAI } from './lib/seloSentinelAI';
 import { isNativeCapacitorRuntime } from './lib/serverEndpoint';
 
 applyAppearancePreferences(loadAppearancePreferences());
@@ -86,4 +88,14 @@ if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
   }
 }
 
-createRoot(document.getElementById('root')!).render(<App />);
+async function bootstrap() {
+  try {
+    await hydrateSecureLocalStore();
+    seloSentinelAI.reloadFromSecureStore();
+  } catch {
+    // Safe fallback so UI always renders
+  }
+  createRoot(document.getElementById('root')!).render(<App />);
+}
+
+void bootstrap();

@@ -1,6 +1,14 @@
 import React, { useEffect, useState } from 'react';
 import { Delete, Lock, ShieldAlert, Trash2 } from 'lucide-react';
-import { verifyPinOutcome } from '../lib/pinLock';
+import {
+  getPinSecurityStatus,
+  PIN_MAX_FAILED_BEFORE_WIPE,
+  recordPinFailure,
+  resetPinFailures,
+  verifyPinOutcome,
+} from '../lib/pinLock';
+import { seloSentinelAI } from '../lib/seloSentinelAI';
+import { seloMotorTelemetry } from '../lib/seloMotorTelemetry';
 
 interface PinLockScreenProps {
   onUnlock: () => void;
@@ -13,11 +21,17 @@ export const PinLockScreen: React.FC<PinLockScreenProps> = ({
   onDuressUnlock,
   onEmergencyWipe,
 }) => {
+  const initialStatus = getPinSecurityStatus();
   const [pin, setPin] = useState('');
-  const [errorMsg, setErrorMsg] = useState('');
+  const [errorMsg, setErrorMsg] = useState(() =>
+    initialStatus.isLockedOut
+      ? 'Muitas tentativas. Bloqueio progressivo ativo.'
+      : ''
+  );
   const [checking, setChecking] = useState(false);
-  const [failedCount, setFailedCount] = useState(0);
-  const [lockedUntil, setLockedUntil] = useState(0);
+  const [failedCount, setFailedCount] = useState(initialStatus.failedAttempts);
+  const [lockedUntil, setLockedUntil] = useState(initialStatus.lockedUntil);
+  const [wipeEnabled] = useState(initialStatus.wipeOnMaxAttempts);
   const [nowTs, setNowTs] = useState(Date.now());
   const [confirmWipe, setConfirmWipe] = useState(false);
 
@@ -40,23 +54,59 @@ export const PinLockScreen: React.FC<PinLockScreenProps> = ({
     try {
       const outcome = await verifyPinOutcome(candidate);
       if (outcome === 'real') {
+        resetPinFailures();
         setPin('');
         setFailedCount(0);
+        setLockedUntil(0);
         onUnlock();
       } else if (outcome === 'duress') {
+        resetPinFailures();
         setPin('');
         setFailedCount(0);
+        setLockedUntil(0);
         (onDuressUnlock || onUnlock)();
       } else {
-        const nextFails = failedCount + 1;
-        setFailedCount(nextFails);
+        const failure = recordPinFailure();
+        setFailedCount(failure.failedAttempts);
+        setLockedUntil(failure.lockedUntil);
+        setNowTs(Date.now());
         setPin('');
-        if (nextFails >= 5) {
-          setLockedUntil(Date.now() + 15_000);
-          setNowTs(Date.now());
-          setErrorMsg('Muitas tentativas. Aguarde 15 segundos.');
+
+        if (failure.shouldWipe) {
+          seloSentinelAI.recordThreat({
+            type: 'ANOMALY_DETECTED',
+            severity: 'critical',
+            source: 'Cofre & PIN',
+            description: `Limite de ${PIN_MAX_FAILED_BEFORE_WIPE} tentativas incorretas atingido.`,
+            mitigationAction: 'Limpeza automática de emergência acionada.',
+          });
+          onEmergencyWipe();
+          return;
+        }
+
+        if (failure.lockedUntil > Date.now()) {
+          const secs = Math.max(1, Math.ceil((failure.lockedUntil - Date.now()) / 1000));
+          seloSentinelAI.recordThreat({
+            type: 'RATE_LIMIT_TRIGGERED',
+            severity: failure.failedAttempts >= 8 ? 'critical' : 'high',
+            source: 'Bloqueio de PIN',
+            description: `${failure.failedAttempts} tentativas incorretas de desbloqueio.`,
+            mitigationAction: `Cofre bloqueado progressivamente por ${secs}s contra força bruta.`,
+          });
+          seloMotorTelemetry.emit({
+            module: 'vault',
+            trace: 'core-vault',
+            direction: 'block',
+            label: `Força bruta bloqueada (${failure.failedAttempts} falhas)`,
+            detail: `Espera progressiva de ${secs}s ativada`,
+            status: 'blocked',
+          });
+          setErrorMsg(`Muitas tentativas. Aguarde ${secs}s.`);
         } else {
-          setErrorMsg('PIN incorreto. Tente novamente.');
+          const remaining = wipeEnabled
+            ? ` (${Math.max(0, PIN_MAX_FAILED_BEFORE_WIPE - failure.failedAttempts)} antes de apagar)`
+            : '';
+          setErrorMsg(`PIN incorreto.${remaining}`);
         }
       }
     } finally {
@@ -114,10 +164,20 @@ export const PinLockScreen: React.FC<PinLockScreenProps> = ({
             autoFocus
           />
 
-          {errorMsg && (
-            <p className="text-sm font-medium text-red-600 dark:text-red-400 text-center" role="alert">
-              {cooldownSec > 0 ? `Aguarde ${cooldownSec}s para tentar novamente.` : errorMsg}
-            </p>
+          {(errorMsg || cooldownSec > 0) && (
+            <div className="text-center space-y-0.5" role="alert">
+              <p className="text-sm font-medium text-red-600 dark:text-red-400">
+                {cooldownSec > 0
+                  ? `Bloqueado contra força bruta · Aguarde ${cooldownSec}s.`
+                  : errorMsg}
+              </p>
+              {failedCount >= 3 && (
+                <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400 tabular-nums">
+                  {failedCount} tentativa(s) incorreta(s)
+                  {wipeEnabled ? ` · limite ${PIN_MAX_FAILED_BEFORE_WIPE}` : ''}
+                </p>
+              )}
+            </div>
           )}
 
           {/* Accessible Touch Keypad */}

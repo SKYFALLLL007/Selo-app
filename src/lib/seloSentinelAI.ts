@@ -6,6 +6,8 @@
  * floods de rede e armadilhas Honeypot do servidor relé — sem comprometer a privacidade E2EE.
  */
 
+import { getSecureItem, setSecureItem } from './secureLocalStore';
+
 export type SentinelEventType =
   | 'ANOMALY_DETECTED'
   | 'RATE_LIMIT_TRIGGERED'
@@ -40,6 +42,15 @@ export interface LocalAuditSnapshot {
   contactsCount: number;
   verifiedContactsCount: number;
   pinEnabled: boolean;
+  pinWipeOnMaxAttempts?: boolean;
+  pinLockoutActive?: boolean;
+  pinFailedAttempts?: number;
+  pqReady?: boolean;
+  pqContactsCount?: number;
+  keyChangeBlockedCount?: number;
+  otaSignaturePinned?: boolean;
+  webviewHardened?: boolean;
+  keystoreActive?: boolean;
   stripMetadataEnabled: boolean;
   relayConnected: boolean;
 }
@@ -80,10 +91,33 @@ class SeloSentinelAIEngine {
     }
   }
 
+  public reloadFromSecureStore(): void {
+    this.events = [];
+    this.blockedThreatsCount = 0;
+    this.seenServerIds.clear();
+    this.loadPersisted();
+    if (this.events.length === 0) {
+      this.events.push({
+        id: 'sentinel-init-' + Date.now(),
+        timestamp: Date.now(),
+        type: 'AI_SHIELD_ACTIVE',
+        severity: 'low',
+        source: 'SeloSentinel Core',
+        description:
+          'Guardião Selo Sentinel AI inicializado e conectado à validação E2EE, Sandbox de arquivos e relé.',
+        mitigationAction:
+          'Monitoramento ativo contra adulteração de pacotes, replay, floods e anexos perigosos.',
+        isThreat: false,
+      });
+      this.savePersisted();
+    }
+    this.notifyListeners();
+  }
+
   private loadPersisted(): void {
     if (typeof window === 'undefined' || !window.localStorage) return;
     try {
-      const raw = window.localStorage.getItem(STORAGE_KEY);
+      const raw = getSecureItem(STORAGE_KEY);
       if (!raw) return;
       const parsed = JSON.parse(raw) as Partial<PersistedTelemetry>;
       if (typeof parsed.threatsBlockedCount === 'number' && parsed.threatsBlockedCount >= 0) {
@@ -118,7 +152,7 @@ class SeloSentinelAIEngine {
         seenServerIds: Array.from(this.seenServerIds).slice(-200),
         events: this.events.slice(0, MAX_EVENTS),
       };
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
+      setSecureItem(STORAGE_KEY, JSON.stringify(payload));
     } catch {
       // Ignore quota errors
     }
@@ -132,11 +166,12 @@ class SeloSentinelAIEngine {
       systemHealthScore: 100,
       activeShields: [
         'Integridade Criptográfica (AES-GCM / Double Ratchet)',
-        'Guarda Anti-Replay & Verificação de Chaves',
-        'Disjuntor de Fluxo WebSocket (Anti-Flood)',
-        'Sandbox de Isolamento de Anexos',
-        'Armadilhas Honeypot no Servidor Relé',
-        'Sanitizador de Metadados de Mídia',
+        'Troca Pós-Quântica Híbrida (ML-KEM-768 + ECDH P-256)',
+        'Trava de Chave de Contato (Key-Change Pinning)',
+        'Escudo Anti-Força Bruta no PIN Local',
+        'Assinatura ECDSA de Atualizações OTA & WebView Blindada',
+        'Guarda Anti-Replay & Disjuntor Anti-Flood',
+        'Sandbox de Isolamento de Anexos & Limpeza EXIF',
       ],
     };
   }
@@ -262,9 +297,30 @@ class SeloSentinelAIEngine {
         checks.push('Identidade ECDH P-256 ativa');
       }
       if (snapshot.pinEnabled) {
-        checks.push('Bloqueio por PIN ativo');
+        checks.push(
+          snapshot.pinWipeOnMaxAttempts
+            ? 'PIN + bloqueio progressivo + auto-limpeza (10 erros)'
+            : 'PIN + bloqueio progressivo anti-força bruta'
+        );
       } else {
         recommendations.push('Ative o PIN de acesso nos Ajustes');
+      }
+      if (snapshot.pqReady) {
+        checks.push('Chave pós-quântica ML-KEM-768 ativa');
+      }
+      if ((snapshot.keyChangeBlockedCount ?? 0) > 0) {
+        recommendations.push(
+          `${snapshot.keyChangeBlockedCount} contato(s) com troca de chave bloqueada — revise em Verificar Código`
+        );
+      }
+      if (snapshot.keystoreActive) {
+        checks.push('Cofre local em Android Keystore');
+      }
+      if (snapshot.webviewHardened) {
+        checks.push('WebView Android endurecida');
+      }
+      if (snapshot.otaSignaturePinned) {
+        checks.push('Assinatura ECDSA de OTA fixada');
       }
       if (snapshot.stripMetadataEnabled) {
         checks.push('Limpeza de metadados ativa');

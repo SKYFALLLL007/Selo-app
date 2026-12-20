@@ -61,7 +61,7 @@ const CHIPS: ChipDescriptor[] = [
     shortTitle: 'SELO CORE',
     subtitle: 'AES-256-GCM · ECDH P-256',
     roleDescription:
-      'Processador criptográfico central. Coordena troca de chaves elípticas, derivação HKDF e cifragem autenticada de ponta a ponta.',
+      'Processador criptográfico central. Coordena ECDH P-256 + ML-KEM-768 pós-quântico, derivação HKDF e cifragem AES-256-GCM.',
     cx: 400,
     cy: 275,
     w: 176,
@@ -81,7 +81,7 @@ const CHIPS: ChipDescriptor[] = [
     shortTitle: 'SENTINEL AI',
     subtitle: 'Defesa Heurística',
     roleDescription:
-      'Vigia anomalias em tempo real: intercepta falhas de autenticação, bloqueia replays, floods WebSocket e armadilhas honeypot.',
+      'Vigia anomalias em tempo real: bloqueia replays, floods WebSocket, força bruta no PIN, trocas suspeitas de chave e armadilhas honeypot.',
     cx: 400,
     cy: 84,
     w: 162,
@@ -92,9 +92,9 @@ const CHIPS: ChipDescriptor[] = [
     id: 'ratchet',
     title: 'Double Ratchet',
     shortTitle: 'RATCHET DR3',
-    subtitle: 'SELO-DR3 · Rotação',
+    subtitle: 'SELO-DR3 · PQ · Pinning',
     roleDescription:
-      'Gera uma chave efêmera única para cada mensagem enviada ou recebida, garantindo sigilo futuro e proteção contra repetição.',
+      'Gera uma chave efêmera única por mensagem, aceita entropia híbrida ML-KEM-768 e trava envios se a chave de um contato mudar sem confirmação.',
     cx: 152,
     cy: 126,
     w: 152,
@@ -104,10 +104,10 @@ const CHIPS: ChipDescriptor[] = [
   {
     id: 'sealed',
     title: 'Sealed Sender',
-    shortTitle: 'SEALED SS1',
-    subtitle: 'SELO-SS1 · Remetente Oculto',
+    shortTitle: 'SEALED SS2',
+    subtitle: 'SELO-SS1/SS2 · PQ Híbrido',
     roleDescription:
-      'Envelopa pacotes sem expor quem está enviando ao servidor relé e padroniza o tamanho dos blocos contra análise de tráfego.',
+      'Envelopa pacotes sem expor o remetente ao relé usando ECDH P-256 + ML-KEM-768 e padroniza o tamanho dos blocos.',
     cx: 648,
     cy: 126,
     w: 152,
@@ -116,11 +116,11 @@ const CHIPS: ChipDescriptor[] = [
   },
   {
     id: 'sandbox',
-    title: 'Sandbox & EXIF',
+    title: 'Sandbox & WebView',
     shortTitle: 'SANDBOX',
-    subtitle: 'Inspetor de Mídia',
+    subtitle: 'Mídia · CSP · WebView',
     roleDescription:
-      'Barra extensões perigosas e arquivos acima do limite antes da abertura, além de remover metadados ocultos de fotos.',
+      'Barra executáveis e remove metadados EXIF de fotos; endurece a WebView Android e aplica CSP estrita contra scripts inline em produção.',
     cx: 138,
     cy: 294,
     w: 148,
@@ -129,11 +129,11 @@ const CHIPS: ChipDescriptor[] = [
   },
   {
     id: 'relay',
-    title: 'Túnel WebSocket',
-    shortTitle: 'RELAY WS',
-    subtitle: 'Rede & Entrega',
+    title: 'Túnel WS & OTA',
+    shortTitle: 'RELAY · OTA',
+    subtitle: 'Rede · ECDSA P-256',
     roleDescription:
-      'Transporta envelopes cifrados entre dispositivos via canal autenticado e canal anônimo com verificação constante de pulso.',
+      'Transporta envelopes cifrados via WebSocket autenticado/anônimo e verifica integridade SHA-256 e assinatura ECDSA nas atualizações OTA.',
     cx: 662,
     cy: 294,
     w: 148,
@@ -144,9 +144,9 @@ const CHIPS: ChipDescriptor[] = [
     id: 'vault',
     title: 'Cofre & PIN',
     shortTitle: 'VAULT PIN',
-    subtitle: 'Cofre Local .selo',
+    subtitle: 'Keystore · Anti-Força Bruta',
     roleDescription:
-      'Protege sua identidade privada, contatos e backups cifrados localmente com PIN de acesso e coação (AES-GCM + PBKDF2).',
+      'Protege chaves e conversas localmente (Android Keystore / AES-GCM) com PIN PBKDF2, espera progressiva após 5 erros, coação e auto-limpeza opcional.',
     cx: 214,
     cy: 462,
     w: 154,
@@ -155,11 +155,11 @@ const CHIPS: ChipDescriptor[] = [
   },
   {
     id: 'stealth',
-    title: 'Foto Selada & Pulso',
-    shortTitle: 'STEGO · LP1',
-    subtitle: 'PNG LSB & Tátil',
+    title: 'Pulso Tátil & Sinal',
+    shortTitle: 'PULSO · LP1',
+    subtitle: 'Pulso Tátil Cifrado',
     roleDescription:
-      'Oculta pacotes criptografados nos pixels menos significativos de PNGs sem perdas e cifra pulsos táteis e áudio ao vivo.',
+      'Cifra pulsos táteis e áudio ao vivo (SELO-LP1) com proteção ponta a ponta.',
     cx: 586,
     cy: 462,
     w: 154,
@@ -286,6 +286,22 @@ function getChipStatusTone(
       stateLabel: 'Processando agora',
     };
   }
+  if (chipId === 'vault' && auditSnapshot.pinLockoutActive) {
+    return {
+      stroke: '#F43F5E',
+      ledFill: '#FB7185',
+      glowClass: 'text-rose-400',
+      stateLabel: 'Bloqueio anti-força bruta',
+    };
+  }
+  if (chipId === 'ratchet' && (auditSnapshot.keyChangeBlockedCount ?? 0) > 0) {
+    return {
+      stroke: '#F43F5E',
+      ledFill: '#FB7185',
+      glowClass: 'text-rose-400',
+      stateLabel: 'Troca de chave travada',
+    };
+  }
   if (chipId === 'vault' && !auditSnapshot.pinEnabled) {
     return {
       stroke: '#38BDF8',
@@ -410,27 +426,42 @@ export const SeloMotorDigitalModal: React.FC<SeloMotorDigitalModalProps> = ({
       case 'core':
         return [
           `Identidade ECDH P-256: ${auditSnapshot.hasIdentity ? 'Carregada' : 'Pendente'}`,
+          `Camada pós-quântica ML-KEM-768: ${auditSnapshot.pqReady ? 'Ativa' : 'Em preparação'}`,
           `Latência WebCrypto: ${snap.lastCryptoLatencyMs ? `${snap.lastCryptoLatencyMs} ms` : 'Aguardando teste'}`,
         ];
       case 'ratchet':
         return [
-          `Contatos com sessão verificada: ${auditSnapshot.verifiedContactsCount}/${auditSnapshot.contactsCount}`,
-          'Cadeia simétrica HMAC-SHA256 + avanço DH ativo',
+          `Contatos verificados: ${auditSnapshot.verifiedContactsCount}/${auditSnapshot.contactsCount}`,
+          `Trava de troca de chave: ${
+            (auditSnapshot.keyChangeBlockedCount ?? 0) > 0
+              ? `${auditSnapshot.keyChangeBlockedCount} bloqueio(s) ativo(s)`
+              : 'Ativa (nenhuma violação)'
+          }`,
+          'Entropia híbrida PQ compatível com SELO-DR3',
         ];
       case 'sealed':
         return [
-          'Cabeçalho SELO-SS1 sem remetente visível ao relé',
+          `Envelopes PQ SELO-SS2: ${auditSnapshot.pqContactsCount ?? 0}/${auditSnapshot.contactsCount} contato(s) com chave PQ`,
+          'Cabeçalho SELO-SS1/SS2 sem remetente visível ao relé',
           'Blocos padronizados contra análise de tamanho',
         ];
       case 'sandbox':
         return [
           `Remoção automática de EXIF/metadados: ${auditSnapshot.stripMetadataEnabled ? 'Ativa' : 'Desativada'}`,
+          `WebView Android endurecida: ${auditSnapshot.webviewHardened ? 'Sim (APK nativo)' : 'Web / PWA (CSP estrita em produção)'}`,
           'Bloqueio automático de executáveis e scripts',
         ];
       case 'vault':
         return [
           `Bloqueio por PIN local: ${auditSnapshot.pinEnabled ? 'Ativo' : 'Desativado'}`,
-          'Backup .selo cifrado em AES-256-GCM + PBKDF2',
+          `Escudo anti-força bruta: ${
+            auditSnapshot.pinLockoutActive
+              ? 'Em espera progressiva agora'
+              : auditSnapshot.pinWipeOnMaxAttempts
+              ? 'Espera progressiva + auto-limpeza (10 erros)'
+              : 'Espera progressiva após 5 erros'
+          }`,
+          `Armazenamento cifrado: ${auditSnapshot.keystoreActive ? 'Android Keystore (hardware)' : 'AES-256-GCM (WebCrypto)'}`,
         ];
       case 'relay':
         return [
@@ -441,16 +472,21 @@ export const SeloMotorDigitalModal: React.FC<SeloMotorDigitalModalProps> = ({
               ? 'Conectando'
               : 'Offline'
           }`,
+          `Assinatura ECDSA de OTA: ${
+            auditSnapshot.otaSignaturePinned
+              ? 'Chave pública fixada no APK'
+              : 'SHA-256 ativo (aguardando chave ECDSA opcional)'
+          }`,
           'Canal autenticado + canal anônimo monitorados',
         ];
       case 'sentinel':
         return [
           `Ameaças bloqueadas registradas: ${snap.threatsBlockedCount}`,
-          'Proteção ativa contra replay, flood e honeypot',
+          'Proteção contra replay, flood, força bruta e troca de chave',
         ];
       case 'stealth':
         return [
-          'Esteganografia PNG LSB sem compressão destrutiva',
+          'Criptografia ponta a ponta SELO-LP1 (AES-256-GCM)',
           'Canal efêmero cifrado para pulso tátil e foto ao vivo',
         ];
     }

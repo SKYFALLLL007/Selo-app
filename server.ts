@@ -6,32 +6,8 @@ import http from 'http';
 import { createRequire } from 'module';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { GoogleGenAI } from '@google/genai';
 import type webpushTypes from 'web-push';
 import { WebSocketServer, WebSocket } from 'ws';
-
-const audioAi = new GoogleGenAI({
-  apiKey: process.env.GEMINI_API_KEY,
-  apiVersion: 'v1beta',
-  httpOptions: {
-    headers: {
-      'User-Agent': 'aistudio-build',
-    },
-  },
-});
-
-const SUPPORTED_TRANSCRIBE_MIMES: Record<string, string> = {
-  'audio/webm': 'audio/webm',
-  'audio/mp4': 'audio/mp4',
-  'audio/x-m4a': 'audio/mp4',
-  'audio/m4a': 'audio/mp4',
-  'audio/aac': 'audio/aac',
-  'audio/ogg': 'audio/ogg',
-  'audio/mpeg': 'audio/mp3',
-  'audio/mp3': 'audio/mp3',
-  'audio/wav': 'audio/wav',
-  'audio/x-wav': 'audio/wav',
-};
 
 const require = createRequire(import.meta.url);
 const webpush = require('web-push') as typeof webpushTypes;
@@ -261,6 +237,7 @@ async function startServer() {
     ext: true,
   };
   const pollTokenSecret = crypto.randomBytes(32);
+  const sentinelTokenSecret = crypto.randomBytes(32);
 
   function verifyRelayAuthProof(
     clientPublicKeyJwk: PublicKeyJwk,
@@ -330,6 +307,46 @@ async function startServer() {
         if (isSeloPeerId(item)) set.add(item);
       }
       return set;
+    } catch {
+      return null;
+    }
+  }
+
+  function issueSignedSentinelToken(peerId: string): string {
+    const payload = JSON.stringify({
+      sub: peerId,
+      scope: 'sentinel',
+      exp: Date.now() + 10 * 60 * 1000,
+    });
+    const encoded = Buffer.from(payload, 'utf8').toString('base64url');
+    const sig = crypto
+      .createHmac('sha256', sentinelTokenSecret)
+      .update(encoded)
+      .digest('base64url');
+    return `${encoded}.${sig}`;
+  }
+
+  function verifySignedSentinelToken(token: unknown): string | null {
+    if (typeof token !== 'string' || token.length < 20 || token.length > 2048) return null;
+    const dotIdx = token.indexOf('.');
+    if (dotIdx <= 0) return null;
+    const encoded = token.slice(0, dotIdx);
+    const sig = token.slice(dotIdx + 1);
+    const expectedSig = crypto
+      .createHmac('sha256', sentinelTokenSecret)
+      .update(encoded)
+      .digest('base64url');
+    if (!constantTimeEqualStr(expectedSig, sig)) return null;
+    try {
+      const parsed = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as {
+        sub?: unknown;
+        scope?: unknown;
+        exp?: unknown;
+      };
+      if (parsed.scope !== 'sentinel') return null;
+      if (typeof parsed.exp !== 'number' || parsed.exp <= Date.now()) return null;
+      if (!isSeloPeerId(parsed.sub)) return null;
+      return parsed.sub;
     } catch {
       return null;
     }
@@ -489,10 +506,50 @@ async function startServer() {
     return false;
   }
 
-  app.use((_req, res, next) => {
+  const isProdServer = process.env.NODE_ENV === 'production';
+  const cspHeaderValue = isProdServer
+    ? [
+        "default-src 'self'",
+        "script-src 'self' https://www.youtube.com https://s.ytimg.com",
+        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+        "font-src 'self' data: https://fonts.gstatic.com",
+        "img-src 'self' data: blob: https:",
+        "media-src 'self' data: blob: https:",
+        "connect-src 'self' wss: https: ws:",
+        "frame-src https://www.youtube.com https://www.youtube-nocookie.com",
+        "worker-src 'self' blob:",
+        "object-src 'none'",
+        "base-uri 'self'",
+        "form-action 'self'",
+      ].join('; ')
+    : [
+        "default-src 'self'",
+        "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://www.youtube.com https://s.ytimg.com",
+        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+        "font-src 'self' data: https://fonts.gstatic.com",
+        "img-src 'self' data: blob: https:",
+        "media-src 'self' data: blob: https:",
+        "connect-src 'self' ws: wss: http: https:",
+        "frame-src https://www.youtube.com https://www.youtube-nocookie.com",
+        "worker-src 'self' blob:",
+        "object-src 'none'",
+        "base-uri 'self'",
+        "form-action 'self'",
+      ].join('; ');
+
+  app.use((req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
     res.setHeader('Permissions-Policy', 'geolocation=(), payment=(), usb=()');
+    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
+    res.setHeader('Cross-Origin-Resource-Policy', 'same-site');
+    res.setHeader('X-DNS-Prefetch-Control', 'off');
+    res.setHeader('X-Permitted-Cross-Domain-Policies', 'none');
+    res.setHeader('Content-Security-Policy', cspHeaderValue);
+    const forwardedProto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+    if (req.secure || forwardedProto === 'https') {
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    }
     next();
   });
 
@@ -503,7 +560,7 @@ async function startServer() {
       res.setHeader('Access-Control-Allow-Origin', origin);
       res.setHeader('Vary', 'Origin');
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
     }
     if (req.method === 'OPTIONS') {
       res.status(204).end();
@@ -561,67 +618,44 @@ async function startServer() {
     next();
   });
 
-  app.get('/api/sentinel/events', rateLimitNamesCheck, (_req, res) => {
+  app.use(express.json({ limit: '64kb' }));
+
+  app.post('/api/sentinel/token', rateLimitAuth, (req, res) => {
+    const body = req.body as {
+      peerId?: unknown;
+      publicKeyJwk?: unknown;
+      nonce?: unknown;
+      proof?: unknown;
+    } | undefined;
+    if (!consumeHttpChallenge(body?.nonce)) {
+      res.status(403).json({ ok: false, error: 'Desafio criptográfico inválido ou expirado.' });
+      return;
+    }
+    if (
+      !isSeloPeerId(body?.peerId) ||
+      !isValidPublicKeyJwk(body?.publicKeyJwk) ||
+      derivePeerIdFromPublicKeyJwk(body.publicKeyJwk) !== body.peerId ||
+      !verifyRelayAuthProof(body.publicKeyJwk, body.nonce, body.peerId, body.proof)
+    ) {
+      res.status(403).json({ ok: false, error: 'Falha ao autenticar identidade para o Sentinel.' });
+      return;
+    }
+    res.json({ ok: true, token: issueSignedSentinelToken(body.peerId) });
+  });
+
+  app.get('/api/sentinel/events', rateLimitNamesCheck, (req, res) => {
+    const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization : '';
+    const token = authHeader.startsWith('Bearer ') ? authHeader.slice('Bearer '.length).trim() : '';
+    const verifiedPeerId = verifySignedSentinelToken(token);
+    if (!verifiedPeerId) {
+      res.status(401).json({ ok: false, error: 'Autenticação necessária para acessar eventos do Sentinel.' });
+      return;
+    }
     res.json({
       ok: true,
       events: serverSecurityEvents,
     });
   });
-
-  app.post('/api/audio/transcribe', rateLimitMedia, express.json({ limit: '10mb' }), async (req, res) => {
-    if (!process.env.GEMINI_API_KEY) {
-      res.status(503).json({
-        error: 'Transcrição automática indisponível neste servidor (chave de API não configurada).',
-      });
-      return;
-    }
-
-    const body = req.body as { audioBase64?: unknown; mimeType?: unknown } | undefined;
-    const rawAudio = typeof body?.audioBase64 === 'string' ? body.audioBase64.trim() : '';
-    const rawMime = typeof body?.mimeType === 'string' ? body.mimeType.split(';')[0].trim().toLowerCase() : 'audio/webm';
-    const safeMime = SUPPORTED_TRANSCRIBE_MIMES[rawMime];
-
-    if (!rawAudio || rawAudio.length < 32 || rawAudio.length > 10_000_000) {
-      res.status(400).json({ error: 'Áudio inválido ou muito grande para transcrição.' });
-      return;
-    }
-    if (!safeMime) {
-      res.status(400).json({ error: `Formato de áudio não suportado (${rawMime}).` });
-      return;
-    }
-
-    try {
-      const interaction = await audioAi.interactions.create({
-        model: 'gemini-3.5-transcribe',
-        input: [
-          {
-            type: 'audio',
-            data: rawAudio,
-            mime_type: safeMime,
-          },
-          {
-            type: 'text',
-            text: 'Transcreva fielmente em português (ou no idioma falado no áudio) o que a pessoa diz nesta mensagem de voz, com pontuação natural. Retorne apenas o texto transcrito. Se não houver fala audível, responda apenas: [Sem fala audível]',
-          },
-        ],
-        store: false,
-      });
-
-      const transcript = (interaction.output_text || '').trim();
-      res.json({
-        transcript: transcript || '[Sem fala audível]',
-      });
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Falha ao transcrever o áudio.';
-      res.status(502).json({
-        error: msg.includes('API') || msg.includes('403') || msg.includes('401')
-          ? 'Não foi possível autenticar a transcrição no servidor.'
-          : 'Não foi possível transcrever este áudio agora. Tente novamente.',
-      });
-    }
-  });
-
-  app.use(express.json({ limit: '64kb' }));
 
 
   app.get('/api/auth/challenge', rateLimitAuth, (_req, res) => {
@@ -954,6 +988,19 @@ async function startServer() {
     return cachedOtaSnapshot;
   }
 
+  function signOtaManifestPayload(payload: string): string | null {
+    const rawPem = (process.env.SELO_OTA_SIGNING_PRIVATE_KEY_PEM || '').trim();
+    if (!rawPem) return null;
+    try {
+      const normalizedPem = rawPem.replace(/\\n/g, '\n');
+      const sig = crypto.sign('sha256', Buffer.from(payload, 'utf8'), normalizedPem);
+      return sig.toString('base64');
+    } catch (err) {
+      console.warn('[OTA] Falha ao assinar manifesto com SELO_OTA_SIGNING_PRIVATE_KEY_PEM:', (err as Error).message);
+      return null;
+    }
+  }
+
   app.get('/api/ota/manifest', (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     const localVer = readLocalGradleApkVersion();
@@ -968,6 +1015,9 @@ async function startServer() {
       return;
     }
 
+    const canonicalPayload = `${localVer.versionCode}|${localVer.versionName}|${snapshot.indexSha256}|${snapshot.bundleHash}`;
+    const signature = signOtaManifestPayload(canonicalPayload);
+
     res.json({
       ok: true,
       available: true,
@@ -977,6 +1027,9 @@ async function startServer() {
       bundleHash: snapshot.bundleHash,
       totalBytes: snapshot.totalBytes,
       files: snapshot.files,
+      signed: Boolean(signature),
+      signatureAlgorithm: 'SHA256withECDSA',
+      ...(signature ? { signature } : {}),
     });
   });
 
@@ -2394,7 +2447,7 @@ async function startServer() {
           typeof msg.id !== 'string' ||
           msg.id.length > 80 ||
           typeof msg.sealedEnvelope !== 'string' ||
-          !msg.sealedEnvelope.startsWith('SELO-SS1:') ||
+          (!msg.sealedEnvelope.startsWith('SELO-SS1:') && !msg.sealedEnvelope.startsWith('SELO-SS2:')) ||
           msg.sealedEnvelope.length > 7_800_000
         ) {
           return;
@@ -3107,16 +3160,6 @@ async function startServer() {
         broadcastDiscoverablePeers();
       }
     });
-  });
-
-  app.get('/selo-codigo-fonte.zip', (_req, res) => {
-    const zipFile = path.resolve(__dirname, 'public/selo-codigo-fonte.zip');
-    if (fs.existsSync(zipFile)) {
-      res.setHeader('Content-Type', 'application/zip');
-      res.download(zipFile, 'selo-codigo-fonte.zip');
-    } else {
-      res.status(404).send('Arquivo zip não encontrado.');
-    }
   });
 
   if (process.env.NODE_ENV !== 'production') {

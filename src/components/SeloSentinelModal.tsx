@@ -12,6 +12,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { computeRelayAuthProof } from '../lib/crypto';
 import {
   seloSentinelAI,
   type LocalAuditSnapshot,
@@ -20,21 +21,62 @@ import {
   type SentinelStatus,
 } from '../lib/seloSentinelAI';
 import { buildApiUrl, isRelayServerAvailable } from '../lib/serverEndpoint';
+import type { UserIdentity } from '../types';
 
 interface SeloSentinelModalProps {
+  identity?: UserIdentity | null;
   auditSnapshot?: LocalAuditSnapshot;
   onClose: () => void;
 }
 
-export const SeloSentinelModal: React.FC<SeloSentinelModalProps> = ({ auditSnapshot, onClose }) => {
+export const SeloSentinelModal: React.FC<SeloSentinelModalProps> = ({
+  identity,
+  auditSnapshot,
+  onClose,
+}) => {
   const [status, setStatus] = useState<SentinelStatus>(seloSentinelAI.getStatus());
   const [events, setEvents] = useState<SecurityEvent[]>(seloSentinelAI.getEvents());
   const [isAuditing, setIsAuditing] = useState(false);
 
   const syncServerTelemetry = useCallback(async () => {
-    if (!isRelayServerAvailable()) return;
+    if (!isRelayServerAvailable() || !identity) return;
     try {
-      const res = await fetch(buildApiUrl('/api/sentinel/events'), { cache: 'no-store' });
+      const chRes = await fetch(buildApiUrl('/api/auth/challenge'), { cache: 'no-store' });
+      if (!chRes.ok) return;
+      const chData = (await chRes.json()) as {
+        ok?: boolean;
+        nonce?: string;
+        serverPublicKeyJwk?: UserIdentity['publicKeyJwk'];
+      };
+      if (!chData.ok || !chData.nonce || !chData.serverPublicKeyJwk) return;
+
+      const proof = await computeRelayAuthProof(
+        identity.privateKeyJwk,
+        chData.serverPublicKeyJwk,
+        chData.nonce,
+        identity.peerId
+      );
+
+      const tokRes = await fetch(buildApiUrl('/api/sentinel/token'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          peerId: identity.peerId,
+          publicKeyJwk: identity.publicKeyJwk,
+          nonce: chData.nonce,
+          proof,
+        }),
+      });
+      if (!tokRes.ok) return;
+      const tokData = (await tokRes.json()) as { ok?: boolean; token?: string };
+      if (!tokData.ok || !tokData.token) return;
+
+      const res = await fetch(buildApiUrl('/api/sentinel/events'), {
+        cache: 'no-store',
+        headers: {
+          Authorization: `Bearer ${tokData.token}`,
+        },
+      });
       if (!res.ok) return;
       const data = (await res.json()) as {
         ok?: boolean;
@@ -54,7 +96,7 @@ export const SeloSentinelModal: React.FC<SeloSentinelModalProps> = ({ auditSnaps
     } catch {
       // Offline or relay unavailable; keep local telemetry intact
     }
-  }, []);
+  }, [identity]);
 
   useEffect(() => {
     const unsub = seloSentinelAI.subscribe((newStatus) => {

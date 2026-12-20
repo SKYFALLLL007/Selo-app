@@ -9,10 +9,25 @@ export interface PinLockConfig {
   duressEnabled?: boolean;
   duressSaltB64?: string;
   duressHashB64?: string;
+  failedAttempts?: number;
+  lockedUntil?: number;
+  wipeOnMaxAttempts?: boolean;
 }
+
+export const PIN_MAX_FAILED_BEFORE_WIPE = 10;
 
 const PIN_LOCK_KEY = 'selo_pin_lock_v1';
 const PBKDF2_ITERATIONS = 100_000;
+
+export function getPinLockoutDelayMs(failedAttempts: number): number {
+  if (failedAttempts < 5) return 0;
+  if (failedAttempts === 5) return 30_000;      // 30s
+  if (failedAttempts === 6) return 60_000;      // 1m
+  if (failedAttempts === 7) return 120_000;     // 2m
+  if (failedAttempts === 8) return 300_000;     // 5m
+  if (failedAttempts === 9) return 900_000;     // 15m
+  return 1_800_000;                             // 30m
+}
 
 function bytesToB64(bytes: Uint8Array): string {
   let bin = '';
@@ -83,12 +98,23 @@ export function loadPinLockConfig(): PinLockConfig | null {
       Boolean(parsed.duressEnabled) &&
       typeof parsed.duressSaltB64 === 'string' &&
       typeof parsed.duressHashB64 === 'string';
+    const failedAttempts =
+      typeof parsed.failedAttempts === 'number' && parsed.failedAttempts > 0
+        ? Math.floor(parsed.failedAttempts)
+        : 0;
+    const lockedUntil =
+      typeof parsed.lockedUntil === 'number' && parsed.lockedUntil > 0
+        ? Math.floor(parsed.lockedUntil)
+        : 0;
     return {
       enabled: true,
       saltB64: parsed.saltB64,
       hashB64: parsed.hashB64,
       autoLockMinutes: auto,
       updatedAt: Number(parsed.updatedAt) || Date.now(),
+      failedAttempts,
+      lockedUntil,
+      wipeOnMaxAttempts: Boolean(parsed.wipeOnMaxAttempts),
       ...(hasDuress
         ? {
             duressEnabled: true,
@@ -102,9 +128,77 @@ export function loadPinLockConfig(): PinLockConfig | null {
   }
 }
 
+export function getPinSecurityStatus(): {
+  failedAttempts: number;
+  lockedUntil: number;
+  wipeOnMaxAttempts: boolean;
+  isLockedOut: boolean;
+} {
+  const cfg = loadPinLockConfig();
+  if (!cfg) {
+    return { failedAttempts: 0, lockedUntil: 0, wipeOnMaxAttempts: false, isLockedOut: false };
+  }
+  const lockedUntil = cfg.lockedUntil ?? 0;
+  return {
+    failedAttempts: cfg.failedAttempts ?? 0,
+    lockedUntil,
+    wipeOnMaxAttempts: Boolean(cfg.wipeOnMaxAttempts),
+    isLockedOut: lockedUntil > Date.now(),
+  };
+}
+
+export function recordPinFailure(): {
+  failedAttempts: number;
+  lockedUntil: number;
+  shouldWipe: boolean;
+} {
+  const cfg = loadPinLockConfig();
+  if (!cfg) {
+    return { failedAttempts: 0, lockedUntil: 0, shouldWipe: false };
+  }
+  const nextFails = (cfg.failedAttempts ?? 0) + 1;
+  const delayMs = getPinLockoutDelayMs(nextFails);
+  const lockedUntil = delayMs > 0 ? Date.now() + delayMs : 0;
+  const shouldWipe = Boolean(cfg.wipeOnMaxAttempts) && nextFails >= PIN_MAX_FAILED_BEFORE_WIPE;
+  const next: PinLockConfig = {
+    ...cfg,
+    failedAttempts: nextFails,
+    lockedUntil,
+    updatedAt: Date.now(),
+  };
+  localStorage.setItem(PIN_LOCK_KEY, JSON.stringify(next));
+  return { failedAttempts: nextFails, lockedUntil, shouldWipe };
+}
+
+export function resetPinFailures(): void {
+  const cfg = loadPinLockConfig();
+  if (!cfg) return;
+  if ((cfg.failedAttempts ?? 0) === 0 && (cfg.lockedUntil ?? 0) === 0) return;
+  const next: PinLockConfig = {
+    ...cfg,
+    failedAttempts: 0,
+    lockedUntil: 0,
+    updatedAt: Date.now(),
+  };
+  localStorage.setItem(PIN_LOCK_KEY, JSON.stringify(next));
+}
+
+export function updatePinWipeOnMaxAttempts(enabled: boolean): PinLockConfig | null {
+  const cfg = loadPinLockConfig();
+  if (!cfg) return null;
+  const next: PinLockConfig = {
+    ...cfg,
+    wipeOnMaxAttempts: enabled,
+    updatedAt: Date.now(),
+  };
+  localStorage.setItem(PIN_LOCK_KEY, JSON.stringify(next));
+  return next;
+}
+
 export async function verifyPinOutcome(pin: string): Promise<'real' | 'duress' | 'invalid'> {
   const cfg = loadPinLockConfig();
   if (!cfg) return 'real';
+  if ((cfg.lockedUntil ?? 0) > Date.now()) return 'invalid';
   if (!/^\d{4,8}$/.test(pin)) return 'invalid';
   try {
     const salt = b64ToBytes(cfg.saltB64);
@@ -151,6 +245,9 @@ export async function setupPinLock(
     hashB64: bytesToB64(hash),
     autoLockMinutes,
     updatedAt: Date.now(),
+    failedAttempts: 0,
+    lockedUntil: 0,
+    wipeOnMaxAttempts: Boolean(existing?.wipeOnMaxAttempts),
     ...(existing?.duressEnabled && existing.duressSaltB64 && existing.duressHashB64
       ? {
           duressEnabled: true,
@@ -208,6 +305,9 @@ export async function clearDuressPin(realPin: string): Promise<PinLockConfig | n
     hashB64: cfg.hashB64,
     autoLockMinutes: cfg.autoLockMinutes,
     updatedAt: Date.now(),
+    failedAttempts: cfg.failedAttempts ?? 0,
+    lockedUntil: cfg.lockedUntil ?? 0,
+    wipeOnMaxAttempts: Boolean(cfg.wipeOnMaxAttempts),
   };
   localStorage.setItem(PIN_LOCK_KEY, JSON.stringify(next));
   return next;

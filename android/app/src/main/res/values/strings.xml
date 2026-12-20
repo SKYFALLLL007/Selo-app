@@ -1,7 +1,8 @@
 <?xml version='1.0' encoding='utf-8'?>
 <resources>
-    <string name="app_name">Selo</string>
-    <string name="title_activity_main">Selo</string>
+    <string name="app_name">SeloChat</string>
+    <string name="title_activity_main">SeloChat</string>
     <string name="package_name">com.selo.messenger</string>
     <string name="custom_url_scheme">com.selo.messenger</string>
+    <string name="ota_signing_public_key_b64"></string>
 </resources>

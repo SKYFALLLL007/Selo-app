@@ -734,4 +734,38 @@ public class SeloNativeBridge {
         } catch (Throwable ignored) {
         }
     }
+
+    @JavascriptInterface
+    public boolean secureStorageAvailable() {
+        return SeloSecureStorage.isAvailable();
+    }
+
+    @JavascriptInterface
+    public String secureEncrypt(String plaintext) {
+        return SeloSecureStorage.encrypt(plaintext);
+    }
+
+    @JavascriptInterface
+    public String secureDecrypt(String envelope) {
+        return SeloSecureStorage.decrypt(envelope);
+    }
+
+    @JavascriptInterface
+    public void secureWipeKey() {
+        SeloSecureStorage.wipeKey();
+    }
+
+    @JavascriptInterface
+    public String getHardeningStatusJson() {
+        try {
+            JSONObject obj = new JSONObject();
+            obj.put("keystore", SeloSecureStorage.isAvailable());
+            obj.put("webviewHardened", true);
+            obj.put("otaSignaturePinned", SeloOtaManager.hasPinnedPublicKey(activity.getApplicationContext()));
+            obj.put("flagSecure", true);
+            return obj.toString();
+        } catch (Throwable ignored) {
+            return "{\"keystore\":false,\"webviewHardened\":true,\"otaSignaturePinned\":false,\"flagSecure\":true}";
+        }
+    }
 }

@@ -19,10 +19,10 @@ export default defineConfig(() => {
         includeAssets: ['apple-touch-icon.png', 'icon.svg'],
         manifest: {
           id: '/',
-          name: 'Selo — Mensagens Privadas',
-          short_name: 'Selo',
+          name: 'SeloChat — Mensagens Privadas',
+          short_name: 'SeloChat',
           description:
-            'Aplicativo de mensagens privadas com criptografia de ponta a ponta, adição de contatos por código ou arquivo .key e suporte offline.',
+            'Aplicativo de mensagens privadas com criptografia de ponta a ponta e suporte offline.',
           theme_color: '#0057E7',
           background_color: '#EFF4FC',
           display: 'standalone',

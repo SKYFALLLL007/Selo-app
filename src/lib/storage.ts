@@ -1,4 +1,5 @@
 import { clearAllAttachments } from './fileStore';
+import { getSecureItem, setSecureItem, wipeSecureStorage } from './secureLocalStore';
 import type { ChatMessage, Contact, PendingAliasRecord, UserIdentity } from '../types';
 
 const IDENTITY_KEY = 'selo_identity_v1';
@@ -22,7 +23,7 @@ export interface QueuedOutboxItem {
 
 export function loadIdentity(): UserIdentity | null {
   try {
-    const raw = localStorage.getItem(IDENTITY_KEY);
+    const raw = getSecureItem(IDENTITY_KEY);
     if (!raw) return null;
     return JSON.parse(raw) as UserIdentity;
   } catch {
@@ -31,12 +32,12 @@ export function loadIdentity(): UserIdentity | null {
 }
 
 export function saveIdentity(identity: UserIdentity): void {
-  localStorage.setItem(IDENTITY_KEY, JSON.stringify(identity));
+  setSecureItem(IDENTITY_KEY, JSON.stringify(identity));
 }
 
 export function loadContacts(): Contact[] {
   try {
-    const raw = localStorage.getItem(CONTACTS_KEY);
+    const raw = getSecureItem(CONTACTS_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? (parsed as Contact[]) : [];
@@ -46,32 +47,33 @@ export function loadContacts(): Contact[] {
 }
 
 export function saveContacts(contacts: Contact[]): void {
-  localStorage.setItem(CONTACTS_KEY, JSON.stringify(contacts));
+  setSecureItem(CONTACTS_KEY, JSON.stringify(contacts));
 }
 
 export function loadMessages(): ChatMessage[] {
   try {
-    const raw = localStorage.getItem(MESSAGES_KEY);
+    const raw = getSecureItem(MESSAGES_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
-    return (parsed as ChatMessage[]).map((m) =>
-      (m.transport as string) === 'acoustic'
-        ? { ...m, transport: 'offline-packet' as const }
-        : m
-    );
+    return (parsed as ChatMessage[]).map((m) => {
+      const t = m.transport as string;
+      if (t === 'acoustic') return { ...m, transport: 'offline-packet' as const };
+      if (t === 'stego-png') return { ...m, transport: 'local-network' as const };
+      return m;
+    });
   } catch {
     return [];
   }
 }
 
 export function saveMessages(messages: ChatMessage[]): void {
-  localStorage.setItem(MESSAGES_KEY, JSON.stringify(messages));
+  setSecureItem(MESSAGES_KEY, JSON.stringify(messages));
 }
 
 export function loadOutbox(): QueuedOutboxItem[] {
   try {
-    const raw = localStorage.getItem(OUTBOX_KEY);
+    const raw = getSecureItem(OUTBOX_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? (parsed as QueuedOutboxItem[]) : [];
@@ -81,12 +83,12 @@ export function loadOutbox(): QueuedOutboxItem[] {
 }
 
 export function saveOutbox(items: QueuedOutboxItem[]): void {
-  localStorage.setItem(OUTBOX_KEY, JSON.stringify(items));
+  setSecureItem(OUTBOX_KEY, JSON.stringify(items));
 }
 
 export function loadPendingOutboxHandshakes(): string[] {
   try {
-    const raw = localStorage.getItem(OUTBOX_HANDSHAKES_KEY);
+    const raw = getSecureItem(OUTBOX_HANDSHAKES_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
@@ -96,7 +98,7 @@ export function loadPendingOutboxHandshakes(): string[] {
 }
 
 export function savePendingOutboxHandshakes(peerIds: string[]): void {
-  localStorage.setItem(OUTBOX_HANDSHAKES_KEY, JSON.stringify(peerIds));
+  setSecureItem(OUTBOX_HANDSHAKES_KEY, JSON.stringify(peerIds));
 }
 
 export function loadSearchablePreference(): boolean {
@@ -115,7 +117,7 @@ export function saveSearchablePreference(searchable: boolean): void {
 
 export function loadPendingAliases(): PendingAliasRecord[] {
   try {
-    const raw = localStorage.getItem(PENDING_ALIASES_KEY);
+    const raw = getSecureItem(PENDING_ALIASES_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? (parsed as PendingAliasRecord[]) : [];
@@ -125,12 +127,12 @@ export function loadPendingAliases(): PendingAliasRecord[] {
 }
 
 export function savePendingAliases(aliases: PendingAliasRecord[]): void {
-  localStorage.setItem(PENDING_ALIASES_KEY, JSON.stringify(aliases.slice(-50)));
+  setSecureItem(PENDING_ALIASES_KEY, JSON.stringify(aliases.slice(-50)));
 }
 
 export function loadRevokedPeers(): string[] {
   try {
-    const raw = localStorage.getItem(REVOKED_PEERS_KEY);
+    const raw = getSecureItem(REVOKED_PEERS_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed)
@@ -144,13 +146,14 @@ export function loadRevokedPeers(): string[] {
 export function saveRevokedPeers(peerIds: string[]): void {
   try {
     const unique = Array.from(new Set(peerIds.filter((x) => typeof x === 'string' && x.length > 0))).slice(-200);
-    localStorage.setItem(REVOKED_PEERS_KEY, JSON.stringify(unique));
+    setSecureItem(REVOKED_PEERS_KEY, JSON.stringify(unique));
   } catch {
     // Ignore storage restriction
   }
 }
 
 export function wipeAllLocalData(): void {
+  wipeSecureStorage();
   try {
     localStorage.clear();
   } catch {

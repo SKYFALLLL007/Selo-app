@@ -2,11 +2,9 @@ import React, { useState } from 'react';
 import {
   Check,
   Copy,
-  Download,
   X,
 } from 'lucide-react';
 import { copyTextToClipboard } from '../lib/clipboard';
-import { saveBlobToDevice } from '../lib/fileDownload';
 
 interface PacketExportModalProps {
   recipientName: string;
@@ -18,41 +16,15 @@ interface PacketExportModalProps {
 export const PacketExportModal: React.FC<PacketExportModalProps> = ({
   recipientName,
   packet,
-  messageId,
   onClose,
 }) => {
   const [copied, setCopied] = useState(false);
-  const [downloaded, setDownloaded] = useState(false);
 
   const handleCopy = async () => {
     const ok = await copyTextToClipboard(packet);
     if (ok) {
       setCopied(true);
       window.setTimeout(() => setCopied(false), 2200);
-    }
-  };
-
-  const handleDownloadMsg = async () => {
-    const fileContent = JSON.stringify(
-      {
-        format: 'selo-msg-v1',
-        recipient: recipientName,
-        id: messageId,
-        createdAt: new Date().toISOString(),
-        packet,
-      },
-      null,
-      2
-    );
-    const blob = new Blob([fileContent], { type: 'application/json;charset=utf-8' });
-    const res = await saveBlobToDevice(
-      blob,
-      `mensagem-${messageId.slice(0, 8)}.msg`,
-      'application/json'
-    );
-    if (res.ok) {
-      setDownloaded(true);
-      window.setTimeout(() => setDownloaded(false), 2200);
     }
   };
 
@@ -90,14 +62,6 @@ export const PacketExportModal: React.FC<PacketExportModalProps> = ({
             >
               {copied ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
               <span>{copied ? 'Pacote Copiado' : 'Copiar Pacote'}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => void handleDownloadMsg()}
-              className="min-h-[44px] flex items-center justify-center gap-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-4 py-2.5 text-sm font-medium text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
-            >
-              {downloaded ? <Check className="w-4 h-4 text-emerald-600 dark:text-emerald-400" /> : <Download className="w-4 h-4" />}
-              <span>{downloaded ? 'Arquivo .msg Salvo' : 'Baixar Arquivo .msg'}</span>
             </button>
           </div>
         </div>

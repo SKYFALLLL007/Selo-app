@@ -28,9 +28,11 @@ import {
   clearDuressPin,
   clearPinLock,
   isValidPinFormat,
+  PIN_MAX_FAILED_BEFORE_WIPE,
   setupDuressPin,
   setupPinLock,
   updatePinAutoLock,
+  updatePinWipeOnMaxAttempts,
   verifyPinLock,
   type PinAutoLockMinutes,
   type PinLockConfig,
@@ -981,6 +983,40 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       </button>
                     )}
                   </div>
+                </div>
+              )}
+
+              {pinConfig && (
+                <div className="pt-3 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold text-slate-900 dark:text-white">
+                      Escudo Anti-Força Bruta
+                    </p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                      Espera progressiva persistente após 5 erros · Opcional: apagar após {PIN_MAX_FAILED_BEFORE_WIPE} tentativas
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={Boolean(pinConfig.wipeOnMaxAttempts)}
+                    onClick={() => {
+                      const updated = updatePinWipeOnMaxAttempts(!pinConfig.wipeOnMaxAttempts);
+                      if (updated) onPinConfigChange(updated);
+                    }}
+                    className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+                      pinConfig.wipeOnMaxAttempts
+                        ? 'bg-red-600'
+                        : 'bg-slate-300 dark:bg-slate-700'
+                    }`}
+                    title={`Apagar dados locais após ${PIN_MAX_FAILED_BEFORE_WIPE} erros seguidos`}
+                  >
+                    <span
+                      className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${
+                        pinConfig.wipeOnMaxAttempts ? 'translate-x-6' : 'translate-x-1'
+                      }`}
+                    />
+                  </button>
                 </div>
               )}
             </div>

@@ -48,6 +48,26 @@ export const SafetyVerifyModal: React.FC<SafetyVerifyModalProps> = ({
           Compare os números e símbolos abaixo com os que aparecem no aparelho de <strong>{contact.displayName}</strong>. Se forem idênticos, a conversa está protegida contra interceptação.
         </p>
 
+        {contact.keyChangeBlocked && (
+          <div
+            role="alert"
+            className="rounded-xl border border-red-300 dark:border-red-900/70 bg-red-50 dark:bg-red-950/40 p-3.5 text-xs text-red-800 dark:text-red-200 space-y-1.5"
+          >
+            <p className="font-semibold flex items-center gap-1.5">
+              <ShieldAlert className="w-4 h-4 shrink-0" />
+              <span>Troca de chave detectada — envios pausados</span>
+            </p>
+            <p className="leading-relaxed">
+              Uma chave diferente tentou se passar por <strong>{contact.displayName}</strong>. A chave original foi mantida travada por segurança. Confirme por outro canal antes de liberar.
+            </p>
+            {contact.pendingNewKeyFingerprint && (
+              <p className="font-mono text-[11px] pt-1 border-t border-red-200/70 dark:border-red-900/50">
+                Chave nova bloqueada: {contact.pendingNewKeyFingerprint}
+              </p>
+            )}
+          </div>
+        )}
+
         <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 p-5 text-center space-y-3">
           <div className="font-mono text-2xl font-semibold tracking-wider text-slate-900 dark:text-slate-100 tabular-nums">
             {contact.safetyDigits}
