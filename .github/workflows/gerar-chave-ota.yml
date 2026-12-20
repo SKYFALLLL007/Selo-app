@@ -1,0 +1,54 @@
+name: Gerar Chave OTA ECDSA do SeloChat
+
+on:
+  workflow_dispatch:
+
+jobs:
+  generate-ota-key:
+    name: Criar Par de Chaves OTA (ECDSA P-256)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Gerar Par ECDSA P-256 e Validar Compatibilidade
+        run: |
+          mkdir -p ota-out
+
+          # 1. Gera chave privada EC P-256 em PKCS#8 PEM (aceita pelo Node.js crypto.sign)
+          openssl ecparam -name prime256v1 -genkey -noout -out ota-out/ec-raw.pem
+          openssl pkcs8 -topk8 -nocrypt -in ota-out/ec-raw.pem -out ota-out/ota-private-key-pkcs8.pem
+          rm -f ota-out/ec-raw.pem
+
+          # 2. Extrai chave publica X.509 SPKI em DER Base64 (aceita pelo Android SeloOtaManager)
+          openssl pkey -in ota-out/ota-private-key-pkcs8.pem -pubout -out ota-out/ota-public-key-spki.pem
+          openssl pkey -in ota-out/ota-private-key-pkcs8.pem -pubout -outform DER | base64 -w 0 > ota-out/ota-public-key-spki-b64.txt
+
+          # 3. Versao em uma unica linha com \n escapado (facil de colar em variaveis de ambiente)
+          awk '{printf "%s\\n", $0}' ota-out/ota-private-key-pkcs8.pem > ota-out/SELO_OTA_SIGNING_PRIVATE_KEY_PEM-linha-unica.txt
+
+          # 4. Teste rapido de assinatura e verificacao SHA256withECDSA
+          printf 'selo-ota-check' > ota-out/test.txt
+          openssl dgst -sha256 -sign ota-out/ota-private-key-pkcs8.pem -out ota-out/test.sig ota-out/test.txt
+          openssl dgst -sha256 -verify ota-out/ota-public-key-spki.pem -signature ota-out/test.sig ota-out/test.txt
+          rm -f ota-out/test.txt ota-out/test.sig ota-out/ota-public-key-spki.pem
+
+          cat <<'EOF' > ota-out/COMO-USAR.txt
+          1) CHAVE PRIVADA (SECRETA - NUNCA envie no chat, no APK ou no GitHub):
+             Use o conteudo de "SELO_OTA_SIGNING_PRIVATE_KEY_PEM-linha-unica.txt"
+             (ou "ota-private-key-pkcs8.pem") na variavel secreta do servidor:
+             Nome: SELO_OTA_SIGNING_PRIVATE_KEY_PEM
+             Guarde uma copia em local seguro offline!
+
+          2) CHAVE PUBLICA (nao e secreta):
+             Copie a linha unica de "ota-public-key-spki-b64.txt" e coloque em:
+             android/app/src/main/res/values/strings.xml
+             dentro de: <string name="ota_signing_public_key_b64">AQUI</string>
+
+          3) Depois, gere e instale o novo APK pela aba Actions -> Compilar APK do Selo.
+          EOF
+
+      - name: Salvar Par de Chaves OTA (expira em 1 dia)
+        uses: actions/upload-artifact@v4
+        with:
+          name: Chave-OTA-ECDSA-SeloChat
+          path: ota-out/
+          retention-days: 1
