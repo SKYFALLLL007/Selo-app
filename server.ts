@@ -2023,9 +2023,8 @@ async function startServer() {
 
     for (const targetId of cleanTargets) {
       const authorized = isTargetAuthorized(targetId);
-      if (authorized) {
-        recentBackgroundPollTargets.set(targetId, now);
-      }
+      if (!authorized) continue;
+      recentBackgroundPollTargets.set(targetId, now);
       const sealed = pendingSealedMessages.get(targetId);
       const direct = pendingMessages.get(targetId);
       const handshakes = pendingHandshakes.get(targetId);
@@ -2033,19 +2032,17 @@ async function startServer() {
       if (direct && direct.length > 0) totalPending += direct.length;
       if (handshakes && handshakes.length > 0) totalPending += handshakes.length;
 
-      if (authorized) {
-        const queuedPulses = pendingLivePulses.get(targetId);
-        if (queuedPulses && queuedPulses.length > 0) {
-          pendingLivePulses.delete(targetId);
-          for (const pulse of queuedPulses) {
-            if (pulse.expiresAt > now) {
-              livePulses.push({
-                id: pulse.id,
-                toTargetId: pulse.toTargetId,
-                envelope: pulse.envelope,
-                timestamp: pulse.timestamp,
-              });
-            }
+      const queuedPulses = pendingLivePulses.get(targetId);
+      if (queuedPulses && queuedPulses.length > 0) {
+        pendingLivePulses.delete(targetId);
+        for (const pulse of queuedPulses) {
+          if (pulse.expiresAt > now) {
+            livePulses.push({
+              id: pulse.id,
+              toTargetId: pulse.toTargetId,
+              envelope: pulse.envelope,
+              timestamp: pulse.timestamp,
+            });
           }
         }
       }
@@ -2056,11 +2053,11 @@ async function startServer() {
         activeRingingCalls.delete(callId);
         continue;
       }
-      const matchedTarget = call.targets.find((t) => cleanSet.has(t));
+      const matchedTarget = call.targets.find((t) => cleanSet.has(t) && isTargetAuthorized(t));
       if (matchedTarget) {
         incomingCall = {
           callId: call.callId,
-          fromName: isTargetAuthorized(matchedTarget) ? call.fromName : 'Contato Selo',
+          fromName: call.fromName,
           timestamp: call.timestamp,
         };
         break;

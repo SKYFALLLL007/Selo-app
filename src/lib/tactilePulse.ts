@@ -1,3 +1,5 @@
+import { getSecureItem, removeSecureItem, setSecureItem } from './secureLocalStore';
+
 const RECIPIENT_PULSE_PHOTO_KEY = 'selo_recipient_pulse_photo_v1';
 
 interface SeloAndroidTactileBridge {
@@ -70,7 +72,7 @@ export function syncNativeLiveSignalConfig(
 
 export function loadRecipientSecretPhoto(): string {
   try {
-    return localStorage.getItem(RECIPIENT_PULSE_PHOTO_KEY) || '';
+    return getSecureItem(RECIPIENT_PULSE_PHOTO_KEY) || '';
   } catch {
     return '';
   }
@@ -79,9 +81,9 @@ export function loadRecipientSecretPhoto(): string {
 export function saveRecipientSecretPhoto(dataUrlOrB64: string): void {
   try {
     if (!dataUrlOrB64) {
-      localStorage.removeItem(RECIPIENT_PULSE_PHOTO_KEY);
+      removeSecureItem(RECIPIENT_PULSE_PHOTO_KEY);
     } else {
-      localStorage.setItem(RECIPIENT_PULSE_PHOTO_KEY, dataUrlOrB64);
+      setSecureItem(RECIPIENT_PULSE_PHOTO_KEY, dataUrlOrB64);
     }
   } catch {
     // Ignore storage restriction

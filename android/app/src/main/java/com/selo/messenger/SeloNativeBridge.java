@@ -239,11 +239,36 @@ public class SeloNativeBridge {
         }
     }
 
+    private static String sanitizeExportFilename(String rawName) {
+        if (rawName == null) return "selo-backup.selo";
+        String normalized = rawName.trim().replace('\\', '/');
+        int lastSlash = normalized.lastIndexOf('/');
+        String base = lastSlash >= 0 ? normalized.substring(lastSlash + 1) : normalized;
+        String safe = base.replaceAll("[^A-Za-z0-9._-]", "_");
+        if (safe.length() > 80) {
+            safe = safe.substring(0, 80);
+        }
+        if (safe.isEmpty() || ".".equals(safe) || "..".equals(safe) || safe.startsWith(".")) {
+            return "selo-backup.selo";
+        }
+        return safe;
+    }
+
+    private static boolean isInsideDirectory(File dir, File target) {
+        try {
+            String dirPath = dir.getCanonicalPath() + File.separator;
+            String targetPath = target.getCanonicalPath();
+            return targetPath.startsWith(dirPath);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     @JavascriptInterface
     public String saveFileToDevice(String filename, String mimeType, String base64Data) {
         try {
             byte[] bytes = android.util.Base64.decode(base64Data, android.util.Base64.DEFAULT);
-            String safeName = (filename == null || filename.trim().isEmpty()) ? "selo-backup.selo" : filename.trim();
+            String safeName = sanitizeExportFilename(filename);
             String safeMime = (mimeType != null && !mimeType.trim().isEmpty()) ? mimeType : "application/octet-stream";
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -280,6 +305,9 @@ public class SeloNativeBridge {
                 if (downloadsDir != null) {
                     if (!downloadsDir.exists()) downloadsDir.mkdirs();
                     File outFile = new File(downloadsDir, safeName);
+                    if (!isInsideDirectory(downloadsDir, outFile)) {
+                        return "{\"status\":\"error\",\"error\":\"Nome de arquivo inválido\"}";
+                    }
                     try (FileOutputStream fos = new FileOutputStream(outFile)) {
                         fos.write(bytes);
                         fos.flush();
@@ -306,7 +334,7 @@ public class SeloNativeBridge {
     public String shareFileFromDevice(String filename, String mimeType, String base64Data) {
         try {
             byte[] bytes = android.util.Base64.decode(base64Data, android.util.Base64.DEFAULT);
-            String safeName = (filename == null || filename.trim().isEmpty()) ? "selo-backup.selo" : filename.trim();
+            String safeName = sanitizeExportFilename(filename);
             shareBytesDirect(activity, safeName, mimeType, bytes);
             return "{\"status\":\"shared\"}";
         } catch (Throwable e) {
@@ -316,9 +344,13 @@ public class SeloNativeBridge {
 
     public static void shareBytesDirect(Context ctx, String filename, String mimeType, byte[] bytes) {
         try {
+            String safeName = sanitizeExportFilename(filename);
             File cacheDir = new File(ctx.getCacheDir(), "exports");
             if (!cacheDir.exists()) cacheDir.mkdirs();
-            File outFile = new File(cacheDir, filename);
+            File outFile = new File(cacheDir, safeName);
+            if (!isInsideDirectory(cacheDir, outFile)) {
+                return;
+            }
             try (FileOutputStream fos = new FileOutputStream(outFile)) {
                 fos.write(bytes);
                 fos.flush();
