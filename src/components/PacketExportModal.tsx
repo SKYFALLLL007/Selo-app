@@ -35,7 +35,7 @@ export const PacketExportModal: React.FC<PacketExportModalProps> = ({
           <div>
             <h3 className="text-lg font-semibold text-slate-900 dark:text-slate-100">Enviar Pacote Offline</h3>
             <p className="mt-0.5 text-sm text-slate-600 dark:text-slate-300">
-              Mensagem cifrada exclusivamente para <strong>{recipientName}</strong>.
+              Envelope selado exclusivamente para <strong>{recipientName}</strong> — remetente, destinatário, horário e mensagem ficam ocultos.
             </p>
           </div>
           <button
@@ -67,7 +67,11 @@ export const PacketExportModal: React.FC<PacketExportModalProps> = ({
         </div>
 
         <p className="text-xs text-slate-500 dark:text-slate-400 pt-2 border-t border-slate-100 dark:border-slate-800">
-          Criptografia ECDH P-256 · Double Ratchet · AES-256-GCM
+          {packet.startsWith('SELO-SS2:')
+            ? 'Remetente selado PQ híbrido (ML-KEM-768) · Double Ratchet · AES-256-GCM'
+            : packet.startsWith('SELO-SS1:')
+            ? 'Remetente selado · ECDH P-256 · Double Ratchet · AES-256-GCM'
+            : 'ECDH P-256 · Double Ratchet · AES-256-GCM'}
         </p>
       </div>
     </div>

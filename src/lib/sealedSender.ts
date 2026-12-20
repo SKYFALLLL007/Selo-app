@@ -63,6 +63,8 @@ async function deriveSealedKey(
   );
 }
 
+export const OFFLINE_SEALED_ROUTING_ID = 'selo-offline-packet';
+
 export interface UnsealedRelayMessage {
   id: string;
   fromPeerId: string;

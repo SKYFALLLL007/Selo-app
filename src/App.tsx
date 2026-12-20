@@ -123,7 +123,11 @@ import {
   ratchetEncryptBytes,
 } from './lib/ratchet';
 import { generatePqKeyPair } from './lib/postQuantum';
-import { sealMessageForRecipient, unsealMessageEnvelope } from './lib/sealedSender';
+import {
+  OFFLINE_SEALED_ROUTING_ID,
+  sealMessageForRecipient,
+  unsealMessageEnvelope,
+} from './lib/sealedSender';
 import {
   buildApiUrl,
   isNativeCapacitorRuntime,
@@ -3615,6 +3619,20 @@ export default function App() {
             );
           }
         } else {
+          const sealedOfflinePacket = await sealMessageForRecipient({
+            recipientPublicKeyJwk: latestContact.publicKeyJwk,
+            recipientPqPublicKeyB64: latestContact.pqPublicKeyB64,
+            recipientRoutingId: OFFLINE_SEALED_ROUTING_ID,
+            senderPeerId: effId.peerId,
+            senderPublicKeyJwk: effId.publicKeyJwk,
+            senderPqPublicKeyB64: effId.pqPublicKeyB64,
+            senderName: identity.displayName,
+            innerId: res.envelope.id,
+            iv: 'dr3',
+            ciphertext: res.rawPacket,
+            timestamp: res.envelope.ts,
+          });
+
           appendMessageIdempotent({
             id: res.envelope.id,
             contactPeerId: latestContact.peerId,
@@ -3623,13 +3641,13 @@ export default function App() {
             timestamp: res.envelope.ts,
             transport: 'offline-packet',
             status: 'local-only',
-            rawPacket: res.rawPacket,
+            rawPacket: sealedOfflinePacket,
             ratchetStep: res.stepNumber,
           });
 
           setPacketExportData({
             recipientName: latestContact.displayName,
-            packet: res.rawPacket,
+            packet: sealedOfflinePacket,
             messageId: res.envelope.id,
           });
         }
@@ -6563,6 +6581,8 @@ export default function App() {
                       !msg.isViewed;
                     const trimmedMsgText = msg.plaintext.trim();
                     const isEncryptedPacketText =
+                      trimmedMsgText.startsWith('SELO-SS2:') ||
+                      trimmedMsgText.startsWith('SELO-SS1:') ||
                       trimmedMsgText.startsWith('SELO-DR3:') ||
                       trimmedMsgText.startsWith('SELO-MSG-V1:');
                     return (

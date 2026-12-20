@@ -14,6 +14,10 @@ import {
   ratchetDecryptBytes,
 } from '../lib/ratchet';
 import { decodeWirePayload } from '../lib/wirePayload';
+import {
+  OFFLINE_SEALED_ROUTING_ID,
+  unsealMessageEnvelope,
+} from '../lib/sealedSender';
 import { seloSentinelAI } from '../lib/seloSentinelAI';
 import type { ChatMessage, Contact, RatchetState, UserIdentity } from '../types';
 
@@ -101,9 +105,87 @@ export const DecryptPacketPanel: React.FC<DecryptPacketPanelProps> = ({
     }
 
     try {
-      // 1) Ratchet packet (SELO-DR3)
-      if (trimmed.startsWith('SELO-DR3:')) {
-        const env = parseRatchetTextPacket(trimmed);
+      // 1) Sealed Sender offline packet (SELO-SS2 PQ hybrid / SELO-SS1)
+      const compactNormalized = trimmed.replace(/\s+/g, '');
+      if (
+        compactNormalized.startsWith('SELO-SS2:') ||
+        compactNormalized.startsWith('SELO-SS1:')
+      ) {
+        const candidateIdentities: UserIdentity[] = [identity];
+        const seenIds = new Set<string>([identity.peerId]);
+        for (const c of contacts) {
+          if (c.myLocalIdentity && !seenIds.has(c.myLocalIdentity.peerId)) {
+            seenIds.add(c.myLocalIdentity.peerId);
+            candidateIdentities.push(c.myLocalIdentity);
+          }
+        }
+
+        let unsealed: Awaited<ReturnType<typeof unsealMessageEnvelope>> | null = null;
+        for (const candidate of candidateIdentities) {
+          try {
+            unsealed = await unsealMessageEnvelope({
+              myIdentity: candidate,
+              routingId: OFFLINE_SEALED_ROUTING_ID,
+              sealedEnvelope: compactNormalized,
+            });
+            break;
+          } catch {
+            // Try next local identity (incognito alias)
+          }
+        }
+
+        if (!unsealed) {
+          throw new Error(
+            'Não foi possível abrir o envelope selado. Ele foi cifrado para outra chave ou está adulterado.'
+          );
+        }
+        if (unsealed.iv !== 'dr3') {
+          throw new Error('Formato interno do envelope selado incompatível.');
+        }
+
+        const env = parseRatchetTextPacket(unsealed.ciphertext);
+        if (!env) {
+          throw new Error('Pacote interno SELO-DR3 inválido ou corrompido.');
+        }
+        if (env.fromPeerId !== unsealed.fromPeerId) {
+          throw new Error('Remetente interno incompatível com o envelope selado.');
+        }
+
+        const { sender, res, plaintext } = await decryptRatchetEnvelopeWithContacts(env);
+        if (
+          sender.publicKeyJwk.x !== unsealed.fromPublicKeyJwk.x ||
+          sender.publicKeyJwk.y !== unsealed.fromPublicKeyJwk.y
+        ) {
+          throw new Error('Chave pública do remetente não corresponde ao contato salvo.');
+        }
+
+        onUpdateContactRatchet(sender.peerId, res.nextRatchet);
+        onDecryptedMessage({
+          id: env.id,
+          contactPeerId: sender.peerId,
+          direction: 'incoming',
+          plaintext,
+          timestamp: unsealed.timestamp || env.ts,
+          transport: 'offline-packet',
+          status: 'received',
+          ratchetStep: res.stepNumber,
+        });
+        const sealLabel = compactNormalized.startsWith('SELO-SS2:')
+          ? 'SELO-SS2 PQ híbrido'
+          : 'SELO-SS1';
+        setRawPacket('');
+        setSuccessMsg(
+          `Mensagem de ${sender.displayName} aberta (${sealLabel} · chave única #${res.stepNumber}).`
+        );
+        if (isModal && onClose) {
+          window.setTimeout(onClose, 900);
+        }
+        return;
+      }
+
+      // 2) Ratchet packet (SELO-DR3)
+      if (compactNormalized.startsWith('SELO-DR3:')) {
+        const env = parseRatchetTextPacket(compactNormalized);
         if (!env) {
           throw new Error('Pacote SELO-DR3 inválido ou corrompido.');
         }
@@ -235,7 +317,7 @@ export const DecryptPacketPanel: React.FC<DecryptPacketPanelProps> = ({
             setRawPacket(e.target.value);
             setErrorMsg('');
           }}
-          placeholder="Cole aqui o pacote cifrado (ex: SELO-DR3:...)"
+          placeholder="Cole aqui o pacote cifrado (ex: SELO-SS2:... ou SELO-DR3:...)"
           className="w-full h-36 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 p-3.5 font-mono text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-teal-600 resize-none leading-relaxed"
           autoFocus
         />
