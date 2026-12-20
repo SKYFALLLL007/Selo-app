@@ -4,5 +4,5 @@
     <string name="title_activity_main">SeloChat</string>
     <string name="package_name">com.selo.messenger</string>
     <string name="custom_url_scheme">com.selo.messenger</string>
-    <string name="ota_signing_public_key_b64"></string>
+    <string name="ota_signing_public_key_b64">MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE3xWTWgwdZ2uaDUoMIzz0XANdLVU1yWU4BE7yaykRVWyHZCmIF0lCpK2Sx1+hStbbf0H6szbnz+Evfwc5HHD68A==</string>
 </resources>

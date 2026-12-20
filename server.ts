@@ -989,10 +989,13 @@ async function startServer() {
   }
 
   function signOtaManifestPayload(payload: string): string | null {
-    const rawPem = (process.env.SELO_OTA_SIGNING_PRIVATE_KEY_PEM || '').trim();
+    const rawPem = (process.env.SELO_OTA_SIGNING_PRIVATE_KEY_PEM || '')
+      .trim()
+      .replace(/^(['"])([\s\S]*)\1$/, '$2')
+      .trim();
     if (!rawPem) return null;
     try {
-      const normalizedPem = rawPem.replace(/\\n/g, '\n');
+      const normalizedPem = rawPem.replace(/\\r\\n/g, '\n').replace(/\\n/g, '\n').replace(/\r\n/g, '\n');
       const sig = crypto.sign('sha256', Buffer.from(payload, 'utf8'), normalizedPem);
       return sig.toString('base64');
     } catch (err) {
