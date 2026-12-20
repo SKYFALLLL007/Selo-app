@@ -988,19 +988,49 @@ async function startServer() {
     return cachedOtaSnapshot;
   }
 
-  function signOtaManifestPayload(payload: string): string | null {
-    const rawPem = (process.env.SELO_OTA_SIGNING_PRIVATE_KEY_PEM || '')
+  function normalizePemPrivateKey(raw: string): string {
+    let cleaned = raw
+      .trim()
+      .replace(/^SELO_OTA_SIGNING_PRIVATE_KEY_PEM\s*=\s*/i, '')
       .trim()
       .replace(/^(['"])([\s\S]*)\1$/, '$2')
-      .trim();
-    if (!rawPem) return null;
+      .trim()
+      .replace(/\\r\\n/g, '\n')
+      .replace(/\\n/g, '\n')
+      .replace(/\r\n/g, '\n')
+      .replace(/\r/g, '\n');
+
+    const match = cleaned.match(
+      /(-----BEGIN [A-Z0-9 ]+-----)([\s\S]*?)(-----END [A-Z0-9 ]+-----)/
+    );
+    if (match) {
+      const header = match[1].trim();
+      const body = match[2].replace(/\s+/g, '');
+      const footer = match[3].trim();
+      const wrapped = body.match(/.{1,64}/g)?.join('\n') || body;
+      cleaned = `${header}\n${wrapped}\n${footer}\n`;
+    }
+    return cleaned;
+  }
+
+  function signOtaManifestPayload(payload: string): {
+    signature: string | null;
+    status: 'signed' | 'missing_env' | 'invalid_key';
+  } {
+    const rawPem = (process.env.SELO_OTA_SIGNING_PRIVATE_KEY_PEM || '').trim();
+    if (!rawPem) {
+      return { signature: null, status: 'missing_env' };
+    }
     try {
-      const normalizedPem = rawPem.replace(/\\r\\n/g, '\n').replace(/\\n/g, '\n').replace(/\r\n/g, '\n');
+      const normalizedPem = normalizePemPrivateKey(rawPem);
       const sig = crypto.sign('sha256', Buffer.from(payload, 'utf8'), normalizedPem);
-      return sig.toString('base64');
+      return { signature: sig.toString('base64'), status: 'signed' };
     } catch (err) {
-      console.warn('[OTA] Falha ao assinar manifesto com SELO_OTA_SIGNING_PRIVATE_KEY_PEM:', (err as Error).message);
-      return null;
+      console.warn(
+        '[OTA] Falha ao assinar manifesto com SELO_OTA_SIGNING_PRIVATE_KEY_PEM:',
+        (err as Error).message
+      );
+      return { signature: null, status: 'invalid_key' };
     }
   }
 
@@ -1019,7 +1049,7 @@ async function startServer() {
     }
 
     const canonicalPayload = `${localVer.versionCode}|${localVer.versionName}|${snapshot.indexSha256}|${snapshot.bundleHash}`;
-    const signature = signOtaManifestPayload(canonicalPayload);
+    const { signature, status: signingStatus } = signOtaManifestPayload(canonicalPayload);
 
     res.json({
       ok: true,
@@ -1031,6 +1061,7 @@ async function startServer() {
       totalBytes: snapshot.totalBytes,
       files: snapshot.files,
       signed: Boolean(signature),
+      signingStatus,
       signatureAlgorithm: 'SHA256withECDSA',
       ...(signature ? { signature } : {}),
     });
