@@ -413,6 +413,14 @@ export default function App() {
   const [callDurationSec, setCallDurationSec] = useState(0);
   const [isSpeakerOn, setIsSpeakerOn] = useState(false);
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
+  const [unreadDividerByPeer, setUnreadDividerByPeer] = useState<{
+    peerId: string;
+    firstUnreadId: string;
+    count: number;
+  } | null>(null);
+  const lastVisitedChatKeyRef = useRef<string>('');
+  const wasChatHiddenRef = useRef<boolean>(false);
+  const unreadDividerRef = useRef<HTMLDivElement>(null);
 
   const isOnline = useOnlineStatus();
   const threadEndRef = useRef<HTMLDivElement>(null);
@@ -3355,35 +3363,51 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (
-      !identity ||
-      !selectedPeerId ||
-      isAppLocked ||
-      activeView !== 'chats' ||
-      connectionState !== 'connected'
-    ) {
+    if (!identity || !selectedPeerId || isAppLocked || activeView !== 'chats') {
+      lastVisitedChatKeyRef.current = '';
+      wasChatHiddenRef.current = false;
+      setUnreadDividerByPeer((prev) => (prev ? null : prev));
       return;
     }
-    if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+    if (typeof document !== 'undefined' && document.visibilityState !== 'visible') {
+      wasChatHiddenRef.current = true;
+      return;
+    }
 
-    const unreadIncoming = messages.filter(
+    const visitKey = `${selectedPeerId}|${activeView}`;
+    const enteredVisit =
+      lastVisitedChatKeyRef.current !== visitKey || wasChatHiddenRef.current;
+    const switchedPeer = lastVisitedChatKeyRef.current !== visitKey;
+    lastVisitedChatKeyRef.current = visitKey;
+    wasChatHiddenRef.current = false;
+
+    const localUnreadIncoming = messages.filter(
       (m) =>
         m.contactPeerId === selectedPeerId &&
         m.direction === 'incoming' &&
-        m.transport === 'local-network' &&
-        m.status === 'received' &&
-        !sentReadIdsRef.current.has(m.id)
+        m.status === 'received'
     );
-    if (unreadIncoming.length === 0) return;
 
-    const unreadIds = unreadIncoming.map((m) => m.id).slice(-50);
-    unreadIds.forEach((id) => sentReadIdsRef.current.add(id));
-    const idSet = new Set(unreadIds);
+    if (enteredVisit) {
+      if (localUnreadIncoming.length > 0) {
+        const orderedUnread = [...localUnreadIncoming].sort((a, b) => a.timestamp - b.timestamp);
+        setUnreadDividerByPeer({
+          peerId: selectedPeerId,
+          firstUnreadId: orderedUnread[0].id,
+          count: orderedUnread.length,
+        });
+      } else if (switchedPeer) {
+        setUnreadDividerByPeer(null);
+      }
+    }
 
+    if (localUnreadIncoming.length === 0) return;
+
+    const localIdSet = new Set(localUnreadIncoming.map((m) => m.id));
     setMessages((prev) => {
       let changed = false;
       const next = prev.map((m) => {
-        if (m.direction === 'incoming' && idSet.has(m.id) && m.status !== 'read') {
+        if (m.direction === 'incoming' && localIdSet.has(m.id) && m.status !== 'read') {
           changed = true;
           return { ...m, status: 'read' as const };
         }
@@ -3392,6 +3416,16 @@ export default function App() {
       if (changed) saveMessages(next);
       return changed ? next : prev;
     });
+
+    if (connectionState !== 'connected') return;
+
+    const networkUnreadIds = localUnreadIncoming
+      .filter((m) => m.transport === 'local-network' && !sentReadIdsRef.current.has(m.id))
+      .map((m) => m.id)
+      .slice(-50);
+    if (networkUnreadIds.length === 0) return;
+
+    networkUnreadIds.forEach((id) => sentReadIdsRef.current.add(id));
 
     const targetPeerId = selectedPeerId;
     const contact = contactsRef.current.find((c) => c.peerId === targetPeerId);
@@ -3402,14 +3436,14 @@ export default function App() {
         const latest = contactsRef.current.find((c) => c.peerId === targetPeerId);
         const myId = identityRef.current;
         if (!latest || !myId) {
-          unreadIds.forEach((id) => sentReadIdsRef.current.delete(id));
+          networkUnreadIds.forEach((id) => sentReadIdsRef.current.delete(id));
           return;
         }
         const effId = latest.myLocalIdentity || myId;
         const wireBytes = padWirePayload(
           encodeControlWirePayload({
             action: 'messages-read',
-            messageIds: unreadIds,
+            messageIds: networkUnreadIds,
             sentAt: Date.now(),
           })
         );
@@ -3417,7 +3451,7 @@ export default function App() {
         updateContactRatchet(latest.peerId, res.nextRatchet);
         await deliverRatchetPayload(latest, res.rawPacket, res.envelope.id, res.envelope.ts, false);
       } catch {
-        unreadIds.forEach((id) => sentReadIdsRef.current.delete(id));
+        networkUnreadIds.forEach((id) => sentReadIdsRef.current.delete(id));
       }
     });
   }, [
@@ -3515,8 +3549,23 @@ export default function App() {
     };
 
     if (enteredChat) {
-      shouldAutoScrollRef.current = true;
-      scrollThreadToBottom('auto');
+      window.requestAnimationFrame(() => {
+        window.requestAnimationFrame(() => {
+          const container = threadScrollContainerRef.current;
+          const divider = unreadDividerRef.current;
+          if (container && divider) {
+            const dividerTop = Math.max(0, divider.offsetTop - 20);
+            const bottomTop = Math.max(0, container.scrollHeight - container.clientHeight);
+            if (bottomTop - dividerTop > 80) {
+              shouldAutoScrollRef.current = false;
+              container.scrollTop = dividerTop;
+              return;
+            }
+          }
+          shouldAutoScrollRef.current = true;
+          scrollThreadToBottom('auto');
+        });
+      });
     } else if (hasNewMessage) {
       const lastMsg = activeThread[activeThread.length - 1];
       if (lastMsg?.direction === 'outgoing' || shouldAutoScrollRef.current) {
@@ -3570,6 +3619,18 @@ export default function App() {
         c.peerId.toLowerCase().includes(q)
     );
   }, [contacts, searchQuery]);
+
+  const { unreadByPeer, totalUnreadCount } = useMemo(() => {
+    const counts: Record<string, number> = {};
+    let total = 0;
+    for (const m of messages) {
+      if (m.direction === 'incoming' && m.status === 'received') {
+        counts[m.contactPeerId] = (counts[m.contactPeerId] || 0) + 1;
+        total += 1;
+      }
+    }
+    return { unreadByPeer: counts, totalUnreadCount: total };
+  }, [messages]);
 
   useEffect(() => {
     if (identity) return;
@@ -3648,6 +3709,7 @@ export default function App() {
 
     const text = draftText.trim();
     setComposerError('');
+    setUnreadDividerByPeer(null);
     setSending(true);
     setDraftText('');
     try {
@@ -5572,13 +5634,24 @@ export default function App() {
           <button
             type="button"
             onClick={() => setActiveView('chats')}
-            className={`py-4 border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+            className={`py-4 border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center gap-1.5 ${
               activeView === 'chats'
                 ? 'border-teal-700 dark:border-teal-400 text-slate-900 dark:text-slate-100'
                 : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
             }`}
           >
-            Conversas
+            <span>Conversas</span>
+            {totalUnreadCount + pendingRequests.length > 0 && (
+              <span
+                className={`min-w-5 h-5 px-1.5 rounded-full text-[11px] font-bold text-white inline-flex items-center justify-center tabular-nums ${
+                  pendingRequests.length > 0 ? 'bg-red-600' : 'bg-teal-600 dark:bg-teal-500'
+                }`}
+              >
+                {totalUnreadCount + pendingRequests.length > 99
+                  ? '99+'
+                  : totalUnreadCount + pendingRequests.length}
+              </span>
+            )}
           </button>
           <button
             type="button"
@@ -6006,9 +6079,14 @@ export default function App() {
                 const isPulseChecked = selectedPeerIdsForPulse.includes(contact.peerId);
                 const contactMsgs = messages.filter((m) => m.contactPeerId === contact.peerId);
                 const lastMsg = contactMsgs[contactMsgs.length - 1];
+                const unreadCount = unreadByPeer[contact.peerId] || 0;
                 const isPeerOnline =
                   connectionState === 'connected' &&
                   Boolean(onlinePeers[contact.peerId] || (contact.theirAliasId && onlinePeers[contact.theirAliasId]));
+                const previewText = lastMsg
+                  ? lastMsg.plaintext.trim() ||
+                    (lastMsg.attachment ? lastMsg.attachment.name || 'Arquivo recebido' : '')
+                  : '';
                 return (
                   <button
                     key={contact.peerId}
@@ -6032,6 +6110,8 @@ export default function App() {
                         ? 'bg-teal-50/70 dark:bg-teal-950/50'
                         : isPulseChecked
                         ? 'bg-teal-50/40 dark:bg-teal-950/30'
+                        : unreadCount > 0
+                        ? 'bg-teal-50/35 dark:bg-teal-950/20 hover:bg-teal-50/60 dark:hover:bg-teal-950/35'
                         : 'hover:bg-slate-50 dark:hover:bg-slate-800/60'
                     }`}
                   >
@@ -6078,31 +6158,53 @@ export default function App() {
                         <span className="text-base font-semibold text-slate-900 dark:text-slate-100 truncate">
                           {contact.displayName}
                         </span>
-                        <span className="text-xs text-slate-400 dark:text-slate-500 tabular-nums shrink-0">
+                        <span
+                          className={`text-xs tabular-nums shrink-0 ${
+                            unreadCount > 0
+                              ? 'font-semibold text-teal-700 dark:text-teal-400'
+                              : 'text-slate-400 dark:text-slate-500'
+                          }`}
+                        >
                           {lastMsg ? formatTime(lastMsg.timestamp) : formatTime(contact.addedAt)}
                         </span>
                       </div>
-                      <p className="text-sm text-slate-500 dark:text-slate-400 truncate mt-0.5">
-                        {lastMsg ? (
-                          lastMsg.plaintext
-                        ) : !contact.verified ? (
-                          <>
-                            <span className="font-semibold text-red-600 dark:text-red-400">
-                              Verificar
-                            </span>
-                            <span> · {sourceLabel(contact.source)}</span>
-                          </>
-                        ) : isPeerOnline ? (
-                          'Online agora · Pronto para conversar'
-                        ) : (
-                          <>
-                            <span className="font-medium text-teal-700 dark:text-teal-400">
-                              Verificado
-                            </span>
-                            <span> · {sourceLabel(contact.source)}</span>
-                          </>
+                      <div className="flex items-center justify-between gap-2 mt-0.5">
+                        <p
+                          className={`text-sm truncate ${
+                            unreadCount > 0
+                              ? 'font-medium text-slate-900 dark:text-slate-100'
+                              : 'text-slate-500 dark:text-slate-400'
+                          }`}
+                        >
+                          {lastMsg ? (
+                            previewText
+                          ) : !contact.verified ? (
+                            <>
+                              <span className="font-semibold text-red-600 dark:text-red-400">
+                                Verificar
+                              </span>
+                              <span> · {sourceLabel(contact.source)}</span>
+                            </>
+                          ) : isPeerOnline ? (
+                            'Online agora · Pronto para conversar'
+                          ) : (
+                            <>
+                              <span className="font-medium text-teal-700 dark:text-teal-400">
+                                Verificado
+                              </span>
+                              <span> · {sourceLabel(contact.source)}</span>
+                            </>
+                          )}
+                        </p>
+                        {unreadCount > 0 && (
+                          <span
+                            aria-label={`${unreadCount} ${unreadCount === 1 ? 'mensagem não lida' : 'mensagens não lidas'}`}
+                            className="min-w-[22px] h-[22px] px-1.5 rounded-full bg-teal-600 dark:bg-teal-500 text-white text-[11px] font-bold flex items-center justify-center tabular-nums shrink-0 shadow-xs"
+                          >
+                            {unreadCount > 99 ? '99+' : unreadCount}
+                          </span>
                         )}
-                      </p>
+                      </div>
                     </div>
                     <ChevronRight className="w-4 h-4 text-slate-300 dark:text-slate-600 shrink-0" />
                   </button>
@@ -6719,11 +6821,29 @@ export default function App() {
                       isOutgoing &&
                       isPlainTextMessage &&
                       (trimmedMsgText.length > 90 || trimmedMsgText.includes('\n'));
+                    const showUnreadDividerHere =
+                      unreadDividerByPeer?.peerId === selectedPeerId &&
+                      unreadDividerByPeer.firstUnreadId === msg.id;
                     return (
-                      <div
-                        key={msg.id}
-                        className={`w-full flex flex-col ${isOutgoing ? 'items-end' : 'items-start'}`}
-                      >
+                      <React.Fragment key={msg.id}>
+                        {showUnreadDividerHere && (
+                          <div
+                            ref={unreadDividerRef}
+                            className="w-full my-1.5 flex items-center gap-2.5 select-none"
+                            aria-label="Novas mensagens"
+                          >
+                            <div className="flex-1 h-px bg-teal-600/35 dark:bg-teal-400/35" />
+                            <span className="px-3 py-0.5 rounded-full bg-teal-50 dark:bg-teal-950/80 border border-teal-200 dark:border-teal-800/80 text-[11px] font-semibold text-teal-800 dark:text-teal-300 tracking-wide">
+                              {unreadDividerByPeer.count === 1
+                                ? '1 nova mensagem'
+                                : `${unreadDividerByPeer.count} novas mensagens`}
+                            </span>
+                            <div className="flex-1 h-px bg-teal-600/35 dark:bg-teal-400/35" />
+                          </div>
+                        )}
+                        <div
+                          className={`w-full flex flex-col ${isOutgoing ? 'items-end' : 'items-start'}`}
+                        >
                         <div
                           className={
                             isRegularAudioBubble || isRegularImageBubble
@@ -6916,7 +7036,8 @@ export default function App() {
                             </button>
                           )}
                         </div>
-                      </div>
+                        </div>
+                      </React.Fragment>
                     );
                   })}
                   <div ref={threadEndRef} className="h-px shrink-0" aria-hidden="true" />
@@ -7103,9 +7224,15 @@ export default function App() {
         >
           <span className="relative inline-flex">
             <MessageSquareLock className="w-5 h-5" />
-            {pendingRequests.length > 0 && (
-              <span className="absolute -top-1 -right-2 h-4 min-w-4 px-1 rounded-full bg-red-600 text-[10px] font-bold text-white flex items-center justify-center tabular-nums">
-                {pendingRequests.length}
+            {totalUnreadCount + pendingRequests.length > 0 && (
+              <span
+                className={`absolute -top-1 -right-2 h-4 min-w-4 px-1 rounded-full text-[10px] font-bold text-white flex items-center justify-center tabular-nums ${
+                  pendingRequests.length > 0 ? 'bg-red-600' : 'bg-teal-600 dark:bg-teal-500'
+                }`}
+              >
+                {totalUnreadCount + pendingRequests.length > 99
+                  ? '99+'
+                  : totalUnreadCount + pendingRequests.length}
               </span>
             )}
           </span>
@@ -7189,12 +7316,17 @@ export default function App() {
             {filteredContacts.map((contact) => {
               const contactMsgs = messages.filter((m) => m.contactPeerId === contact.peerId);
               const lastMsg = contactMsgs[contactMsgs.length - 1];
+              const unreadCount = unreadByPeer[contact.peerId] || 0;
               const isPeerOnline =
                 connectionState === 'connected' &&
                 Boolean(
                   onlinePeers[contact.peerId] ||
                     (contact.theirAliasId && onlinePeers[contact.theirAliasId])
                 );
+              const previewText = lastMsg
+                ? lastMsg.plaintext.trim() ||
+                  (lastMsg.attachment ? lastMsg.attachment.name || 'Arquivo recebido' : '')
+                : '';
               return (
                 <button
                   key={contact.peerId}
@@ -7204,7 +7336,11 @@ export default function App() {
                     setSelectedPeerId(contact.peerId);
                     setIsSearchOpen(false);
                   }}
-                  className="w-full text-left px-4 py-3 flex items-center gap-3 hover:bg-slate-50 dark:hover:bg-slate-900 transition-colors cursor-pointer"
+                  className={`w-full text-left px-4 py-3 flex items-center gap-3 transition-colors cursor-pointer ${
+                    unreadCount > 0
+                      ? 'bg-teal-50/35 dark:bg-teal-950/20 hover:bg-teal-50/60 dark:hover:bg-teal-950/35'
+                      : 'hover:bg-slate-50 dark:hover:bg-slate-900'
+                  }`}
                 >
                   <div className="relative shrink-0">
                     <div className="h-10 w-10 rounded-full bg-teal-700 text-white text-sm font-semibold flex items-center justify-center">
@@ -7215,12 +7351,36 @@ export default function App() {
                     )}
                   </div>
                   <div className="min-w-0 flex-1">
-                    <p className="text-sm font-semibold text-[#1f1f1f] dark:text-[#e3e3e3] truncate">
-                      {contact.displayName}
-                    </p>
-                    <p className="text-xs text-slate-500 dark:text-slate-400 truncate mt-0.5">
-                      {lastMsg ? lastMsg.plaintext : contact.verified ? 'Verificado' : 'Verificar'}
-                    </p>
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-sm font-semibold text-[#1f1f1f] dark:text-[#e3e3e3] truncate">
+                        {contact.displayName}
+                      </p>
+                      <span
+                        className={`text-xs tabular-nums shrink-0 ${
+                          unreadCount > 0
+                            ? 'font-semibold text-teal-700 dark:text-teal-400'
+                            : 'text-slate-400 dark:text-slate-500'
+                        }`}
+                      >
+                        {lastMsg ? formatTime(lastMsg.timestamp) : formatTime(contact.addedAt)}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2 mt-0.5">
+                      <p
+                        className={`text-xs truncate ${
+                          unreadCount > 0
+                            ? 'font-medium text-slate-900 dark:text-slate-100'
+                            : 'text-slate-500 dark:text-slate-400'
+                        }`}
+                      >
+                        {lastMsg ? previewText : contact.verified ? 'Verificado' : 'Verificar'}
+                      </p>
+                      {unreadCount > 0 && (
+                        <span className="min-w-[20px] h-[20px] px-1.5 rounded-full bg-teal-600 dark:bg-teal-500 text-white text-[10px] font-bold flex items-center justify-center tabular-nums shrink-0">
+                          {unreadCount > 99 ? '99+' : unreadCount}
+                        </span>
+                      )}
+                    </div>
                   </div>
                   <ChevronRight className="w-4 h-4 text-slate-300 dark:text-slate-600 shrink-0" />
                 </button>
