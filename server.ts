@@ -235,7 +235,10 @@ async function startServer() {
     y: String(rawServerAuthPub.y || ''),
     ext: true,
   };
-  const pollTokenSecret = crypto.randomBytes(32);
+  const pollTokenSecret = crypto
+    .createHmac('sha256', vapidConfig.privateKey)
+    .update('selo-poll-token-v1')
+    .digest();
   const sentinelTokenSecret = crypto.randomBytes(32);
 
   function verifyRelayAuthProof(

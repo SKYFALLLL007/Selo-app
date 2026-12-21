@@ -22,7 +22,7 @@ const PREFS_KEY = 'selo_appearance_prefs_v1';
 
 const DEFAULT_PREFS: AppearancePreferences = {
   theme: 'light',
-  fontScale: 'normal',
+  fontScale: 'large',
   antiScreenshot: true,
   stripMetadata: true,
   voiceMask: 'off',
@@ -57,10 +57,7 @@ export function loadAppearancePreferences(): AppearancePreferences {
       parsed.livePhotoSourcePrivacy === 'secret-only' ? 'secret-only' : 'both';
     return {
       theme: parsed.theme === 'dark' ? 'dark' : 'light',
-      fontScale:
-        parsed.fontScale === 'large' || parsed.fontScale === 'xlarge'
-          ? 'large'
-          : 'normal',
+      fontScale: 'large',
       antiScreenshot: parsed.antiScreenshot !== false,
       stripMetadata: parsed.stripMetadata !== false,
       voiceMask: validVoiceMask,
@@ -76,7 +73,7 @@ export function loadAppearancePreferences(): AppearancePreferences {
 
 export function saveAppearancePreferences(prefs: AppearancePreferences): void {
   try {
-    localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
+    localStorage.setItem(PREFS_KEY, JSON.stringify({ ...prefs, fontScale: 'large' }));
   } catch {
     // Ignore storage quota errors
   }
@@ -116,6 +113,5 @@ export function applyAppearancePreferences(prefs: AppearancePreferences): void {
     root.classList.remove('selo-anti-screenshot');
   }
 
-  const rootPx = prefs.fontScale === 'large' ? '20px' : '16px';
-  root.style.fontSize = rootPx;
+  root.style.fontSize = '20px';
 }

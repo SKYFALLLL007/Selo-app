@@ -19,7 +19,6 @@ import {
   Smartphone,
   Sun,
   Trash2,
-  Type,
   UserX,
   Waves,
   X,
@@ -41,7 +40,6 @@ import type {
   AppearancePreferences,
   BackgroundLiveAudioMode,
   BackgroundLivePhotoMode,
-  FontScale,
   ThemeMode,
 } from '../lib/preferences';
 import {
@@ -147,10 +145,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   const setTheme = (theme: ThemeMode) => {
     onChangeAppearance({ ...appearance, theme });
-  };
-
-  const setFontScale = (fontScale: FontScale) => {
-    onChangeAppearance({ ...appearance, fontScale });
   };
 
   const handleSaveServerUrl = async (e: React.FormEvent) => {
@@ -327,7 +321,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               Aparência e Segurança Local
             </h3>
             <p className="mt-0.5 text-sm text-slate-600 dark:text-slate-300">
-              Ajuste o tema, o tamanho das letras e o bloqueio por PIN neste aparelho.
+              Ajuste o tema e o bloqueio por PIN neste aparelho.
             </p>
           </div>
           <button
@@ -462,36 +456,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </button>
           </div>
         </div>
-
-        {/* Font Scale */}
-        <div className="space-y-2">
-          <span className="flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-slate-100">
-            <Type className="w-4 h-4 text-teal-700 dark:text-teal-400" />
-            <span>Tamanho da Letra</span>
-          </span>
-          <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 p-1">
-            {(
-              [
-                { id: 'normal', label: 'Padrão' },
-                { id: 'large', label: 'Grande' },
-              ] as const
-            ).map((opt) => (
-              <button
-                key={opt.id}
-                type="button"
-                onClick={() => setFontScale(opt.id)}
-                className={`min-h-[42px] rounded-lg px-2.5 text-sm font-medium transition-colors cursor-pointer whitespace-nowrap ${
-                  appearance.fontScale === opt.id
-                    ? 'bg-white dark:bg-slate-950 text-slate-900 dark:text-white shadow-xs'
-                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-                }`}
-              >
-                {opt.label}
-              </button>
-            ))}
-          </div>
-        </div>
-
 
         {/* Anti-Screenshot / Screen Capture Protection */}
         <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-3.5 flex items-center justify-between gap-3">

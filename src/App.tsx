@@ -165,6 +165,7 @@ import {
   encodeTextWireBytes,
   encodeYouTubeWirePayload,
   isPreviewableImageMime,
+  isValidSafeAvatarDataUrl,
   MAX_ATTACHMENT_BYTES,
   padWirePayload,
   sanitizeFileName,
@@ -1674,6 +1675,22 @@ export default function App() {
                   contactsRef.current = next;
                   return next;
                 });
+                return;
+              }
+
+              if (ev.action === 'profile-avatar') {
+                const nextAvatar =
+                  ev.avatarDataUrl && isValidSafeAvatarDataUrl(ev.avatarDataUrl)
+                    ? ev.avatarDataUrl
+                    : undefined;
+                contactsRef.current = contactsRef.current.map((c) =>
+                  c.peerId === latestContact.peerId ? { ...c, avatarDataUrl: nextAvatar } : c
+                );
+                setContacts((prev) =>
+                  prev.map((c) =>
+                    c.peerId === latestContact.peerId ? { ...c, avatarDataUrl: nextAvatar } : c
+                  )
+                );
                 return;
               }
 
@@ -4637,11 +4654,64 @@ export default function App() {
     setDirectoryMatches([]);
   };
 
+  const sendProfileAvatarToContact = useCallback(
+    async (peerId: string, avatarDataUrl: string) => {
+      const myId = identityRef.current;
+      if (!myId) return;
+      await withPeerLock(peerId, async () => {
+        try {
+          const latestContact = contactsRef.current.find((c) => c.peerId === peerId);
+          if (!latestContact) return;
+          const wireBytes = padWirePayload(
+            encodeControlWirePayload({
+              action: 'profile-avatar',
+              avatarDataUrl,
+              sentAt: Date.now(),
+            })
+          );
+          const effId = latestContact.myLocalIdentity || myId;
+          const res = await ratchetEncryptBytes(effId, latestContact, wireBytes);
+          updateContactRatchet(latestContact.peerId, res.nextRatchet);
+          await deliverRatchetPayload(
+            latestContact,
+            res.rawPacket,
+            res.envelope.id,
+            res.envelope.ts
+          );
+        } catch (err) {
+          console.warn('Falha ao enviar foto de perfil cifrada:', err);
+        }
+      });
+    },
+    [deliverRatchetPayload, updateContactRatchet, withPeerLock]
+  );
+
+  const handleUpdateMyAvatar = useCallback(
+    (avatarDataUrl: string) => {
+      const cleanAvatar =
+        avatarDataUrl && isValidSafeAvatarDataUrl(avatarDataUrl) ? avatarDataUrl : '';
+      setIdentity((prev) => {
+        if (!prev) return prev;
+        const next: UserIdentity = cleanAvatar
+          ? { ...prev, avatarDataUrl: cleanAvatar }
+          : { ...prev, avatarDataUrl: undefined };
+        return next;
+      });
+      const verifiedPeers = contactsRef.current.filter((c) => c.verified);
+      for (const peer of verifiedPeers) {
+        void sendProfileAvatarToContact(peer.peerId, cleanAvatar);
+      }
+    },
+    [sendProfileAvatarToContact]
+  );
+
   const handleToggleVerified = (peerId: string) => {
+    let becameVerified = false;
     setContacts((prev) =>
       prev.map((c) => {
         if (c.peerId !== peerId) return c;
         const nextVerified = !c.verified;
+        if (nextVerified) becameVerified = true;
         return {
           ...c,
           verified: nextVerified,
@@ -4651,6 +4721,12 @@ export default function App() {
         };
       })
     );
+    if (becameVerified && identityRef.current?.avatarDataUrl) {
+      const myAvatar = identityRef.current.avatarDataUrl;
+      if (isValidSafeAvatarDataUrl(myAvatar)) {
+        void sendProfileAvatarToContact(peerId, myAvatar);
+      }
+    }
   };
 
   const handleSetDisappearTimer = async (durationMs: number) => {
@@ -5836,8 +5912,16 @@ export default function App() {
           <div className="p-4 border-b border-slate-200 dark:border-slate-800 space-y-3">
             <div className="flex items-center justify-between gap-2 min-w-0">
               <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                <div className="h-9 w-9 rounded-full bg-teal-700 text-white text-xs font-semibold flex items-center justify-center shrink-0">
-                  {identity.displayName.slice(0, 2).toUpperCase()}
+                <div className="h-9 w-9 rounded-full bg-teal-700 text-white text-xs font-semibold flex items-center justify-center shrink-0 overflow-hidden">
+                  {identity.avatarDataUrl && isValidSafeAvatarDataUrl(identity.avatarDataUrl) ? (
+                    <img
+                      src={identity.avatarDataUrl}
+                      alt={identity.displayName}
+                      className="h-full w-full object-cover"
+                    />
+                  ) : (
+                    identity.displayName.slice(0, 2).toUpperCase()
+                  )}
                 </div>
                 <div className="min-w-0">
                   <p className="text-base font-semibold text-slate-900 dark:text-slate-100 truncate">{identity.displayName}</p>
@@ -6173,13 +6257,23 @@ export default function App() {
                     )}
                     <div className="relative shrink-0">
                       <div
-                        className={`h-10 w-10 rounded-full text-sm font-semibold flex items-center justify-center ${
+                        className={`h-10 w-10 rounded-full text-sm font-semibold flex items-center justify-center overflow-hidden ${
                           isSelected
                             ? 'bg-teal-700 text-white'
                             : 'bg-slate-200 dark:bg-slate-800 text-slate-800 dark:text-slate-100'
                         }`}
                       >
-                        {contact.displayName.slice(0, 2).toUpperCase()}
+                        {contact.verified &&
+                        contact.avatarDataUrl &&
+                        isValidSafeAvatarDataUrl(contact.avatarDataUrl) ? (
+                          <img
+                            src={contact.avatarDataUrl}
+                            alt={contact.displayName}
+                            className="h-full w-full object-cover"
+                          />
+                        ) : (
+                          contact.displayName.slice(0, 2).toUpperCase()
+                        )}
                       </div>
                       {connectionState === 'connected' && (
                         <span
@@ -6349,6 +6443,7 @@ export default function App() {
                     setComposerError('');
                     return { ok: true };
                   }}
+                  onUpdateAvatar={handleUpdateMyAvatar}
                   onCreateDisposableAlias={handleCreateDisposableAlias}
                 />
               </div>
@@ -6441,8 +6536,18 @@ export default function App() {
                     <ArrowLeft className="w-5 h-5" />
                   </button>
                   <div className="relative shrink-0">
-                    <div className="h-9 w-9 sm:h-10 sm:w-10 rounded-full bg-teal-700 text-white text-xs sm:text-sm font-semibold flex items-center justify-center">
-                      {activeContact.displayName.slice(0, 2).toUpperCase()}
+                    <div className="h-9 w-9 sm:h-10 sm:w-10 rounded-full bg-teal-700 text-white text-xs sm:text-sm font-semibold flex items-center justify-center overflow-hidden">
+                      {activeContact.verified &&
+                      activeContact.avatarDataUrl &&
+                      isValidSafeAvatarDataUrl(activeContact.avatarDataUrl) ? (
+                        <img
+                          src={activeContact.avatarDataUrl}
+                          alt={activeContact.displayName}
+                          className="h-full w-full object-cover"
+                        />
+                      ) : (
+                        activeContact.displayName.slice(0, 2).toUpperCase()
+                      )}
                     </div>
                     {connectionState === 'connected' && (
                       <span
@@ -6865,10 +6970,6 @@ export default function App() {
                     const isPlainTextMessage =
                       !msg.attachment && !msg.youtubeShare && !isEncryptedPacketText;
                     const isIncomingFullText = !isOutgoing && isPlainTextMessage;
-                    const isLongOutgoingText =
-                      isOutgoing &&
-                      isPlainTextMessage &&
-                      (trimmedMsgText.length > 90 || trimmedMsgText.includes('\n'));
                     const showUnreadDividerHere =
                       unreadDividerByPeer?.peerId === selectedPeerId &&
                       unreadDividerByPeer.firstUnreadId === msg.id;
@@ -6897,8 +6998,8 @@ export default function App() {
                             isRegularAudioBubble || isRegularImageBubble
                               ? 'max-w-[94%] sm:max-w-[82%] selo-protected-chat'
                               : isIncomingFullText
-                              ? 'w-full px-0.5 py-0.5 text-base leading-[1.45] whitespace-pre-wrap break-words text-[#1f1f1f] dark:text-[#e3e3e3] selo-protected-chat'
-                              : `${isLongOutgoingText ? 'w-full' : 'max-w-[96%] sm:max-w-[90%]'} rounded-2xl px-3.5 py-2.5 text-base leading-[1.45] whitespace-pre-wrap break-words selo-protected-chat ${
+                              ? 'w-fit max-w-[85%] sm:max-w-[78%] px-0.5 py-0.5 text-[16px] leading-[1.35] whitespace-pre-wrap break-words text-[#1f1f1f] dark:text-[#e3e3e3] selo-protected-chat'
+                              : `w-fit max-w-[85%] sm:max-w-[78%] rounded-2xl px-2.5 py-1.5 text-[16px] leading-[1.35] whitespace-pre-wrap break-words selo-protected-chat ${
                                   isOutgoing
                                     ? 'bg-teal-700 text-slate-50 rounded-br-sm'
                                     : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-[#1f1f1f] dark:text-[#e3e3e3] rounded-bl-sm'
@@ -6958,7 +7059,7 @@ export default function App() {
                             </div>
                           ) : isEncryptedPacketText ? (
                             <div className="flex items-center justify-between gap-3">
-                              <div className="flex items-center gap-2 font-medium text-base">
+                              <div className="flex items-center gap-2 font-medium text-[16px]">
                                 <Lock
                                   className={`w-4 h-4 shrink-0 ${
                                     isOutgoing ? 'text-teal-200' : 'text-teal-700 dark:text-teal-400'
@@ -7196,7 +7297,7 @@ export default function App() {
                             : `Mensagem cifrada para ${activeContact.displayName}...`
                           : 'Pacote offline: escreva para cifrar em texto...'
                       }
-                      className="flex-1 min-h-[48px] max-h-32 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3.5 py-2.5 text-base text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:bg-white dark:focus:bg-slate-950 resize-none"
+                      className="flex-1 min-h-[48px] max-h-32 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3.5 py-2.5 text-[16px] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:bg-white dark:focus:bg-slate-950 resize-none"
                     />
                     <button
                       type="button"
@@ -7391,8 +7492,18 @@ export default function App() {
                   }`}
                 >
                   <div className="relative shrink-0">
-                    <div className="h-10 w-10 rounded-full bg-teal-700 text-white text-sm font-semibold flex items-center justify-center">
-                      {contact.displayName.slice(0, 2).toUpperCase()}
+                    <div className="h-10 w-10 rounded-full bg-teal-700 text-white text-sm font-semibold flex items-center justify-center overflow-hidden">
+                      {contact.verified &&
+                      contact.avatarDataUrl &&
+                      isValidSafeAvatarDataUrl(contact.avatarDataUrl) ? (
+                        <img
+                          src={contact.avatarDataUrl}
+                          alt={contact.displayName}
+                          className="h-full w-full object-cover"
+                        />
+                      ) : (
+                        contact.displayName.slice(0, 2).toUpperCase()
+                      )}
                     </div>
                     {isPeerOnline && (
                       <span className="absolute -bottom-0.5 -right-0.5 h-3 w-3 rounded-full bg-emerald-500 border-2 border-white dark:border-slate-950" />

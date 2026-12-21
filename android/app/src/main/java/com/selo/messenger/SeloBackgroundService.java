@@ -2,9 +2,12 @@ package com.selo.messenger;
 
 import android.app.Notification;
 import android.app.Service;
+import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.ServiceInfo;
+import android.net.ConnectivityManager;
+import android.net.Network;
 import android.os.Build;
 import android.os.IBinder;
 import java.util.concurrent.Executors;
@@ -13,6 +16,8 @@ import java.util.concurrent.TimeUnit;
 
 public class SeloBackgroundService extends Service {
     private ScheduledExecutorService scheduler;
+    private ConnectivityManager connectivityManager;
+    private ConnectivityManager.NetworkCallback networkCallback;
 
     @Override
     public void onCreate() {
@@ -32,6 +37,53 @@ public class SeloBackgroundService extends Service {
             1500L,
             TimeUnit.MILLISECONDS
         );
+        registerReconnectCallback();
+    }
+
+    private void registerReconnectCallback() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return;
+        try {
+            connectivityManager = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (connectivityManager == null) return;
+            networkCallback = new ConnectivityManager.NetworkCallback() {
+                @Override
+                public void onAvailable(Network network) {
+                    triggerImmediateCheck();
+                }
+            };
+            connectivityManager.registerDefaultNetworkCallback(networkCallback);
+        } catch (Throwable ignored) {
+            // Best-effort instant check; periodic scheduler still runs
+        }
+    }
+
+    private void triggerImmediateCheck() {
+        try {
+            ScheduledExecutorService exec = scheduler;
+            if (exec != null && !exec.isShutdown() && !SeloNativeBridge.isForegroundActive) {
+                exec.schedule(
+                    () -> {
+                        if (!SeloNativeBridge.isForegroundActive) {
+                            SeloNotificationHelper.checkPendingFromServer(getApplicationContext());
+                        }
+                    },
+                    600L,
+                    TimeUnit.MILLISECONDS
+                );
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void unregisterReconnectCallback() {
+        if (connectivityManager != null && networkCallback != null) {
+            try {
+                connectivityManager.unregisterNetworkCallback(networkCallback);
+            } catch (Throwable ignored) {
+            }
+        }
+        networkCallback = null;
+        connectivityManager = null;
     }
 
     private boolean startForegroundCompat() {
@@ -82,6 +134,7 @@ public class SeloBackgroundService extends Service {
 
     @Override
     public void onDestroy() {
+        unregisterReconnectCallback();
         if (scheduler != null) {
             scheduler.shutdownNow();
             scheduler = null;

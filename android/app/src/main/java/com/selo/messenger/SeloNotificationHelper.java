@@ -20,6 +20,9 @@ import android.media.AudioManager;
 import android.media.MediaPlayer;
 import android.os.Build;
 import android.os.PowerManager;
+import android.text.SpannableString;
+import android.text.Spanned;
+import android.text.style.ForegroundColorSpan;
 import android.util.Base64;
 import androidx.core.app.NotificationCompat;
 import androidx.core.app.NotificationManagerCompat;
@@ -45,6 +48,7 @@ public final class SeloNotificationHelper {
     public static final String KEY_POLL_TOKEN = "blind_poll_token";
     public static final String KEY_ENABLED = "blind_alerts_enabled";
     public static final String KEY_LAST_ALERT_COUNT = "last_alert_count";
+    public static final String KEY_HAS_UNREAD_ALERT = "has_unread_alert";
     public static final String KEY_LAST_WOKEN_CALL_ID = "last_woken_call_id";
     public static final String KEY_LIVE_KEYS_JSON = "live_keys_json";
     public static final String KEY_LIVE_AUDIO_MODE = "live_audio_mode";
@@ -164,21 +168,57 @@ public final class SeloNotificationHelper {
         return PendingIntent.getActivity(ctx, 0, intent, flags);
     }
 
+    private static final int ALERT_RED_COLOR = 0xFFDC2626;
+
     public static Notification buildServiceNotification(Context ctx) {
         ensureChannels(ctx);
+        boolean hasUnread = false;
+        try {
+            SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            hasUnread = prefs.getBoolean(KEY_HAS_UNREAD_ALERT, false);
+        } catch (Throwable ignored) {
+        }
+
         NotificationCompat.Builder builder = new NotificationCompat.Builder(ctx, CHANNEL_SERVICE)
             .setSmallIcon(R.drawable.ic_selo_notif)
-            .setContentTitle("Selo protegido")
-            .setContentText("Escuta ativa para mensagens e chamadas cifradas")
             .setOngoing(true)
-            .setSilent(true)
-            .setPriority(NotificationCompat.PRIORITY_MIN)
-            .setVisibility(NotificationCompat.VISIBILITY_SECRET);
+            .setSilent(true);
+
+        if (hasUnread) {
+            SpannableString redTitle = new SpannableString("Selo • Nova mensagem");
+            redTitle.setSpan(new ForegroundColorSpan(ALERT_RED_COLOR), 0, redTitle.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            SpannableString redText = new SpannableString("Você tem novas mensagens aguardando no Selo");
+            redText.setSpan(new ForegroundColorSpan(ALERT_RED_COLOR), 0, redText.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            builder
+                .setContentTitle(redTitle)
+                .setContentText(redText)
+                .setColor(ALERT_RED_COLOR)
+                .setColorized(true)
+                .setPriority(NotificationCompat.PRIORITY_LOW)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC);
+        } else {
+            builder
+                .setContentTitle("Selo protegido")
+                .setContentText("Escuta ativa para mensagens e chamadas cifradas")
+                .setPriority(NotificationCompat.PRIORITY_MIN)
+                .setVisibility(NotificationCompat.VISIBILITY_SECRET);
+        }
+
         try {
             builder.setContentIntent(createLaunchIntent(ctx));
         } catch (Throwable ignored) {
         }
         return builder.build();
+    }
+
+    public static void updateServiceNotification(Context ctx) {
+        if (ctx == null || !hasNotificationPermission(ctx)) return;
+        try {
+            SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            if (!prefs.getBoolean(KEY_ENABLED, false)) return;
+            NotificationManagerCompat.from(ctx).notify(SERVICE_NOTIF_ID, buildServiceNotification(ctx));
+        } catch (Throwable ignored) {
+        }
     }
 
     public static void wakeAppForIncomingCall(Context ctx, String callId, String fromName) {
@@ -260,6 +300,13 @@ public final class SeloNotificationHelper {
         if (ctx == null || !hasNotificationPermission(ctx)) return;
         ensureChannels(ctx);
 
+        try {
+            SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            prefs.edit().putBoolean(KEY_HAS_UNREAD_ALERT, true).apply();
+        } catch (Throwable ignored) {
+        }
+        updateServiceNotification(ctx);
+
         String safeTitle = (title == null || title.trim().isEmpty()) ? "Selo" : title.trim();
         String safeBody = (body == null || body.trim().isEmpty())
             ? "Nova atividade criptografada aguardando."
@@ -271,6 +318,7 @@ public final class SeloNotificationHelper {
                 .setContentTitle(safeTitle)
                 .setContentText(safeBody)
                 .setStyle(new NotificationCompat.BigTextStyle().bigText(safeBody))
+                .setColor(ALERT_RED_COLOR)
                 .setAutoCancel(true)
                 .setCategory(NotificationCompat.CATEGORY_MESSAGE)
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
@@ -296,10 +344,18 @@ public final class SeloNotificationHelper {
 
     public static void resetPendingBadge(Context ctx) {
         if (ctx == null) return;
+        boolean wasUnread = false;
         try {
             SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-            prefs.edit().putInt(KEY_LAST_ALERT_COUNT, 0).apply();
+            wasUnread = prefs.getBoolean(KEY_HAS_UNREAD_ALERT, false);
+            prefs.edit()
+                .putInt(KEY_LAST_ALERT_COUNT, 0)
+                .putBoolean(KEY_HAS_UNREAD_ALERT, false)
+                .apply();
         } catch (Throwable ignored) {
+        }
+        if (wasUnread) {
+            updateServiceNotification(ctx);
         }
         clearAlertNotification(ctx);
         clearIncomingCallNotification(ctx);
@@ -424,9 +480,13 @@ public final class SeloNotificationHelper {
 
             int count = resp.optInt("count", 0);
             int lastCount = prefs.getInt(KEY_LAST_ALERT_COUNT, 0);
+            boolean hasUnread = prefs.getBoolean(KEY_HAS_UNREAD_ALERT, false);
 
-            if (count > 0 && count > lastCount) {
-                prefs.edit().putInt(KEY_LAST_ALERT_COUNT, count).apply();
+            if (count > 0 && (count > lastCount || !hasUnread)) {
+                prefs.edit()
+                    .putInt(KEY_LAST_ALERT_COUNT, count)
+                    .putBoolean(KEY_HAS_UNREAD_ALERT, true)
+                    .apply();
                 String msg = count == 1
                     ? "Nova mensagem criptografada aguardando no Selo."
                     : count + " novas atividades criptografadas aguardando no Selo.";

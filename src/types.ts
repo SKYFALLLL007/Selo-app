@@ -19,6 +19,7 @@ export interface UserIdentity {
   createdAt: number;
   pqPublicKeyB64?: string;
   pqSecretKeyB64?: string;
+  avatarDataUrl?: string;
 }
 
 export type ContactSource = 'key-code' | 'key-file' | 'local-network' | 'qr' | 'directory';
@@ -74,6 +75,7 @@ export interface Contact {
   pqPublicKeyB64?: string;
   keyChangeBlocked?: boolean;
   pendingNewKeyFingerprint?: string;
+  avatarDataUrl?: string;
 }
 
 export type MessageTransport = 'local-network' | 'offline-packet';
@@ -146,6 +148,11 @@ export type ControlSyncEvent =
     }
   | {
       action: 'clear-history';
+      sentAt: number;
+    }
+  | {
+      action: 'profile-avatar';
+      avatarDataUrl: string;
       sentAt: number;
     };
 

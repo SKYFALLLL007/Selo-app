@@ -1,15 +1,17 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { Check, Copy, Edit3, KeyRound, RefreshCw, ShieldCheck, X } from 'lucide-react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Camera, Check, Copy, Edit3, KeyRound, RefreshCw, ShieldCheck, Trash2, X } from 'lucide-react';
 import {
   exportContactCode,
   exportDisposableContactCode,
   generateDisposableAlias,
 } from '../lib/crypto';
+import { compressProfileAvatar } from '../lib/avatar';
 import type { PendingAliasRecord, UserIdentity } from '../types';
 
 interface MyKeyModalProps {
   identity: UserIdentity;
   onUpdateDisplayName: (name: string) => Promise<{ ok: boolean; error?: string }>;
+  onUpdateAvatar?: (avatarDataUrl: string) => void;
   onCreateDisposableAlias?: (alias: PendingAliasRecord) => void;
   onClose?: () => void;
   isModal?: boolean;
@@ -18,6 +20,7 @@ interface MyKeyModalProps {
 export const MyKeyPanel: React.FC<MyKeyModalProps> = ({
   identity,
   onUpdateDisplayName,
+  onUpdateAvatar,
   onCreateDisposableAlias,
   onClose,
   isModal = false,
@@ -32,6 +35,25 @@ export const MyKeyPanel: React.FC<MyKeyModalProps> = ({
   const [nameInput, setNameInput] = useState(identity.displayName);
   const [savingName, setSavingName] = useState(false);
   const [nameError, setNameError] = useState('');
+  const [avatarBusy, setAvatarBusy] = useState(false);
+  const [avatarError, setAvatarError] = useState('');
+  const avatarInputRef = useRef<HTMLInputElement | null>(null);
+
+  const handleAvatarSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !onUpdateAvatar) return;
+    setAvatarError('');
+    setAvatarBusy(true);
+    try {
+      const dataUrl = await compressProfileAvatar(file);
+      onUpdateAvatar(dataUrl);
+    } catch (err) {
+      setAvatarError(err instanceof Error ? err.message : 'Falha ao carregar foto.');
+    } finally {
+      setAvatarBusy(false);
+    }
+  };
 
   const createNewDisposableAlias = useCallback(async () => {
     setGeneratingAlias(true);
@@ -163,8 +185,46 @@ export const MyKeyPanel: React.FC<MyKeyModalProps> = ({
       <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
-            <div className="h-11 w-11 rounded-full bg-teal-700 text-white font-semibold flex items-center justify-center shrink-0">
-              {identity.displayName.slice(0, 2).toUpperCase()}
+            <div className="relative shrink-0">
+              <button
+                type="button"
+                disabled={!onUpdateAvatar || avatarBusy}
+                onClick={() => avatarInputRef.current?.click()}
+                className="relative h-14 w-14 rounded-full bg-teal-700 text-white font-semibold flex items-center justify-center overflow-hidden cursor-pointer disabled:cursor-default focus:outline-none focus:ring-2 focus:ring-teal-500"
+                title={onUpdateAvatar ? 'Alterar foto de perfil' : undefined}
+                aria-label="Alterar foto de perfil"
+              >
+                {identity.avatarDataUrl ? (
+                  <img
+                    src={identity.avatarDataUrl}
+                    alt={identity.displayName}
+                    className="h-full w-full object-cover"
+                  />
+                ) : (
+                  <span className="text-lg">{identity.displayName.slice(0, 2).toUpperCase()}</span>
+                )}
+              </button>
+              {onUpdateAvatar && (
+                <>
+                  <input
+                    ref={avatarInputRef}
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp,image/*"
+                    className="hidden"
+                    onChange={(e) => void handleAvatarSelected(e)}
+                  />
+                  <button
+                    type="button"
+                    disabled={avatarBusy}
+                    onClick={() => avatarInputRef.current?.click()}
+                    className="absolute -bottom-1 -right-1 h-6 w-6 rounded-full bg-slate-900 dark:bg-teal-600 text-white flex items-center justify-center border-2 border-white dark:border-slate-900 cursor-pointer hover:bg-slate-800 dark:hover:bg-teal-500"
+                    title="Alterar foto de perfil"
+                    aria-label="Alterar foto de perfil"
+                  >
+                    <Camera className="w-3 h-3" />
+                  </button>
+                </>
+              )}
             </div>
             <div className="min-w-0">
               {editingName ? (
@@ -221,6 +281,44 @@ export const MyKeyPanel: React.FC<MyKeyModalProps> = ({
             {keyMode === 'disposable' ? `Caixa: ${shownId}` : `ID: ${shownId}`}
           </div>
         </div>
+
+        {onUpdateAvatar && (
+          <div className="mt-3 pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
+            <p className="text-xs text-slate-600 dark:text-slate-300 flex-1 min-w-[180px]">
+              Foto enviada de forma criptografada (sem metadados) apenas para seus contatos verificados.
+            </p>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={avatarBusy}
+                onClick={() => avatarInputRef.current?.click()}
+                className="min-h-[36px] inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors cursor-pointer disabled:opacity-50"
+              >
+                <Camera className="w-3.5 h-3.5" />
+                <span>{avatarBusy ? 'Salvando...' : identity.avatarDataUrl ? 'Trocar foto' : 'Adicionar foto'}</span>
+              </button>
+              {identity.avatarDataUrl && (
+                <button
+                  type="button"
+                  disabled={avatarBusy}
+                  onClick={() => {
+                    setAvatarError('');
+                    onUpdateAvatar('');
+                  }}
+                  className="min-h-[36px] inline-flex items-center gap-1 rounded-lg border border-red-200 dark:border-red-900/70 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 transition-colors cursor-pointer disabled:opacity-50"
+                  title="Remover foto de perfil"
+                  aria-label="Remover foto de perfil"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Remover</span>
+                </button>
+              )}
+            </div>
+            {avatarError && (
+              <p className="w-full text-xs font-medium text-red-600 dark:text-red-400">{avatarError}</p>
+            )}
+          </div>
+        )}
 
         {keyMode === 'disposable' && (
           <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
