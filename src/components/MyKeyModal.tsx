@@ -285,7 +285,7 @@ export const MyKeyPanel: React.FC<MyKeyModalProps> = ({
         {onUpdateAvatar && (
           <div className="mt-3 pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
             <p className="text-xs text-slate-600 dark:text-slate-300 flex-1 min-w-[180px]">
-              Foto enviada de forma criptografada (sem metadados) apenas para seus contatos verificados.
+              Foto enviada de forma criptografada (sem metadados) apenas para seus contatos.
             </p>
             <div className="flex items-center gap-2 shrink-0">
               <button

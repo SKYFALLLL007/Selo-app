@@ -242,7 +242,7 @@ function foldSearchText(raw: string): string {
     .trim();
 }
 
-type WorkspaceView = 'chats' | 'add-contact' | 'my-key' | 'decrypt';
+type WorkspaceView = 'chats' | 'add-contact' | 'my-key';
 
 function formatTime(ts: number): string {
   return new Date(ts).toLocaleTimeString('pt-BR', {
@@ -352,6 +352,7 @@ export default function App() {
   const [showVaultModal, setShowVaultModal] = useState(false);
   const [showSentinelModal, setShowSentinelModal] = useState(false);
   const [showMotorDigitalModal, setShowMotorDigitalModal] = useState(false);
+  const [showDecryptModal, setShowDecryptModal] = useState(false);
   const [viewOnceDraft, setViewOnceDraft] = useState(false);
   const [showDisappearMenu, setShowDisappearMenu] = useState(false);
   const [showChatManageMenu, setShowChatManageMenu] = useState(false);
@@ -657,6 +658,26 @@ export default function App() {
   const sendRelayHandshakeRef = useRef<
     (type: 'relay:request' | 'relay:accept', toPeerId: string) => boolean
   >(() => false);
+  const sendProfileAvatarToContactRef = useRef<
+    (peerId: string, avatarDataUrl: string, fallbackContact?: Contact) => Promise<void>
+  >(async () => {});
+  const sentAvatarKeyByPeerRef = useRef<Record<string, string>>((() => {
+    try {
+      const raw = localStorage.getItem('selo_avatar_sync_v1');
+      if (!raw) return {};
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' ? (parsed as Record<string, string>) : {};
+    } catch {
+      return {};
+    }
+  })());
+  const persistSentAvatarMap = useCallback(() => {
+    try {
+      localStorage.setItem('selo_avatar_sync_v1', JSON.stringify(sentAvatarKeyByPeerRef.current));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, []);
   const sendEncryptedMessageRef = useRef<
     (payload: {
       id: string;
@@ -861,6 +882,10 @@ export default function App() {
       unrevokePeerIds([contact.peerId, contact.theirAliasId]);
       setContacts((prev) => {
         const idx = prev.findIndex((c) => c.peerId === contact.peerId);
+        if (idx === -1 && sentAvatarKeyByPeerRef.current[contact.peerId] !== undefined) {
+          delete sentAvatarKeyByPeerRef.current[contact.peerId];
+          persistSentAvatarMap();
+        }
         const next =
           idx === -1
             ? [contact, ...prev]
@@ -918,7 +943,7 @@ export default function App() {
         setActiveView('chats');
       }
     },
-    [unrevokePeerIds]
+    [persistSentAvatarMap, unrevokePeerIds]
   );
 
   const deliverRatchetPayload = useCallback(
@@ -1124,6 +1149,13 @@ export default function App() {
             res.envelope.ts
           );
         });
+        if (myId.avatarDataUrl && isValidSafeAvatarDataUrl(myId.avatarDataUrl)) {
+          void sendProfileAvatarToContactRef.current(
+            isolatedContact.peerId,
+            myId.avatarDataUrl,
+            isolatedContact
+          );
+        }
         return;
       }
 
@@ -1131,6 +1163,9 @@ export default function App() {
         ? incomingContact
         : { ...incomingContact, myAliasId: generateDisposableMailboxId() };
       upsertContact(withBox);
+      if (myId.avatarDataUrl && isValidSafeAvatarDataUrl(myId.avatarDataUrl)) {
+        void sendProfileAvatarToContactRef.current(withBox.peerId, myId.avatarDataUrl, withBox);
+      }
     },
     [deliverRatchetPayload, updateContactRatchet, upsertContact, withPeerLock]
   );
@@ -2044,27 +2079,39 @@ export default function App() {
 
     if (req.type === 'relay:accept') {
       const existing = contactsRef.current.find((c) => c.peerId === derived.peerId);
-      upsertContact(
-        {
-          peerId: derived.peerId,
-          displayName: req.fromName,
-          publicKeyJwk: req.fromPublicKeyJwk,
-          fingerprint: derived.fingerprint,
-          safetyDigits: safety.digits,
-          safetySymbols: safety.symbols,
-          verified: existing?.verified ?? false,
-          source: 'local-network',
-          addedAt: existing?.addedAt ?? Date.now(),
-          myAliasId: existing?.myAliasId || generateDisposableMailboxId(),
-        },
-        !existing
-      );
+      const nextContact: Contact = {
+        peerId: derived.peerId,
+        displayName: req.fromName,
+        publicKeyJwk: req.fromPublicKeyJwk,
+        fingerprint: derived.fingerprint,
+        safetyDigits: safety.digits,
+        safetySymbols: safety.symbols,
+        verified: existing?.verified ?? false,
+        source: 'local-network',
+        addedAt: existing?.addedAt ?? Date.now(),
+        myAliasId: existing?.myAliasId || generateDisposableMailboxId(),
+      };
+      upsertContact(nextContact, !existing);
+      if (myId.avatarDataUrl && isValidSafeAvatarDataUrl(myId.avatarDataUrl)) {
+        void sendProfileAvatarToContactRef.current(
+          nextContact.peerId,
+          myId.avatarDataUrl,
+          existing || nextContact
+        );
+      }
       return;
     }
 
-    const exists = contactsRef.current.some((c) => c.peerId === derived.peerId);
-    if (exists) {
+    const existingContact = contactsRef.current.find((c) => c.peerId === derived.peerId);
+    if (existingContact) {
       sendRelayHandshakeRef.current('relay:accept', derived.peerId);
+      if (myId.avatarDataUrl && isValidSafeAvatarDataUrl(myId.avatarDataUrl)) {
+        void sendProfileAvatarToContactRef.current(
+          existingContact.peerId,
+          myId.avatarDataUrl,
+          existingContact
+        );
+      }
       return;
     }
 
@@ -4616,7 +4663,7 @@ export default function App() {
 
   const handleAcceptPendingRequest = async (req: PendingConnectionRequest) => {
     const derived = await derivePeerIdAndFingerprint(req.fromPublicKeyJwk);
-    upsertContact({
+    const nextContact: Contact = {
       peerId: derived.peerId,
       displayName: req.fromName,
       publicKeyJwk: req.fromPublicKeyJwk,
@@ -4627,9 +4674,14 @@ export default function App() {
       source: 'local-network',
       addedAt: Date.now(),
       myAliasId: generateDisposableMailboxId(),
-    });
+    };
+    upsertContact(nextContact);
     sendRelayHandshake('relay:accept', req.fromPeerId);
     setPendingRequests((prev) => prev.filter((p) => p.fromPeerId !== req.fromPeerId));
+    const myAvatar = identityRef.current?.avatarDataUrl;
+    if (myAvatar && isValidSafeAvatarDataUrl(myAvatar)) {
+      void sendProfileAvatarToContactRef.current(nextContact.peerId, myAvatar, nextContact);
+    }
   };
 
   const handleConnectDirectoryPeer = async (peer: DirectoryPeer) => {
@@ -4655,17 +4707,23 @@ export default function App() {
   };
 
   const sendProfileAvatarToContact = useCallback(
-    async (peerId: string, avatarDataUrl: string) => {
+    async (peerId: string, avatarDataUrl: string, fallbackContact?: Contact) => {
       const myId = identityRef.current;
       if (!myId) return;
+      const cleanAvatar =
+        avatarDataUrl && isValidSafeAvatarDataUrl(avatarDataUrl) ? avatarDataUrl : '';
+      const syncKey = cleanAvatar
+        ? `${cleanAvatar.length}:${cleanAvatar.slice(0, 24)}:${cleanAvatar.slice(-24)}`
+        : '';
       await withPeerLock(peerId, async () => {
         try {
-          const latestContact = contactsRef.current.find((c) => c.peerId === peerId);
+          const latestContact =
+            contactsRef.current.find((c) => c.peerId === peerId) || fallbackContact;
           if (!latestContact) return;
           const wireBytes = padWirePayload(
             encodeControlWirePayload({
               action: 'profile-avatar',
-              avatarDataUrl,
+              avatarDataUrl: cleanAvatar,
               sentAt: Date.now(),
             })
           );
@@ -4678,13 +4736,35 @@ export default function App() {
             res.envelope.id,
             res.envelope.ts
           );
+          sentAvatarKeyByPeerRef.current[latestContact.peerId] = syncKey;
+          persistSentAvatarMap();
         } catch (err) {
           console.warn('Falha ao enviar foto de perfil cifrada:', err);
         }
       });
     },
-    [deliverRatchetPayload, updateContactRatchet, withPeerLock]
+    [deliverRatchetPayload, persistSentAvatarMap, updateContactRatchet, withPeerLock]
   );
+
+  sendProfileAvatarToContactRef.current = sendProfileAvatarToContact;
+
+  useEffect(() => {
+    if (connectionState !== 'connected' || !identity?.avatarDataUrl) return;
+    const myAvatar = identity.avatarDataUrl;
+    if (!isValidSafeAvatarDataUrl(myAvatar)) return;
+    const currentKey = `${myAvatar.length}:${myAvatar.slice(0, 24)}:${myAvatar.slice(-24)}`;
+    for (const peer of contacts) {
+      if (sentAvatarKeyByPeerRef.current[peer.peerId] === currentKey) continue;
+      // Avoid sending unsolicited avatar to a newly invited peer who hasn't finished accepting
+      // until either they accept or we have an active ratchet/message history with them.
+      if (peer.source === 'directory' && !peer.ratchet && !peer.theirAliasId && !peer.lastMessageAt) {
+        continue;
+      }
+      sentAvatarKeyByPeerRef.current[peer.peerId] = currentKey;
+      persistSentAvatarMap();
+      void sendProfileAvatarToContact(peer.peerId, myAvatar, peer);
+    }
+  }, [connectionState, contacts, identity?.avatarDataUrl, persistSentAvatarMap, sendProfileAvatarToContact]);
 
   const handleUpdateMyAvatar = useCallback(
     (avatarDataUrl: string) => {
@@ -4697,9 +4777,8 @@ export default function App() {
           : { ...prev, avatarDataUrl: undefined };
         return next;
       });
-      const verifiedPeers = contactsRef.current.filter((c) => c.verified);
-      for (const peer of verifiedPeers) {
-        void sendProfileAvatarToContact(peer.peerId, cleanAvatar);
+      for (const peer of contactsRef.current) {
+        void sendProfileAvatarToContact(peer.peerId, cleanAvatar, peer);
       }
     },
     [sendProfileAvatarToContact]
@@ -5790,14 +5869,20 @@ export default function App() {
           </button>
           <button
             type="button"
-            onClick={() => setActiveView('decrypt')}
-            className={`py-4 border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-              activeView === 'decrypt'
+            onClick={() => setShowGamesModal(true)}
+            className={`py-4 border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center gap-1.5 ${
+              showGamesModal || gameSession?.status === 'playing'
                 ? 'border-teal-700 dark:border-teal-400 text-slate-900 dark:text-slate-100'
                 : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
             }`}
           >
-            Decifrar Mensagem
+            <Gamepad2 className="w-4 h-4 shrink-0" />
+            <span>Dama</span>
+            {pendingGameInvites.length > 0 && (
+              <span className="min-w-5 h-5 px-1.5 rounded-full bg-amber-500 text-[11px] font-bold text-slate-950 inline-flex items-center justify-center tabular-nums">
+                {pendingGameInvites.length}
+              </span>
+            )}
           </button>
         </nav>
       </header>
@@ -5932,26 +6017,17 @@ export default function App() {
               </div>
 
               <div className="flex items-center gap-1.5 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => setShowGamesModal(true)}
-                  title="Sandbox de Jogos (Damas online com chat e voz)"
-                  aria-label="Abrir Sandbox de Jogos"
-                  className={`relative h-9 w-9 inline-flex items-center justify-center rounded-xl border transition-colors cursor-pointer ${
-                    showGamesModal || gameSession?.status === 'playing'
-                      ? 'border-teal-600 bg-teal-700 text-white shadow-xs'
-                      : pendingGameInvites.length > 0
-                      ? 'border-amber-400 bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300'
-                      : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700'
-                  }`}
-                >
-                  <Gamepad2 className="w-4 h-4" />
-                  {pendingGameInvites.length > 0 && (
-                    <span className="absolute -top-1 -right-1 h-4 min-w-4 px-1 rounded-full bg-amber-500 text-[10px] font-bold text-slate-950 flex items-center justify-center tabular-nums">
-                      {pendingGameInvites.length}
-                    </span>
-                  )}
-                </button>
+                {pinConfig && (
+                  <button
+                    type="button"
+                    onClick={() => setIsAppLocked(true)}
+                    title="Bloquear Selo agora"
+                    aria-label="Bloquear Selo agora"
+                    className="h-9 w-9 inline-flex items-center justify-center rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors cursor-pointer"
+                  >
+                    <Lock className="w-4 h-4" />
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => {
@@ -6263,8 +6339,7 @@ export default function App() {
                             : 'bg-slate-200 dark:bg-slate-800 text-slate-800 dark:text-slate-100'
                         }`}
                       >
-                        {contact.verified &&
-                        contact.avatarDataUrl &&
+                        {contact.avatarDataUrl &&
                         isValidSafeAvatarDataUrl(contact.avatarDataUrl) ? (
                           <img
                             src={contact.avatarDataUrl}
@@ -6450,23 +6525,6 @@ export default function App() {
             </div>
           )}
 
-          {activeView === 'decrypt' && (
-            <div className="flex-1 overflow-y-auto p-4 sm:p-8 pb-6 md:pb-8">
-              <div className="max-w-2xl mx-auto">
-                <DecryptPacketPanel
-                  identity={identity}
-                  contacts={contacts}
-                  onUpdateContactRatchet={updateContactRatchet}
-                  onDecryptedMessage={(msg) => {
-                    appendMessageIdempotent(msg);
-                    setSelectedPeerId(msg.contactPeerId);
-                    setActiveView('chats');
-                  }}
-                />
-              </div>
-            </div>
-          )}
-
           {activeView === 'chats' && !activeContact && (
             <div className="flex-1 overflow-y-auto flex items-center justify-center p-6 sm:p-10">
               <div className="max-w-lg w-full rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 sm:p-8 space-y-6">
@@ -6498,15 +6556,8 @@ export default function App() {
                   </button>
                 </div>
 
-                <div className="pt-4 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
+                <div className="pt-4 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-center gap-2 text-xs text-slate-500 dark:text-slate-400">
                   <span>ECDH P-256 · Double Ratchet · AES-256-GCM</span>
-                  <button
-                    type="button"
-                    onClick={() => setActiveView('decrypt')}
-                    className="font-medium text-teal-700 dark:text-teal-400 hover:underline cursor-pointer"
-                  >
-                    Decifrar pacote em texto recebido →
-                  </button>
                 </div>
               </div>
             </div>
@@ -6537,8 +6588,7 @@ export default function App() {
                   </button>
                   <div className="relative shrink-0">
                     <div className="h-9 w-9 sm:h-10 sm:w-10 rounded-full bg-teal-700 text-white text-xs sm:text-sm font-semibold flex items-center justify-center overflow-hidden">
-                      {activeContact.verified &&
-                      activeContact.avatarDataUrl &&
+                      {activeContact.avatarDataUrl &&
                       isValidSafeAvatarDataUrl(activeContact.avatarDataUrl) ? (
                         <img
                           src={activeContact.avatarDataUrl}
@@ -6866,6 +6916,19 @@ export default function App() {
                           )}
 
                           <div className="my-1 border-t border-slate-200 dark:border-slate-800" />
+
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setShowChatManageMenu(false);
+                              setShowDisappearMenu(false);
+                              setShowDecryptModal(true);
+                            }}
+                            className="w-full min-h-[38px] flex items-center gap-2.5 rounded-xl px-3 py-2 text-xs sm:text-sm font-medium text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer text-left"
+                          >
+                            <LockOpen className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
+                            <span>Decifrar pacote offline</span>
+                          </button>
 
                           <button
                             type="button"
@@ -7409,13 +7472,24 @@ export default function App() {
         </button>
         <button
           type="button"
-          onClick={() => setActiveView('decrypt')}
-          className={`min-h-[44px] flex flex-col items-center justify-center gap-0.5 cursor-pointer ${
-            activeView === 'decrypt' ? 'text-teal-700 dark:text-teal-400' : 'text-slate-500 dark:text-slate-400'
+          onClick={() => setShowGamesModal(true)}
+          className={`relative min-h-[44px] flex flex-col items-center justify-center gap-0.5 cursor-pointer ${
+            showGamesModal || gameSession?.status === 'playing'
+              ? 'text-teal-700 dark:text-teal-400'
+              : pendingGameInvites.length > 0
+              ? 'text-amber-600 dark:text-amber-400'
+              : 'text-slate-500 dark:text-slate-400'
           }`}
         >
-          <LockOpen className="w-5 h-5" />
-          <span className="text-[11px] font-medium">Decifrar</span>
+          <span className="relative inline-flex">
+            <Gamepad2 className="w-5 h-5" />
+            {pendingGameInvites.length > 0 && (
+              <span className="absolute -top-1 -right-2 h-4 min-w-4 px-1 rounded-full bg-amber-500 text-[10px] font-bold text-slate-950 flex items-center justify-center tabular-nums">
+                {pendingGameInvites.length}
+              </span>
+            )}
+          </span>
+          <span className="text-[11px] font-medium">Dama</span>
         </button>
       </nav>
       )}
@@ -7493,8 +7567,7 @@ export default function App() {
                 >
                   <div className="relative shrink-0">
                     <div className="h-10 w-10 rounded-full bg-teal-700 text-white text-sm font-semibold flex items-center justify-center overflow-hidden">
-                      {contact.verified &&
-                      contact.avatarDataUrl &&
+                      {contact.avatarDataUrl &&
                       isValidSafeAvatarDataUrl(contact.avatarDataUrl) ? (
                         <img
                           src={contact.avatarDataUrl}
@@ -7716,6 +7789,25 @@ export default function App() {
           onSilentUnlink={handleSilentUnlinkContact}
           onClose={() => setManageModalState(null)}
         />
+      )}
+
+      {showDecryptModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-0 sm:p-4">
+          <div className="w-full max-w-none sm:max-w-2xl h-dvh sm:h-auto sm:max-h-[92dvh] rounded-none sm:rounded-2xl border-0 sm:border sm:border-slate-200 dark:sm:border-slate-800 bg-white dark:bg-slate-900 px-3 py-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] sm:p-6 shadow-xl overflow-y-auto">
+            <DecryptPacketPanel
+              identity={identity}
+              contacts={contacts}
+              onUpdateContactRatchet={updateContactRatchet}
+              onDecryptedMessage={(msg) => {
+                appendMessageIdempotent(msg);
+                setSelectedPeerId(msg.contactPeerId);
+                setActiveView('chats');
+              }}
+              isModal
+              onClose={() => setShowDecryptModal(false)}
+            />
+          </div>
+        </div>
       )}
 
       {packetExportData && (

@@ -199,7 +199,6 @@ public final class SeloNotificationHelper {
         } else {
             builder
                 .setContentTitle("Selo protegido")
-                .setContentText("Escuta ativa para mensagens e chamadas cifradas")
                 .setPriority(NotificationCompat.PRIORITY_MIN)
                 .setVisibility(NotificationCompat.VISIBILITY_SECRET);
         }
