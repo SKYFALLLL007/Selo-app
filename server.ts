@@ -215,6 +215,7 @@ function loadOrCreateVapidKeys(): { publicKey: string; privateKey: string; subje
 
 async function startServer() {
   const app = express();
+  app.set('trust proxy', 1);
   const server = http.createServer(app);
   server.keepAliveTimeout = 65_000;
   server.headersTimeout = 66_000;
@@ -380,12 +381,8 @@ async function startServer() {
   }
 
   function getClientIp(req: express.Request): string {
-    const fwd = req.headers['x-forwarded-for'];
-    const raw =
-      typeof fwd === 'string' && fwd.trim()
-        ? fwd.split(',')[0].trim()
-        : req.ip || req.socket?.remoteAddress || 'unknown';
-    return raw.slice(0, 64);
+    const raw = req.ip || req.socket?.remoteAddress || 'unknown';
+    return String(raw).split(',')[0].trim().slice(0, 64) || 'unknown';
   }
 
   interface ServerSecurityEvent {
@@ -479,6 +476,7 @@ async function startServer() {
   const rateLimitPush = createRateLimiter(30, 60_000);
   const rateLimitPendingCheck = createRateLimiter(90, 60_000);
   const rateLimitMedia = createRateLimiter(25, 60_000);
+  const rateLimitOta = createRateLimiter(120, 60_000);
 
   function isAllowedCorsOrigin(origin: string, req: express.Request): boolean {
     if (
@@ -782,13 +780,24 @@ async function startServer() {
       }
 
       const html = await upstream.text();
-      const match = html.match(/var ytInitialData\s*=\s*(\{[\s\S]*?\});\s*<\/script>/);
-      if (!match) {
+      if (html.length > 4 * 1024 * 1024) {
+        res.json({ results: [] });
+        return;
+      }
+      const marker = 'var ytInitialData = ';
+      const markerIdx = html.indexOf(marker);
+      if (markerIdx === -1) {
+        res.json({ results: [] });
+        return;
+      }
+      const jsonStart = markerIdx + marker.length;
+      const scriptEnd = html.indexOf(';</script>', jsonStart);
+      if (scriptEnd === -1 || scriptEnd - jsonStart > 2 * 1024 * 1024) {
         res.json({ results: [] });
         return;
       }
 
-      const data = JSON.parse(match[1]) as {
+      const data = JSON.parse(html.slice(jsonStart, scriptEnd)) as {
         contents?: {
           twoColumnSearchResultsRenderer?: {
             primaryContents?: {
@@ -979,12 +988,14 @@ async function startServer() {
   const ATTACHMENTS_DIR_FALLBACK = '/tmp/.selo-attachments';
   let activeAttachmentsDir = ATTACHMENTS_DIR_PRIMARY;
   try {
-    fs.mkdirSync(activeAttachmentsDir, { recursive: true });
+    fs.mkdirSync(activeAttachmentsDir, { recursive: true, mode: 0o700 });
+    fs.chmodSync(activeAttachmentsDir, 0o700);
     fs.accessSync(activeAttachmentsDir, fs.constants.W_OK);
   } catch {
     activeAttachmentsDir = ATTACHMENTS_DIR_FALLBACK;
     try {
-      fs.mkdirSync(activeAttachmentsDir, { recursive: true });
+      fs.mkdirSync(activeAttachmentsDir, { recursive: true, mode: 0o700 });
+      fs.chmodSync(activeAttachmentsDir, 0o700);
     } catch {
       // Directory error handled per request
     }
@@ -993,6 +1004,7 @@ async function startServer() {
   const ATTACHMENT_ID_RE = /^[a-f0-9]{64}$/;
   const MAX_ENCRYPTED_ATTACHMENT_BYTES = 100 * 1024 * 1024 + 4096; // 100 MB plaintext + GCM tag/overhead
   const MAX_TOTAL_ATTACHMENT_STORAGE_BYTES = 600 * 1024 * 1024; // 600 MB disk cap
+  const MAX_CONCURRENT_ATTACHMENT_UPLOADS = 12;
   const ATTACHMENT_TTL_MS = 48 * 60 * 60 * 1000;
   const rateLimitAttachmentUpload = createRateLimiter(15, 5 * 60_000);
   const rateLimitAttachmentDownload = createRateLimiter(60, 60_000);
@@ -1006,12 +1018,14 @@ async function startServer() {
 
   const encryptedAttachments = new Map<string, StoredEncryptedAttachment>();
   let totalEncryptedAttachmentBytes = 0;
+  let inFlightAttachmentBytes = 0;
+  let activeAttachmentUploads = 0;
 
   function persistAttachmentsIndex() {
     try {
       const payload = JSON.stringify(Array.from(encryptedAttachments.entries()));
       const tmp = `${ATTACHMENTS_INDEX_FILE()}.tmp`;
-      fs.writeFileSync(tmp, payload, 'utf8');
+      fs.writeFileSync(tmp, payload, { encoding: 'utf8', mode: 0o600 });
       fs.renameSync(tmp, ATTACHMENTS_INDEX_FILE());
     } catch {
       // Best-effort persistence
@@ -1103,6 +1117,11 @@ async function startServer() {
   app.post('/api/attachments/upload', rateLimitAttachmentUpload, (req, res) => {
     sweepExpiredAttachments();
 
+    if (activeAttachmentUploads >= MAX_CONCURRENT_ATTACHMENT_UPLOADS) {
+      res.status(503).json({ ok: false, error: 'Muitos envios simultâneos. Tente novamente em instantes.' });
+      return;
+    }
+
     const contentLenHeader = req.headers['content-length'];
     if (typeof contentLenHeader === 'string') {
       const declared = Number(contentLenHeader);
@@ -1112,7 +1131,7 @@ async function startServer() {
       }
       if (
         Number.isFinite(declared) &&
-        totalEncryptedAttachmentBytes + declared > MAX_TOTAL_ATTACHMENT_STORAGE_BYTES
+        totalEncryptedAttachmentBytes + inFlightAttachmentBytes + declared > MAX_TOTAL_ATTACHMENT_STORAGE_BYTES
       ) {
         res.status(507).json({ ok: false, error: 'Armazenamento temporário cheio. Tente novamente mais tarde.' });
         return;
@@ -1126,19 +1145,29 @@ async function startServer() {
 
     let writeStream: fs.WriteStream;
     try {
-      fs.mkdirSync(activeAttachmentsDir, { recursive: true });
-      writeStream = fs.createWriteStream(targetPath, { flags: 'wx' });
+      fs.mkdirSync(activeAttachmentsDir, { recursive: true, mode: 0o700 });
+      writeStream = fs.createWriteStream(targetPath, { flags: 'wx', mode: 0o600 });
     } catch {
       res.status(500).json({ ok: false, error: 'Não foi possível preparar o armazenamento temporário.' });
       return;
     }
 
+    activeAttachmentUploads += 1;
+    let slotReleased = false;
     let bytesReceived = 0;
     let aborted = false;
+
+    const releaseReservation = () => {
+      if (slotReleased) return;
+      slotReleased = true;
+      activeAttachmentUploads = Math.max(0, activeAttachmentUploads - 1);
+      inFlightAttachmentBytes = Math.max(0, inFlightAttachmentBytes - bytesReceived);
+    };
 
     const abortUpload = (status: number, errorMsg: string) => {
       if (aborted) return;
       aborted = true;
+      releaseReservation();
       writeStream.destroy();
       try {
         if (fs.existsSync(targetPath)) fs.unlinkSync(targetPath);
@@ -1150,19 +1179,26 @@ async function startServer() {
       }
     };
 
+    req.setTimeout(30_000, () => {
+      abortUpload(408, 'Envio demorou demais sem resposta.');
+      req.destroy();
+    });
+
     req.on('data', (chunk: Buffer) => {
       if (aborted) return;
-      bytesReceived += chunk.length;
-      if (bytesReceived > MAX_ENCRYPTED_ATTACHMENT_BYTES) {
+      const nextBytes = bytesReceived + chunk.length;
+      if (nextBytes > MAX_ENCRYPTED_ATTACHMENT_BYTES) {
         abortUpload(413, 'Arquivo cifrado excede o limite de 100 MB.');
         req.destroy();
         return;
       }
-      if (totalEncryptedAttachmentBytes + bytesReceived > MAX_TOTAL_ATTACHMENT_STORAGE_BYTES) {
+      if (totalEncryptedAttachmentBytes + inFlightAttachmentBytes + chunk.length > MAX_TOTAL_ATTACHMENT_STORAGE_BYTES) {
         abortUpload(507, 'Armazenamento temporário cheio. Tente novamente mais tarde.');
         req.destroy();
         return;
       }
+      bytesReceived = nextBytes;
+      inFlightAttachmentBytes += chunk.length;
       if (!writeStream.write(chunk)) {
         req.pause();
         writeStream.once('drain', () => {
@@ -1183,17 +1219,19 @@ async function startServer() {
       }
       writeStream.end(() => {
         if (aborted) return;
+        const finalBytes = bytesReceived;
+        releaseReservation();
         const now = Date.now();
         const expiresAt = now + ATTACHMENT_TTL_MS;
         encryptedAttachments.set(id, {
           deleteHash,
-          size: bytesReceived,
+          size: finalBytes,
           createdAt: now,
           expiresAt,
         });
-        totalEncryptedAttachmentBytes += bytesReceived;
+        totalEncryptedAttachmentBytes += finalBytes;
         persistAttachmentsIndex();
-        res.json({ ok: true, id, deleteToken, size: bytesReceived, expiresAt });
+        res.json({ ok: true, id, deleteToken, size: finalBytes, expiresAt });
       });
     });
   });
@@ -1421,7 +1459,7 @@ async function startServer() {
     }
   }
 
-  app.get('/api/ota/manifest', (_req, res) => {
+  app.get('/api/ota/manifest', rateLimitOta, (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     const localVer = readLocalGradleApkVersion();
     const snapshot = getDistOtaSnapshot();
@@ -1454,7 +1492,7 @@ async function startServer() {
     });
   });
 
-  app.get('/api/ota/file', (req, res) => {
+  app.get('/api/ota/file', rateLimitOta, (req, res) => {
     const relPath = typeof req.query.path === 'string' ? req.query.path.trim() : '';
     const snapshot = getDistOtaSnapshot();
     if (!snapshot || !relPath) {
@@ -1683,7 +1721,7 @@ async function startServer() {
     return fallback;
   }
 
-  app.get('/api/apk/latest', async (_req, res) => {
+  app.get('/api/apk/latest', rateLimitOta, async (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     const info = await resolveLatestApkRelease();
     res.json({
@@ -1700,7 +1738,7 @@ async function startServer() {
     });
   });
 
-  app.get('/api/apk/download', async (_req, res) => {
+  app.get('/api/apk/download', rateLimitOta, async (_req, res) => {
     const info = await resolveLatestApkRelease();
     if (info.sourceType === 'local' && info.localFilePath && fs.existsSync(info.localFilePath)) {
       res.setHeader('Content-Type', 'application/vnd.android.package-archive');
@@ -2238,7 +2276,11 @@ async function startServer() {
 
   app.post('/api/push/unsubscribe', rateLimitPush, (req, res) => {
     const body = req.body as { endpoint?: unknown } | undefined;
-    if (typeof body?.endpoint !== 'string' || body.endpoint.length > 2048) {
+    if (
+      typeof body?.endpoint !== 'string' ||
+      body.endpoint.length > 2048 ||
+      !body.endpoint.startsWith('https://')
+    ) {
       res.status(400).json({ error: 'Endpoint inválido.' });
       return;
     }

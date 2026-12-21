@@ -5640,7 +5640,7 @@ export default function App() {
                   <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100">SeloChat</h1>
                   <ProtectionSeal compact />
                 </div>
-                <p className="text-xs text-slate-500 dark:text-slate-400">Mensagens privadas sem internet</p>
+                <p className="text-xs text-slate-500 dark:text-slate-400">Mensagens Privadas Anônimas</p>
               </div>
             </div>
           </div>
@@ -6572,7 +6572,7 @@ export default function App() {
               <div className="max-w-lg w-full rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 sm:p-8 space-y-6">
                 <div className="space-y-2">
                   <h2 className="text-xl font-semibold text-slate-900 dark:text-slate-100 text-balance">
-                    Conversas criptografadas sem internet
+                    Conversas Privadas Anônimas
                   </h2>
                   <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
                     Selecione um contato ao lado ou busque pelo apelido para iniciar uma conversa privada.
