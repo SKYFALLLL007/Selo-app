@@ -32,7 +32,6 @@ interface AndroidSecureBridge {
 export type SecureStorageMode = 'android-keystore' | 'web-indexeddb-aes' | 'uninitialized';
 
 const memoryCache = new Map<string, string>();
-let hydrated = false;
 let webMasterKey: CryptoKey | null = null;
 let activeMode: SecureStorageMode = 'uninitialized';
 let writeQueue: Promise<void> = Promise.resolve();
@@ -163,7 +162,6 @@ async function webDecrypt(key: CryptoKey, storageKey: string, envelope: string):
 
 export async function hydrateSecureLocalStore(): Promise<SecureStorageMode> {
   if (typeof window === 'undefined' || !window.localStorage) {
-    hydrated = true;
     return activeMode;
   }
 
@@ -191,7 +189,6 @@ export async function hydrateSecureLocalStore(): Promise<SecureStorageMode> {
         }
       }
     }
-    hydrated = true;
     return activeMode;
   }
 
@@ -219,7 +216,6 @@ export async function hydrateSecureLocalStore(): Promise<SecureStorageMode> {
     }
   }
 
-  hydrated = true;
   return activeMode;
 }
 

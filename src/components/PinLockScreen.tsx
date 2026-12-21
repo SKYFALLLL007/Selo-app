@@ -43,6 +43,26 @@ export const PinLockScreen: React.FC<PinLockScreenProps> = ({
     return () => window.clearInterval(timer);
   }, [lockedUntil]);
 
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (checking || cooldownSec > 0) return;
+      if (/^[0-9]$/.test(e.key)) {
+        e.preventDefault();
+        setErrorMsg('');
+        setPin((prev) => (prev.length < 8 ? prev + e.key : prev));
+      } else if (e.key === 'Backspace') {
+        e.preventDefault();
+        setErrorMsg('');
+        setPin((prev) => prev.slice(0, -1));
+      } else if (e.key === 'Enter' && pin.length >= 4) {
+        e.preventDefault();
+        void tryVerify(pin);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  });
+
   const tryVerify = async (candidate: string) => {
     if (checking || cooldownSec > 0) return;
     if (candidate.length < 4) {
@@ -148,20 +168,14 @@ export const PinLockScreen: React.FC<PinLockScreenProps> = ({
         >
           <input
             type="password"
-            inputMode="numeric"
-            pattern="[0-9]*"
+            inputMode="none"
+            readOnly
             maxLength={8}
             value={pin}
             disabled={checking || cooldownSec > 0}
-            onChange={(e) => {
-              const digits = e.target.value.replace(/\D/g, '').slice(0, 8);
-              setPin(digits);
-              if (errorMsg) setErrorMsg('');
-            }}
             placeholder="Digite seu PIN (4–8 dígitos)"
             aria-label="PIN de desbloqueio"
-            className="w-full h-12 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-4 text-center font-mono text-xl tracking-[0.35em] text-slate-900 dark:text-white placeholder:text-sm placeholder:tracking-normal placeholder:font-sans placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-teal-600"
-            autoFocus
+            className="w-full h-12 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-4 text-center font-mono text-xl tracking-[0.35em] text-slate-900 dark:text-white placeholder:text-sm placeholder:tracking-normal placeholder:font-sans placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-teal-600 cursor-default select-none"
           />
 
           {(errorMsg || cooldownSec > 0) && (

@@ -1,6 +1,5 @@
 import crypto from 'crypto';
 import express from 'express';
-import { Readable } from 'stream';
 import fs from 'fs';
 import http from 'http';
 import { createRequire } from 'module';
@@ -868,7 +867,6 @@ async function startServer() {
 
   const GITHUB_REPO = process.env.SELO_GITHUB_REPO?.trim() || 'SKYFALLLL007/Selo-app';
   const GITHUB_RELEASES_FALLBACK_URL = `https://github.com/${GITHUB_REPO}/releases/download/latest-apk/Selo.apk`;
-  const GITHUB_RELEASES_PAGE_URL = `https://github.com/${GITHUB_REPO}/releases/tag/latest-apk`;
 
   function readLocalGradleApkVersion(): { versionCode: number; versionName: string } {
     const gradlePath = path.resolve(__dirname, 'android/app/build.gradle');
@@ -2886,9 +2884,9 @@ async function startServer() {
 
       if (type === 'relay:request' || type === 'relay:accept') {
         if (!isValidPeerId(msg.toPeerId)) return;
-        const target = peers.get(msg.toPeerId);
-        if (!target || target.ws.readyState !== WebSocket.OPEN) {
-          const list = pendingHandshakes.get(msg.toPeerId) || [];
+        const toPeerId = msg.toPeerId;
+        const queueHandshake = () => {
+          const list = pendingHandshakes.get(toPeerId) || [];
           const filtered = list.filter(
             (h) => !(h.fromPeerId === sender.peerId && h.type === type)
           );
@@ -2901,10 +2899,10 @@ async function startServer() {
               timestamp: Date.now(),
               expiresAt: Date.now() + QUEUE_TTL_MS,
             });
-            pendingHandshakes.set(msg.toPeerId, filtered);
+            pendingHandshakes.set(toPeerId, filtered);
             schedulePersistState();
           }
-          triggerBlindPush(msg.toPeerId);
+          triggerBlindPush(toPeerId);
           if (typeof msg.requestId === 'string') {
             sendJson(ws, {
               type: 'relay:ack',
@@ -2912,15 +2910,33 @@ async function startServer() {
               status: 'queued',
             });
           }
+        };
+
+        const target = peers.get(toPeerId);
+        if (!target || target.ws.readyState !== WebSocket.OPEN) {
+          queueHandshake();
           return;
         }
-        sendJson(target.ws, {
-          type,
-          fromPeerId: sender.peerId,
-          fromName: sender.displayName,
-          fromPublicKeyJwk: sender.publicKeyJwk,
-          timestamp: Date.now(),
-        });
+        try {
+          target.ws.send(
+            JSON.stringify({
+              type,
+              fromPeerId: sender.peerId,
+              fromName: sender.displayName,
+              fromPublicKeyJwk: sender.publicKeyJwk,
+              timestamp: Date.now(),
+            })
+          );
+          if (typeof msg.requestId === 'string') {
+            sendJson(ws, {
+              type: 'relay:ack',
+              messageId: msg.requestId,
+              status: 'delivered',
+            });
+          }
+        } catch {
+          queueHandshake();
+        }
         return;
       }
 

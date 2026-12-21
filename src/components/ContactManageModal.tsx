@@ -134,7 +134,7 @@ export const ContactManageModal: React.FC<ContactManageModalProps> = ({
               <span>Também limpar para {contact.displayName} (apagar nos 2 aparelhos)</span>
             </label>
             <p className="text-[11px] text-slate-600 dark:text-slate-400 pl-6.5 leading-relaxed">
-              Envia uma ordem criptografada para limpar as mensagens no aparelho dele e não deixar rastros.
+              Envia uma ordem criptografada para apagar as mensagens nos dois aparelhos. Os contatos continuam salvos e prontos para conversar normalmente, sem precisar ressincronizar.
             </p>
           </div>
         )}

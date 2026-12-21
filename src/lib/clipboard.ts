@@ -25,3 +25,35 @@ export async function copyTextToClipboard(text: string): Promise<boolean> {
     return false;
   }
 }
+
+export async function readTextFromClipboard(
+  fallbackInput?: HTMLTextAreaElement | HTMLInputElement | null
+): Promise<{ ok: true; text: string } | { ok: false; empty?: boolean }> {
+  if (typeof navigator !== 'undefined' && navigator.clipboard?.readText) {
+    try {
+      const text = await navigator.clipboard.readText();
+      if (text && text.trim().length > 0) {
+        return { ok: true, text };
+      }
+      return { ok: false, empty: true };
+    } catch {
+      // Fallback below for Android WebView / restricted contexts
+    }
+  }
+
+  if (typeof document !== 'undefined' && fallbackInput) {
+    try {
+      const prevValue = fallbackInput.value;
+      fallbackInput.focus();
+      fallbackInput.select();
+      const pasted = document.execCommand('paste');
+      if (pasted && fallbackInput.value && fallbackInput.value !== prevValue) {
+        return { ok: true, text: fallbackInput.value };
+      }
+    } catch {
+      // Ignore execCommand failure
+    }
+  }
+
+  return { ok: false };
+}

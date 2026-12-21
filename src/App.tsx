@@ -11,12 +11,9 @@ import {
   Copy,
   Download,
   Eraser,
-  Eye,
-  EyeOff,
   FileKey2,
   Flame,
   Gamepad2,
-  ImagePlus,
   KeyRound,
   Lock,
   LockOpen,
@@ -28,7 +25,6 @@ import {
   Phone,
   PhoneOff,
   Play,
-  Plus,
   Radio,
   RefreshCw,
   Search,
@@ -43,8 +39,8 @@ import {
   Tv,
   Unlink,
   UserPlus,
-  Volume2,
   Waves,
+  Wifi,
   WifiOff,
   X,
 } from 'lucide-react';
@@ -64,7 +60,6 @@ import {
 } from './lib/appUpdater';
 import {
   computeSafetyVerification,
-  decryptCompactBinaryPacket,
   decryptMessageFromContact,
   derivePeerIdAndFingerprint,
   deriveVoiceCallKey,
@@ -85,11 +80,9 @@ import {
   disableBlindPush,
   enableAndSyncBlindPush,
   endNativeVoiceCall,
-  ensureNativeRecordAudioPermission,
   getNotificationPermission,
   handleNativeVoiceCallAnswer,
   hasNativeAndroidNotifications,
-  hasNativeVoiceEngine,
   isBlindPushSupported,
   loadBlindPushEnabled,
   resetNativePendingBadge,
@@ -98,7 +91,6 @@ import {
   setNativeVoiceCallMuted,
   setNativeVoiceCallSpeakerphone,
   showSeloNotification,
-  startNativeVoiceCall,
   syncBlindPushTargets,
   type NativeVoiceCallEvent,
   type SeloNotificationPermission,
@@ -117,7 +109,6 @@ import {
   type AppearancePreferences,
 } from './lib/preferences';
 import {
-  compactBytesToRatchetEnvelope,
   parseRatchetTextPacket,
   ratchetDecryptBytes,
   ratchetEncryptBytes,
@@ -323,8 +314,15 @@ export default function App() {
   const [activeView, setActiveView] = useState<WorkspaceView>('chats');
   const [selectedPeerId, setSelectedPeerId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
+  const [isSearchOpen, setIsSearchOpen] = useState(false);
   const [discoverable, setDiscoverable] = useState(false);
   const [searchable, setSearchable] = useState<boolean>(() => loadSearchablePreference());
+  const [restingViewportHeight, setRestingViewportHeight] = useState<number | null>(() =>
+    typeof window !== 'undefined' && window.innerWidth < 768 ? window.innerHeight : null
+  );
+  const lastViewportWidthRef = useRef<number>(
+    typeof window !== 'undefined' ? window.innerWidth : 0
+  );
 
   const [pendingRequests, setPendingRequests] = useState<PendingConnectionRequest[]>([]);
   const [pendingAliases, setPendingAliases] = useState<PendingAliasRecord[]>(() =>
@@ -437,7 +435,6 @@ export default function App() {
     youtubeOpen: false,
   });
   const fileAttachInputRef = useRef<HTMLInputElement>(null);
-  const compactCacheRef = useRef<Map<string, Uint8Array>>(new Map());
   const peerLockRef = useRef<Map<string, Promise<unknown>>>(new Map());
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const recordingStreamRef = useRef<MediaStream | null>(null);
@@ -571,6 +568,56 @@ export default function App() {
   useEffect(() => {
     saveSearchablePreference(searchable);
   }, [searchable]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const isTextField = (el: EventTarget | null): boolean => {
+      if (!(el instanceof HTMLElement)) return false;
+      const tag = el.tagName;
+      return tag === 'INPUT' || tag === 'TEXTAREA' || el.isContentEditable;
+    };
+    const syncRestingHeight = () => {
+      if (window.innerWidth >= 768) {
+        lastViewportWidthRef.current = window.innerWidth;
+        setRestingViewportHeight(null);
+        return;
+      }
+      const widthChanged = Math.abs(window.innerWidth - lastViewportWidthRef.current) > 40;
+      const currentH = window.innerHeight;
+      if (widthChanged) {
+        lastViewportWidthRef.current = window.innerWidth;
+        setRestingViewportHeight(currentH);
+        return;
+      }
+      setRestingViewportHeight((prev) => {
+        if (prev === null || currentH >= prev) return currentH;
+        // Large drops (>= 120px) indicate soft keyboard opening; keep resting height fixed
+        if (prev - currentH < 120 && !isTextField(document.activeElement)) {
+          return currentH;
+        }
+        return prev;
+      });
+    };
+    const handleFocusOut = () => {
+      window.setTimeout(() => {
+        if (!isTextField(document.activeElement)) {
+          if (window.scrollY !== 0) {
+            window.scrollTo(0, 0);
+          }
+          syncRestingHeight();
+        }
+      }, 120);
+    };
+    syncRestingHeight();
+    window.addEventListener('resize', syncRestingHeight);
+    window.visualViewport?.addEventListener('resize', syncRestingHeight);
+    document.addEventListener('focusout', handleFocusOut);
+    return () => {
+      window.removeEventListener('resize', syncRestingHeight);
+      window.visualViewport?.removeEventListener('resize', syncRestingHeight);
+      document.removeEventListener('focusout', handleFocusOut);
+    };
+  }, []);
 
   const identityRef = useRef(identity);
   const contactsRef = useRef(contacts);
@@ -1589,6 +1636,26 @@ export default function App() {
                 setMessages((prev) => {
                   const next = prev.filter((m) => m.contactPeerId !== latestContact.peerId);
                   saveMessages(next);
+                  return next;
+                });
+                setOutbox((prev) => {
+                  const next = prev.filter((item) => {
+                    const samePeer =
+                      item.toPeerId === latestContact.peerId ||
+                      item.toTargetId === latestContact.peerId ||
+                      (Boolean(latestContact.theirAliasId) &&
+                        item.toTargetId === latestContact.theirAliasId);
+                    if (!samePeer) return true;
+                    return item.timestamp > ev.sentAt;
+                  });
+                  outboxRef.current = next;
+                  return next;
+                });
+                setContacts((prev) => {
+                  const next = prev.map((c) =>
+                    c.peerId === latestContact.peerId ? { ...c, lastMessageAt: undefined } : c
+                  );
+                  contactsRef.current = next;
                   return next;
                 });
                 return;
@@ -3574,6 +3641,10 @@ export default function App() {
   const handleSendMessage = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!identity || !activeContact || !draftText.trim() || sending) return;
+    if (!activeContact.verified) {
+      setComposerError('Toque em "Verificar" para liberar as mensagens desta conversa.');
+      return;
+    }
 
     const text = draftText.trim();
     setComposerError('');
@@ -3587,7 +3658,6 @@ export default function App() {
         const wireBytes = padWirePayload(encodeTextWireBytes(text));
         const res = await ratchetEncryptBytes(effId, latestContact, wireBytes);
         updateContactRatchet(latestContact.peerId, res.nextRatchet);
-        compactCacheRef.current.set(res.envelope.id, res.compactBytes);
 
         if (composerMode === 'local-network') {
           appendMessageIdempotent({
@@ -3662,6 +3732,10 @@ export default function App() {
 
   const handleSendFileAttachment = async (file: File, forceViewOnce?: boolean) => {
     if (!identity || !activeContact || sending) return;
+    if (!activeContact.verified) {
+      setComposerError('Toque em "Verificar" para liberar o envio de arquivos e áudios.');
+      return;
+    }
     if (file.size > MAX_ATTACHMENT_BYTES) {
       setComposerError('Arquivo grande demais. O limite para envio direto na rede é 4 MB.');
       return;
@@ -4925,30 +4999,8 @@ export default function App() {
         void deleteAttachmentBlob(msgId);
       }
 
-      if (clearBoth && contact && identityRef.current) {
-        void (async () => {
-          try {
-            const wireBytes = padWirePayload(
-              encodeControlWirePayload({
-                action: 'clear-history',
-                sentAt: Date.now(),
-              })
-            );
-            const effId = contact.myLocalIdentity || identityRef.current!;
-            const res = await ratchetEncryptBytes(effId, contact, wireBytes);
-            updateContactRatchet(contact.peerId, res.nextRatchet);
-            await deliverRatchetPayload(
-              contact,
-              res.rawPacket,
-              res.envelope.id,
-              res.envelope.ts
-            );
-          } catch (err) {
-            console.warn('Falha ao enviar ordem de limpar histórico para par:', err);
-          }
-        })();
-      }
-
+      // Clear local history and previously queued messages BEFORE enqueueing clear-history
+      // so an offline clear-history order is never wiped out and the Double Ratchet stays synced.
       setMessages((prev) => prev.filter((m) => m.contactPeerId !== peerId));
       setOutbox((prev) => {
         const next = prev.filter(
@@ -4967,8 +5019,35 @@ export default function App() {
         contactsRef.current = next;
         return next;
       });
+
+      if (clearBoth && identityRef.current) {
+        void withPeerLock(peerId, async () => {
+          try {
+            const latestContact = contactsRef.current.find((c) => c.peerId === peerId);
+            const myId = identityRef.current;
+            if (!latestContact || !myId) return;
+            const wireBytes = padWirePayload(
+              encodeControlWirePayload({
+                action: 'clear-history',
+                sentAt: Date.now(),
+              })
+            );
+            const effId = latestContact.myLocalIdentity || myId;
+            const res = await ratchetEncryptBytes(effId, latestContact, wireBytes);
+            updateContactRatchet(latestContact.peerId, res.nextRatchet);
+            await deliverRatchetPayload(
+              latestContact,
+              res.rawPacket,
+              res.envelope.id,
+              res.envelope.ts
+            );
+          } catch (err) {
+            console.warn('Falha ao enviar ordem de limpar histórico para par:', err);
+          }
+        });
+      }
     },
-    [deliverRatchetPayload, updateContactRatchet]
+    [deliverRatchetPayload, updateContactRatchet, withPeerLock]
   );
 
   const removeContactLocally = useCallback(
@@ -5446,13 +5525,23 @@ export default function App() {
   }
 
   const showMobileChatOnly = activeView === 'chats' && activeContact !== null;
+  const lockMobileScreenHeight = !showMobileChatOnly && restingViewportHeight !== null;
 
   return (
-    <div className="h-dvh flex flex-col bg-[#F6F7F9] dark:bg-slate-950 text-slate-900 dark:text-slate-100 overflow-hidden">
+    <div
+      style={
+        lockMobileScreenHeight
+          ? { height: `${restingViewportHeight}px`, minHeight: `${restingViewportHeight}px` }
+          : undefined
+      }
+      className={`${
+        lockMobileScreenHeight ? 'overflow-x-hidden' : 'h-dvh overflow-hidden'
+      } flex flex-col bg-[#F6F7F9] dark:bg-slate-950 text-slate-900 dark:text-slate-100`}
+    >
       <audio ref={remoteAudioRef} autoPlay playsInline className="sr-only" />
 
       {/* Top Bar: Strict 3-zone contract */}
-      <header className="min-h-14 pt-[env(safe-area-inset-top)] shrink-0 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 lg:px-6 flex items-center justify-between gap-8 z-30">
+      <header className="sticky top-0 min-h-14 pt-[env(safe-area-inset-top)] shrink-0 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 lg:px-6 flex items-center justify-between gap-8 z-30">
         {/* Zone 1: Wordmark with Protection Seal & Ajustes Menu */}
         <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
           <button
@@ -5602,6 +5691,29 @@ export default function App() {
         />
       )}
 
+      {pendingRequests.length > 0 && (activeView !== 'chats' || showMobileChatOnly) && (
+        <div className="shrink-0 border-b border-teal-200 dark:border-teal-800 bg-teal-50 dark:bg-teal-950/70 px-3 sm:px-4 py-2 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0 text-xs sm:text-sm font-medium text-teal-900 dark:text-teal-100">
+            <UserPlus className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
+            <span className="truncate">
+              {pendingRequests.length === 1
+                ? `Novo convite de ${pendingRequests[0].fromName}`
+                : `${pendingRequests.length} novos convites aguardando`}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setActiveView('chats');
+              setSelectedPeerId(null);
+            }}
+            className="min-h-[30px] rounded-lg bg-teal-700 hover:bg-teal-800 px-3 py-1 text-xs font-semibold text-white cursor-pointer whitespace-nowrap shrink-0"
+          >
+            Ver
+          </button>
+        </div>
+      )}
+
       {/* Main Split Workspace */}
       <div className="flex-1 min-h-0 flex max-w-[1440px] w-full mx-auto bg-white dark:bg-slate-900 md:border-x md:border-slate-200 dark:md:border-slate-800">
         {/* Left Sidebar: Contacts & Local Presence */}
@@ -5708,49 +5820,33 @@ export default function App() {
               </div>
             </div>
 
-            {/* Discoverable Toggle */}
+            {/* Network Status Indicator (kept in profile without Oculto/Visível button) */}
             <div className="flex items-center justify-between gap-2 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200/80 dark:border-slate-800 px-3 py-2">
               <div className="flex items-center gap-2 min-w-0">
                 {connectionState === 'connected' ? (
-                  <Radio className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
+                  <Wifi className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
                 ) : (
                   <WifiOff className="w-4 h-4 text-slate-400 dark:text-slate-500 shrink-0" />
                 )}
                 <span className="text-xs text-slate-700 dark:text-slate-300 truncate">
                   {connectionState === 'connected'
-                    ? discoverable
-                      ? 'Visível na rede local'
-                      : 'Rede local conectada'
+                    ? 'Rede local conectada'
                     : isNativeCapacitorRuntime() && !isRelayServerAvailable()
                     ? 'APK offline (sem servidor)'
                     : 'Modo offline puro'}
                 </span>
               </div>
               {connectionState !== 'connected' &&
-              isNativeCapacitorRuntime() &&
-              !isRelayServerAvailable() ? (
-                <button
-                  type="button"
-                  onClick={() => setShowSettingsModal(true)}
-                  className="min-h-[32px] inline-flex items-center gap-1 rounded-lg bg-amber-600 hover:bg-amber-700 px-2.5 py-1 text-xs font-medium text-white transition-colors cursor-pointer whitespace-nowrap shrink-0"
-                >
-                  <span>Configurar</span>
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => setDiscoverable((v) => !v)}
-                  disabled={connectionState !== 'connected'}
-                  className={`min-h-[32px] inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-40 disabled:cursor-not-allowed ${
-                    discoverable
-                      ? 'bg-teal-700 text-white'
-                      : 'bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700'
-                  }`}
-                >
-                  {discoverable ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
-                  <span>{discoverable ? 'Visível' : 'Oculto'}</span>
-                </button>
-              )}
+                isNativeCapacitorRuntime() &&
+                !isRelayServerAvailable() && (
+                  <button
+                    type="button"
+                    onClick={() => setShowSettingsModal(true)}
+                    className="min-h-[30px] inline-flex items-center gap-1 rounded-lg bg-amber-600 hover:bg-amber-700 px-2.5 py-1 text-xs font-medium text-white transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <span>Configurar</span>
+                  </button>
+                )}
             </div>
 
             {hasNativeAndroidNotifications() &&
@@ -5777,17 +5873,17 @@ export default function App() {
                 </div>
               )}
 
-            {/* Search Input */}
-            <div className="relative">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                type="search"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Buscar contato ou nome no Selo..."
-                className="w-full h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 pl-9 pr-3 text-base text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:bg-white dark:focus:bg-slate-950"
-              />
-            </div>
+            {/* Search Trigger (opens full-screen Buscar Chats) */}
+            <button
+              type="button"
+              onClick={() => setIsSearchOpen(true)}
+              className="w-full h-9 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 flex items-center gap-2 text-left text-sm text-slate-400 dark:text-slate-500 hover:bg-slate-100/80 dark:hover:bg-slate-900 transition-colors cursor-pointer"
+            >
+              <Search className="w-4 h-4 text-slate-400 shrink-0" />
+              <span className="truncate flex-1">
+                {searchQuery.trim() ? searchQuery : 'Buscar Chats'}
+              </span>
+            </button>
           </div>
 
           {/* Pending Requests from Local Network */}
@@ -5987,11 +6083,25 @@ export default function App() {
                         </span>
                       </div>
                       <p className="text-sm text-slate-500 dark:text-slate-400 truncate mt-0.5">
-                        {lastMsg
-                          ? lastMsg.plaintext
-                          : isPeerOnline
-                          ? 'Online agora · Pronto para conversar'
-                          : `${contact.verified ? 'Verificado' : 'Não verificado'} · ${sourceLabel(contact.source)}`}
+                        {lastMsg ? (
+                          lastMsg.plaintext
+                        ) : !contact.verified ? (
+                          <>
+                            <span className="font-semibold text-red-600 dark:text-red-400">
+                              Verificar
+                            </span>
+                            <span> · {sourceLabel(contact.source)}</span>
+                          </>
+                        ) : isPeerOnline ? (
+                          'Online agora · Pronto para conversar'
+                        ) : (
+                          <>
+                            <span className="font-medium text-teal-700 dark:text-teal-400">
+                              Verificado
+                            </span>
+                            <span> · {sourceLabel(contact.source)}</span>
+                          </>
+                        )}
                       </p>
                     </div>
                     <ChevronRight className="w-4 h-4 text-slate-300 dark:text-slate-600 shrink-0" />
@@ -6044,20 +6154,6 @@ export default function App() {
               </div>
             )}
           </div>
-
-          {/* Sidebar Footer: Lock Now */}
-          {pinConfig?.enabled && (
-            <div className="p-3 border-t border-slate-200 dark:border-slate-800 pb-[calc(5rem+env(safe-area-inset-bottom))] md:pb-3">
-              <button
-                type="button"
-                onClick={() => setIsAppLocked(true)}
-                className="w-full min-h-[40px] flex items-center justify-center gap-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors cursor-pointer"
-              >
-                <Lock className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400" />
-                <span>Bloquear App com PIN Agora</span>
-              </button>
-            </div>
-          )}
         </aside>
 
         {/* Right Main Content */}
@@ -6067,14 +6163,15 @@ export default function App() {
           } flex-1 min-w-0 flex-col bg-[#F6F7F9] dark:bg-slate-950 min-h-0`}
         >
           {activeView === 'add-contact' && (
-            <div className="flex-1 overflow-y-auto p-4 sm:p-8 pb-[calc(6rem+env(safe-area-inset-bottom))] md:pb-8">
+            <div className="flex-1 overflow-y-auto p-4 sm:p-8 pb-6 md:pb-8">
               <div className="max-w-2xl mx-auto">
                 <AddContactPanel
-                  identity={identity}
                   existingContacts={contacts}
                   nearbyPeers={nearbyPeers}
                   relayConnected={connectionState === 'connected'}
-                  searchDirectory={searchDirectory}
+                  discoverable={discoverable}
+                  onToggleDiscoverable={() => setDiscoverable((v) => !v)}
+                  onOpenSettings={() => setShowSettingsModal(true)}
                   onAddContact={(c) => void handleAddContactFromModal(c)}
                   onSendNetworkRequest={(peer) => sendOrQueueHandshake(peer.peerId)}
                 />
@@ -6083,7 +6180,7 @@ export default function App() {
           )}
 
           {activeView === 'my-key' && (
-            <div className="flex-1 overflow-y-auto p-4 sm:p-8 pb-[calc(6rem+env(safe-area-inset-bottom))] md:pb-8">
+            <div className="flex-1 overflow-y-auto p-4 sm:p-8 pb-6 md:pb-8">
               <div className="max-w-2xl mx-auto">
                 <MyKeyPanel
                   identity={identity}
@@ -6109,7 +6206,7 @@ export default function App() {
           )}
 
           {activeView === 'decrypt' && (
-            <div className="flex-1 overflow-y-auto p-4 sm:p-8 pb-[calc(6rem+env(safe-area-inset-bottom))] md:pb-8">
+            <div className="flex-1 overflow-y-auto p-4 sm:p-8 pb-6 md:pb-8">
               <div className="max-w-2xl mx-auto">
                 <DecryptPacketPanel
                   identity={identity}
@@ -6228,8 +6325,32 @@ export default function App() {
                         <span>Sem conexão</span>
                       )}
                       <span aria-hidden="true">·</span>
-                      <span>
-                        {activeContact.verified ? 'Verificado' : 'Não verificado'} · {activeContact.safetySymbols.join(' ')}
+                      <span className="inline-flex items-center gap-1">
+                        {activeContact.verified ? (
+                          <span className="font-semibold text-teal-700 dark:text-teal-400">
+                            Verificado
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (activeContact.keyChangeBlocked) {
+                                setSafetyModalPeerId(activeContact.peerId);
+                              } else {
+                                handleToggleVerified(activeContact.peerId);
+                              }
+                            }}
+                            className="font-semibold text-red-600 dark:text-red-400 hover:underline cursor-pointer"
+                            title={
+                              activeContact.keyChangeBlocked
+                                ? 'Chave alterada — toque para revisar código de segurança'
+                                : 'Toque para verificar e liberar as mensagens'
+                            }
+                          >
+                            Verificar
+                          </button>
+                        )}
+                        <span>· {activeContact.safetySymbols.join(' ')}</span>
                       </span>
                     </p>
                   </div>
@@ -6275,14 +6396,20 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => setSafetyModalPeerId(activeContact.peerId)}
-                    className="min-h-[40px] inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 sm:px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors cursor-pointer whitespace-nowrap"
+                    className={`min-h-[40px] inline-flex items-center gap-1.5 rounded-xl border bg-white dark:bg-slate-800 px-2.5 sm:px-3 py-1.5 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors cursor-pointer whitespace-nowrap ${
+                      activeContact.verified
+                        ? 'border-slate-200 dark:border-slate-700 text-teal-700 dark:text-teal-400'
+                        : 'border-red-200 dark:border-red-900/60 text-red-600 dark:text-red-400'
+                    }`}
                   >
                     {activeContact.verified ? (
                       <ShieldCheck className="w-4 h-4 text-teal-700 dark:text-teal-400" />
                     ) : (
-                      <ShieldAlert className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+                      <ShieldAlert className="w-4 h-4 text-red-600 dark:text-red-400" />
                     )}
-                    <span className="hidden xl:inline">Verificar Código</span>
+                    <span className="hidden xl:inline">
+                      {activeContact.verified ? 'Verificado' : 'Verificar'}
+                    </span>
                   </button>
 
                   <div className="relative">
@@ -6548,7 +6675,7 @@ export default function App() {
                   const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
                   shouldAutoScrollRef.current = distanceFromBottom < 180;
                 }}
-                className="flex-1 min-h-0 overflow-y-auto flex flex-col p-3 sm:p-5 overscroll-contain"
+                className="flex-1 min-h-0 overflow-y-auto flex flex-col px-2 py-2.5 sm:px-4 sm:py-4 overscroll-contain"
               >
                 {activeThread.length === 0 ? (
                   <div className="max-w-md mx-auto my-auto rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 text-center space-y-2">
@@ -6561,7 +6688,7 @@ export default function App() {
                     </p>
                   </div>
                 ) : (
-                  <div ref={threadContentRef} className="mt-auto flex flex-col gap-3">
+                  <div ref={threadContentRef} className="mt-auto w-full flex flex-col gap-2.5">
                   {activeThread.map((msg) => {
                     const isOutgoing = msg.direction === 'outgoing';
                     const attMime = (msg.attachment?.mimeType || '').split(';')[0].trim().toLowerCase();
@@ -6585,19 +6712,28 @@ export default function App() {
                       trimmedMsgText.startsWith('SELO-SS1:') ||
                       trimmedMsgText.startsWith('SELO-DR3:') ||
                       trimmedMsgText.startsWith('SELO-MSG-V1:');
+                    const isPlainTextMessage =
+                      !msg.attachment && !msg.youtubeShare && !isEncryptedPacketText;
+                    const isIncomingFullText = !isOutgoing && isPlainTextMessage;
+                    const isLongOutgoingText =
+                      isOutgoing &&
+                      isPlainTextMessage &&
+                      (trimmedMsgText.length > 90 || trimmedMsgText.includes('\n'));
                     return (
                       <div
                         key={msg.id}
-                        className={`flex flex-col ${isOutgoing ? 'items-end' : 'items-start'}`}
+                        className={`w-full flex flex-col ${isOutgoing ? 'items-end' : 'items-start'}`}
                       >
                         <div
                           className={
                             isRegularAudioBubble || isRegularImageBubble
-                              ? 'max-w-[92%] sm:max-w-[78%] selo-protected-chat'
-                              : `max-w-[88%] sm:max-w-[74%] rounded-2xl px-4 py-3 text-base leading-relaxed whitespace-pre-wrap break-words selo-protected-chat ${
+                              ? 'max-w-[94%] sm:max-w-[82%] selo-protected-chat'
+                              : isIncomingFullText
+                              ? 'w-full px-0.5 py-0.5 text-base leading-[1.45] whitespace-pre-wrap break-words text-[#1f1f1f] dark:text-[#e3e3e3] selo-protected-chat'
+                              : `${isLongOutgoingText ? 'w-full' : 'max-w-[96%] sm:max-w-[90%]'} rounded-2xl px-3.5 py-2.5 text-base leading-[1.45] whitespace-pre-wrap break-words selo-protected-chat ${
                                   isOutgoing
-                                    ? 'bg-teal-700 text-white rounded-br-sm'
-                                    : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 rounded-bl-sm'
+                                    ? 'bg-teal-700 text-slate-50 rounded-br-sm'
+                                    : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-[#1f1f1f] dark:text-[#e3e3e3] rounded-bl-sm'
                                 }`
                           }
                         >
@@ -6654,7 +6790,7 @@ export default function App() {
                             </div>
                           ) : isEncryptedPacketText ? (
                             <div className="flex items-center justify-between gap-3">
-                              <div className="flex items-center gap-2 font-medium text-sm sm:text-base">
+                              <div className="flex items-center gap-2 font-medium text-base">
                                 <Lock
                                   className={`w-4 h-4 shrink-0 ${
                                     isOutgoing ? 'text-teal-200' : 'text-teal-700 dark:text-teal-400'
@@ -6689,95 +6825,95 @@ export default function App() {
                               </button>
                             </div>
                           ) : (
-                            <div className="flex items-start justify-between gap-2.5">
-                              <span className="break-words select-text">{msg.plaintext}</span>
-                              {msg.plaintext.trim() && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    void copyTextToClipboard(msg.plaintext).then((ok) => {
-                                      if (!ok) return;
-                                      setCopiedMsgId(msg.id);
-                                      window.setTimeout(() => {
-                                        setCopiedMsgId((cur) => (cur === msg.id ? null : cur));
-                                      }, 2000);
-                                    });
-                                  }}
-                                  className={`shrink-0 p-1 rounded-md transition-colors cursor-pointer ${
-                                    isOutgoing
-                                      ? 'text-white/80 hover:text-white hover:bg-white/10'
-                                      : 'text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
-                                  }`}
-                                  title="Copiar mensagem"
-                                  aria-label="Copiar mensagem"
-                                >
-                                  {copiedMsgId === msg.id ? (
-                                    <Check className="w-3.5 h-3.5 text-teal-400 shrink-0" />
-                                  ) : (
-                                    <Copy className="w-3.5 h-3.5 shrink-0" />
-                                  )}
-                                </button>
-                              )}
-                            </div>
+                            <span className="block break-words select-text">{msg.plaintext}</span>
                           )}
                         </div>
 
-                        <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400 tabular-nums px-1">
-                          <span>{formatTime(msg.timestamp)}</span>
-                          {msg.transport === 'local-network' && (
-                            <span
-                              className="inline-flex items-center"
-                              title={
-                                msg.status === 'read'
-                                  ? 'Visualizada'
-                                  : msg.status === 'delivered'
-                                  ? 'Entregue'
-                                  : msg.status === 'received'
-                                  ? 'Recebida'
-                                  : 'Enviando / Na fila'
-                              }
-                            >
-                              {msg.status === 'read' ? (
-                                <CheckCheck className="w-4 h-4 text-sky-500 dark:text-sky-400 shrink-0" />
-                              ) : msg.status === 'delivered' || msg.status === 'received' ? (
-                                <CheckCheck className="w-4 h-4 text-slate-400 dark:text-slate-500 shrink-0" />
-                              ) : (
-                                <Check className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500 shrink-0" />
-                              )}
-                            </span>
-                          )}
-                          <span aria-hidden="true">·</span>
-                          <span>
-                            {msg.transport === 'offline-packet'
-                              ? 'Pacote offline'
-                              : msg.status === 'read'
-                              ? 'Visualizada'
-                              : msg.status === 'delivered'
-                              ? 'Entregue'
-                              : msg.status === 'queued'
-                              ? outbox.some((o) => o.id === msg.id)
-                                ? 'Aguardando sua conexão'
-                                : 'Na caixa cifrada · Entrega ao conectar'
-                              : msg.status === 'peer_offline'
-                              ? 'Destinatário offline na rede'
-                              : msg.status === 'received'
-                              ? 'Recebida'
-                              : 'Enviando...'}
-                          </span>
-                          {msg.ratchetStep !== undefined && (
-                            <>
-                              <span aria-hidden="true">·</span>
-                              <span>Chave #{msg.ratchetStep}</span>
-                            </>
-                          )}
-                          {msg.expiresAt !== undefined && (
-                            <>
-                              <span aria-hidden="true">·</span>
-                              <span className="inline-flex items-center gap-1 text-teal-700 dark:text-teal-400 font-medium">
-                                <Timer className="w-3 h-3" />
-                                <span>Apaga em {formatRemainingExpiry(msg.expiresAt, nowTick)}</span>
+                        <div
+                          className={`mt-1 flex items-center gap-1.5 text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 tabular-nums px-0.5 ${
+                            isIncomingFullText ? 'w-full justify-between' : ''
+                          }`}
+                        >
+                          <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                            <span>{formatTime(msg.timestamp)}</span>
+                            {msg.transport === 'local-network' && (
+                              <span
+                                className="inline-flex items-center"
+                                title={
+                                  msg.status === 'read'
+                                    ? 'Visualizada'
+                                    : msg.status === 'delivered'
+                                    ? 'Entregue'
+                                    : msg.status === 'received'
+                                    ? 'Recebida'
+                                    : 'Enviando / Na fila'
+                                }
+                              >
+                                {msg.status === 'read' ? (
+                                  <CheckCheck className="w-3.5 h-3.5 text-sky-500 dark:text-sky-400 shrink-0" />
+                                ) : msg.status === 'delivered' || msg.status === 'received' ? (
+                                  <CheckCheck className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500 shrink-0" />
+                                ) : (
+                                  <Check className="w-3 h-3 text-slate-400 dark:text-slate-500 shrink-0" />
+                                )}
                               </span>
-                            </>
+                            )}
+                            <span aria-hidden="true">·</span>
+                            <span>
+                              {msg.transport === 'offline-packet'
+                                ? 'Pacote offline'
+                                : msg.status === 'read'
+                                ? 'Visualizada'
+                                : msg.status === 'delivered'
+                                ? 'Entregue'
+                                : msg.status === 'queued'
+                                ? outbox.some((o) => o.id === msg.id)
+                                  ? 'Aguardando sua conexão'
+                                  : 'Na caixa cifrada · Entrega ao conectar'
+                                : msg.status === 'peer_offline'
+                                ? 'Destinatário offline na rede'
+                                : msg.status === 'received'
+                                ? 'Recebida'
+                                : 'Enviando...'}
+                            </span>
+                            {msg.ratchetStep !== undefined && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span>Chave #{msg.ratchetStep}</span>
+                              </>
+                            )}
+                            {msg.expiresAt !== undefined && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span className="inline-flex items-center gap-1 text-teal-700 dark:text-teal-400 font-medium">
+                                  <Timer className="w-3 h-3" />
+                                  <span>Apaga em {formatRemainingExpiry(msg.expiresAt, nowTick)}</span>
+                                </span>
+                              </>
+                            )}
+                          </div>
+                          {isPlainTextMessage && msg.plaintext.trim() && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                void copyTextToClipboard(msg.plaintext).then((ok) => {
+                                  if (!ok) return;
+                                  setCopiedMsgId(msg.id);
+                                  window.setTimeout(() => {
+                                    setCopiedMsgId((cur) => (cur === msg.id ? null : cur));
+                                  }, 2000);
+                                });
+                              }}
+                              className="shrink-0 inline-flex items-center justify-center p-1 rounded-md text-slate-400 hover:text-slate-700 dark:text-slate-500 dark:hover:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                              title="Copiar mensagem"
+                              aria-label="Copiar mensagem"
+                            >
+                              {copiedMsgId === msg.id ? (
+                                <Check className="w-3 h-3 text-teal-600 dark:text-teal-400 shrink-0" />
+                              ) : (
+                                <Copy className="w-3 h-3 shrink-0" />
+                              )}
+                            </button>
                           )}
                         </div>
                       </div>
@@ -6813,7 +6949,33 @@ export default function App() {
                   </p>
                 )}
 
-                {isRecordingAudio ? (
+                {!activeContact.verified ? (
+                  <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-red-200 dark:border-red-900/60 bg-red-50/70 dark:bg-red-950/30 px-3.5 py-2.5">
+                    <div className="flex items-center gap-2 min-w-0 text-xs sm:text-sm text-red-800 dark:text-red-200">
+                      <ShieldAlert className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0" />
+                      <span className="leading-snug">
+                        {activeContact.keyChangeBlocked
+                          ? 'A chave deste contato mudou. Revise antes de voltar a enviar mensagens.'
+                          : 'Mensagens bloqueadas até confirmar este contato.'}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (activeContact.keyChangeBlocked) {
+                          setSafetyModalPeerId(activeContact.peerId);
+                        } else {
+                          handleToggleVerified(activeContact.peerId);
+                        }
+                        setComposerError('');
+                      }}
+                      className="min-h-[40px] inline-flex items-center gap-1.5 rounded-xl bg-red-600 hover:bg-red-700 px-4 py-2 text-xs sm:text-sm font-semibold text-white transition-colors cursor-pointer shrink-0 whitespace-nowrap"
+                    >
+                      <ShieldCheck className="w-4 h-4" />
+                      <span>{activeContact.keyChangeBlocked ? 'Revisar Chave' : 'Verificar'}</span>
+                    </button>
+                  </div>
+                ) : isRecordingAudio ? (
                   <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-red-200 dark:border-red-900 bg-red-50/70 dark:bg-red-950/30 px-3.5 py-2">
                     <div className="flex items-center gap-2.5 text-sm font-medium text-red-700 dark:text-red-300">
                       <span className="h-2.5 w-2.5 rounded-full bg-red-600 shrink-0" />
@@ -6926,20 +7088,27 @@ export default function App() {
         </main>
       </div>
 
-      {/* Mobile Bottom Tab Navigation (hidden inside active chat to keep thread + audio bar spacious) */}
-      {!showMobileChatOnly && (
+      {/* Mobile Bottom Tab Navigation (stays anchored at bottom across Conversas, Adicionar, Minha Chave, and Decifrar; hidden inside active chat and full-screen search) */}
+      {!showMobileChatOnly && !isSearchOpen && (
       <nav
-        className="md:hidden fixed bottom-0 left-0 right-0 z-40 h-[calc(4rem+env(safe-area-inset-bottom))] pb-[env(safe-area-inset-bottom)] bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 grid grid-cols-4 items-center"
+        className="md:hidden shrink-0 h-[calc(4rem+env(safe-area-inset-bottom))] pb-[env(safe-area-inset-bottom)] bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 grid grid-cols-4 items-center z-40"
         aria-label="Navegação móvel"
       >
         <button
           type="button"
           onClick={() => setActiveView('chats')}
-          className={`min-h-[44px] flex flex-col items-center justify-center gap-0.5 cursor-pointer ${
+          className={`relative min-h-[44px] flex flex-col items-center justify-center gap-0.5 cursor-pointer ${
             activeView === 'chats' ? 'text-teal-700 dark:text-teal-400' : 'text-slate-500 dark:text-slate-400'
           }`}
         >
-          <MessageSquareLock className="w-5 h-5" />
+          <span className="relative inline-flex">
+            <MessageSquareLock className="w-5 h-5" />
+            {pendingRequests.length > 0 && (
+              <span className="absolute -top-1 -right-2 h-4 min-w-4 px-1 rounded-full bg-red-600 text-[10px] font-bold text-white flex items-center justify-center tabular-nums">
+                {pendingRequests.length}
+              </span>
+            )}
+          </span>
           <span className="text-[11px] font-medium">Conversas</span>
         </button>
         <button
@@ -6973,6 +7142,150 @@ export default function App() {
           <span className="text-[11px] font-medium">Decifrar</span>
         </button>
       </nav>
+      )}
+
+      {/* Full-Screen Buscar Chats Overlay */}
+      {isSearchOpen && (
+        <div className="fixed inset-0 z-50 bg-white dark:bg-slate-950 flex flex-col pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]">
+          <div className="shrink-0 h-14 px-3 border-b border-slate-200 dark:border-slate-800 flex items-center gap-2.5 bg-white dark:bg-slate-900">
+            <button
+              type="button"
+              onClick={() => setIsSearchOpen(false)}
+              className="min-h-[40px] min-w-[40px] -ml-1 flex items-center justify-center rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              aria-label="Voltar"
+            >
+              <ArrowLeft className="w-5 h-5" />
+            </button>
+            <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+              Buscar Chats
+            </h2>
+          </div>
+
+          <div className="shrink-0 px-3 py-2.5 border-b border-slate-100 dark:border-slate-800/80 bg-white dark:bg-slate-900">
+            <div className="relative flex items-center">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 pointer-events-none" />
+              <input
+                type="search"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Buscar chats..."
+                autoFocus
+                className="w-full h-9 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 pl-9 pr-8 text-sm text-[#1f1f1f] dark:text-[#e3e3e3] placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:bg-white dark:focus:bg-slate-950"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 absolute right-1.5 cursor-pointer"
+                  aria-label="Limpar busca"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="flex-1 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800/80">
+            {filteredContacts.map((contact) => {
+              const contactMsgs = messages.filter((m) => m.contactPeerId === contact.peerId);
+              const lastMsg = contactMsgs[contactMsgs.length - 1];
+              const isPeerOnline =
+                connectionState === 'connected' &&
+                Boolean(
+                  onlinePeers[contact.peerId] ||
+                    (contact.theirAliasId && onlinePeers[contact.theirAliasId])
+                );
+              return (
+                <button
+                  key={contact.peerId}
+                  type="button"
+                  onClick={() => {
+                    setActiveView('chats');
+                    setSelectedPeerId(contact.peerId);
+                    setIsSearchOpen(false);
+                  }}
+                  className="w-full text-left px-4 py-3 flex items-center gap-3 hover:bg-slate-50 dark:hover:bg-slate-900 transition-colors cursor-pointer"
+                >
+                  <div className="relative shrink-0">
+                    <div className="h-10 w-10 rounded-full bg-teal-700 text-white text-sm font-semibold flex items-center justify-center">
+                      {contact.displayName.slice(0, 2).toUpperCase()}
+                    </div>
+                    {isPeerOnline && (
+                      <span className="absolute -bottom-0.5 -right-0.5 h-3 w-3 rounded-full bg-emerald-500 border-2 border-white dark:border-slate-950" />
+                    )}
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-sm font-semibold text-[#1f1f1f] dark:text-[#e3e3e3] truncate">
+                      {contact.displayName}
+                    </p>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                      {lastMsg ? lastMsg.plaintext : contact.verified ? 'Verificado' : 'Verificar'}
+                    </p>
+                  </div>
+                  <ChevronRight className="w-4 h-4 text-slate-300 dark:text-slate-600 shrink-0" />
+                </button>
+              );
+            })}
+
+            {searchQuery.trim().length >= 2 &&
+              connectionState === 'connected' &&
+              (searchingDirectory || directoryMatches.length > 0) && (
+                <div className="p-3 bg-slate-50/70 dark:bg-slate-900/50 space-y-2">
+                  <p className="text-xs font-semibold text-slate-600 dark:text-slate-300 px-1">
+                    {searchingDirectory ? 'Procurando no Selo...' : 'Pessoas encontradas no Selo'}
+                  </p>
+                  {directoryMatches.map((peer) => (
+                    <div
+                      key={peer.peerId}
+                      className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-2.5 flex items-center justify-between gap-2.5"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <div className="relative shrink-0">
+                          <div className="h-9 w-9 rounded-full bg-teal-700 text-white text-xs font-semibold flex items-center justify-center">
+                            {peer.displayName.slice(0, 2).toUpperCase()}
+                          </div>
+                          <span
+                            className={`absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border-2 border-white dark:border-slate-900 ${
+                              peer.online ? 'bg-emerald-500' : 'bg-slate-400 dark:bg-slate-600'
+                            }`}
+                          />
+                        </div>
+                        <div className="min-w-0">
+                          <p className="text-sm font-semibold text-[#1f1f1f] dark:text-[#e3e3e3] truncate">
+                            {peer.displayName}
+                          </p>
+                          <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                            {peer.online ? 'Online agora' : 'Offline · Recebe ao entrar'}
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void handleConnectDirectoryPeer(peer);
+                          setIsSearchOpen(false);
+                        }}
+                        className="min-h-[34px] inline-flex items-center gap-1 rounded-lg bg-teal-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-teal-800 cursor-pointer whitespace-nowrap shrink-0"
+                      >
+                        <UserPlus className="w-3.5 h-3.5" />
+                        <span>Conectar</span>
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+            {filteredContacts.length === 0 &&
+              !searchingDirectory &&
+              directoryMatches.length === 0 && (
+                <div className="p-8 text-center text-sm text-slate-500 dark:text-slate-400">
+                  {searchQuery.trim().length < 2
+                    ? 'Digite um nome para buscar seus chats ou contatos no Selo.'
+                    : `Nenhum resultado para "${searchQuery.trim()}".`}
+                </div>
+              )}
+          </div>
+        </div>
       )}
 
       {/* Modals */}

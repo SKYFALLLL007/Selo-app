@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   ClipboardPaste,
   LockOpen,
@@ -18,6 +18,7 @@ import {
   OFFLINE_SEALED_ROUTING_ID,
   unsealMessageEnvelope,
 } from '../lib/sealedSender';
+import { readTextFromClipboard } from '../lib/clipboard';
 import { seloSentinelAI } from '../lib/seloSentinelAI';
 import type { ChatMessage, Contact, RatchetState, UserIdentity } from '../types';
 
@@ -41,6 +42,7 @@ export const DecryptPacketPanel: React.FC<DecryptPacketPanelProps> = ({
   const [rawPacket, setRawPacket] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
+  const packetInputRef = useRef<HTMLTextAreaElement | null>(null);
 
   const decryptRatchetEnvelopeWithContacts = async (
     env: ReturnType<typeof compactBytesToRatchetEnvelope>
@@ -71,14 +73,20 @@ export const DecryptPacketPanel: React.FC<DecryptPacketPanelProps> = ({
   };
 
   const handlePaste = async () => {
-    try {
-      const text = await navigator.clipboard.readText();
-      if (text) {
-        setRawPacket(text);
-        setErrorMsg('');
-      }
-    } catch {
-      // Clipboard fallback
+    setErrorMsg('');
+    const result = await readTextFromClipboard(packetInputRef.current);
+    if (result.ok) {
+      setRawPacket(result.text);
+      setErrorMsg('');
+      return;
+    }
+    if (result.empty) {
+      setErrorMsg('A área de transferência está vazia. Copie o código cifrado primeiro.');
+    } else {
+      packetInputRef.current?.focus();
+      setErrorMsg(
+        'Toque e segure no campo abaixo e escolha "Colar" (o aparelho bloqueou a leitura automática).'
+      );
     }
   };
 
@@ -275,11 +283,11 @@ export const DecryptPacketPanel: React.FC<DecryptPacketPanelProps> = ({
   };
 
   return (
-    <div className="flex flex-col gap-5">
+    <div className="flex flex-col gap-3 sm:gap-5">
       <div className="flex items-start justify-between gap-4">
         <div>
-          <h2 className="text-xl font-semibold text-slate-900 dark:text-slate-100">Decifrar Mensagem Offline</h2>
-          <p className="mt-1 text-sm text-slate-600 dark:text-slate-300">
+          <h2 className="text-lg sm:text-xl font-semibold text-slate-900 dark:text-slate-100">Decifrar Mensagem Offline</h2>
+          <p className="mt-0.5 sm:mt-1 text-xs sm:text-sm text-slate-600 dark:text-slate-300">
             Cole um pacote criptografado recebido para decifrar e salvar na conversa.
           </p>
         </div>
@@ -295,7 +303,7 @@ export const DecryptPacketPanel: React.FC<DecryptPacketPanelProps> = ({
         )}
       </div>
 
-      <form onSubmit={handleDecryptText} className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4">
+      <form onSubmit={handleDecryptText} className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 space-y-3 sm:space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <label htmlFor="packet-input" className="text-sm font-semibold text-slate-900 dark:text-slate-100">
             Pacote Criptografado
@@ -311,6 +319,7 @@ export const DecryptPacketPanel: React.FC<DecryptPacketPanelProps> = ({
         </div>
 
         <textarea
+          ref={packetInputRef}
           id="packet-input"
           value={rawPacket}
           onChange={(e) => {
@@ -318,8 +327,7 @@ export const DecryptPacketPanel: React.FC<DecryptPacketPanelProps> = ({
             setErrorMsg('');
           }}
           placeholder="Cole aqui o pacote cifrado (ex: SELO-SS2:... ou SELO-DR3:...)"
-          className="w-full h-36 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 p-3.5 font-mono text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-teal-600 resize-none leading-relaxed"
-          autoFocus
+          className="w-full h-28 sm:h-36 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 p-3.5 font-mono text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-teal-600 resize-none leading-relaxed"
         />
 
         {errorMsg && (

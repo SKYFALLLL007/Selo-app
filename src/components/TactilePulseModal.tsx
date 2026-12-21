@@ -2,7 +2,6 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   Eye,
-  ImagePlus,
   Mic,
   Play,
   RotateCcw,
@@ -86,7 +85,7 @@ export const TactilePulseModal: React.FC<TactilePulseModalProps> = ({
     mimeType: string;
     dataUrl: string;
   } | null>(null);
-  const [recipientSecretPhoto, setRecipientSecretPhoto] = useState<string>(() =>
+  const [, setRecipientSecretPhoto] = useState<string>(() =>
     loadRecipientSecretPhoto()
   );
 

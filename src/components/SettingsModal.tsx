@@ -42,7 +42,6 @@ import type {
   BackgroundLiveAudioMode,
   BackgroundLivePhotoMode,
   FontScale,
-  LivePhotoSourceMode,
   ThemeMode,
 } from '../lib/preferences';
 import {
@@ -320,8 +319,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4">
-      <div className="w-full max-w-lg rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 shadow-xl space-y-5 max-h-[90dvh] overflow-y-auto">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-0 sm:p-4">
+      <div className="w-full max-w-none sm:max-w-3xl h-dvh sm:h-auto sm:max-h-[92dvh] rounded-none sm:rounded-2xl border-0 sm:border sm:border-slate-200 dark:sm:border-slate-800 bg-white dark:bg-slate-900 px-3 py-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] sm:p-6 shadow-xl space-y-4 overflow-y-auto">
         <div className="flex items-start justify-between gap-4">
           <div>
             <h3 className="text-lg font-semibold text-slate-900 dark:text-white">
