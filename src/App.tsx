@@ -7,6 +7,7 @@ import {
   CheckCheck,
   CheckSquare,
   ChevronRight,
+  Clock,
   Copy,
   Download,
   Eraser,
@@ -334,6 +335,61 @@ export default function App() {
   const [selectedPeerId, setSelectedPeerId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [isSearchOpen, setIsSearchOpen] = useState(false);
+  const [searchHistory, setSearchHistory] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem('selo_search_history_v1');
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed)
+        ? parsed
+            .filter((item): item is string => typeof item === 'string' && item.trim().length >= 2)
+            .slice(0, 8)
+        : [];
+    } catch {
+      return [];
+    }
+  });
+  const saveSearchHistoryTerm = useCallback((term: string) => {
+    const clean = term.trim().slice(0, 64);
+    if (clean.length < 2) return;
+    setSearchHistory((prev) => {
+      const next = [
+        clean,
+        ...prev.filter((entry) => entry.toLowerCase() !== clean.toLowerCase()),
+      ].slice(0, 8);
+      try {
+        localStorage.setItem('selo_search_history_v1', JSON.stringify(next));
+      } catch {
+        // Ignore storage errors
+      }
+      return next;
+    });
+  }, []);
+  const removeSearchHistoryTerm = useCallback((term: string) => {
+    setSearchHistory((prev) => {
+      const next = prev.filter((entry) => entry !== term);
+      try {
+        if (next.length === 0) {
+          localStorage.removeItem('selo_search_history_v1');
+        } else {
+          localStorage.setItem('selo_search_history_v1', JSON.stringify(next));
+        }
+      } catch {
+        // Ignore storage errors
+      }
+      return next;
+    });
+  }, []);
+  const clearSearchHistory = useCallback(() => {
+    setSearchHistory([]);
+    setSearchQuery('');
+    setDirectoryMatches([]);
+    try {
+      localStorage.removeItem('selo_search_history_v1');
+    } catch {
+      // Ignore storage errors
+    }
+  }, []);
   const [discoverable, setDiscoverable] = useState(false);
   const [searchable, setSearchable] = useState<boolean>(() => loadSearchablePreference());
   const [restingViewportHeight, setRestingViewportHeight] = useState<number | null>(() =>
@@ -7592,15 +7648,28 @@ export default function App() {
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={() => setIsSearchOpen(false)}
+                onClick={() => {
+                  setIsSearchOpen(false);
+                  setSearchQuery('');
+                }}
                 className="min-h-[38px] min-w-[38px] -ml-1 flex items-center justify-center rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                 aria-label="Voltar"
               >
                 <ArrowLeft className="w-5 h-5" />
               </button>
-              <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+              <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100 flex-1 min-w-0 truncate">
                 Buscar Chats
               </h2>
+              <button
+                type="button"
+                onClick={clearSearchHistory}
+                disabled={searchHistory.length === 0 && !searchQuery.trim()}
+                title="Apagar histórico de pesquisa"
+                aria-label="Apagar histórico de pesquisa"
+                className="min-h-[38px] min-w-[38px] -mr-1 flex items-center justify-center rounded-xl text-slate-500 dark:text-slate-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 disabled:opacity-30 disabled:pointer-events-none transition-colors cursor-pointer shrink-0"
+              >
+                <Trash2 className="w-5 h-5" />
+              </button>
             </div>
 
             <div className="relative flex items-center">
@@ -7609,6 +7678,11 @@ export default function App() {
                 type="search"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && searchQuery.trim().length >= 2) {
+                    saveSearchHistoryTerm(searchQuery);
+                  }
+                }}
                 placeholder="Buscar chats..."
                 autoFocus
                 className="w-full h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 pl-9 pr-8 text-sm text-[#1f1f1f] dark:text-[#e3e3e3] placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:bg-white dark:focus:bg-slate-950"
@@ -7740,88 +7814,91 @@ export default function App() {
                 })}
               </div>
             )}
-            {filteredContacts.map((contact) => {
-              const contactMsgs = messages.filter((m) => m.contactPeerId === contact.peerId);
-              const lastMsg = contactMsgs[contactMsgs.length - 1];
-              const unreadCount = unreadByPeer[contact.peerId] || 0;
-              const isPeerOnline =
-                connectionState === 'connected' &&
-                Boolean(
-                  onlinePeers[contact.peerId] ||
-                    (contact.theirAliasId && onlinePeers[contact.theirAliasId])
-                );
-              const previewText = lastMsg
-                ? lastMsg.plaintext.trim() ||
-                  (lastMsg.attachment ? lastMsg.attachment.name || 'Arquivo recebido' : '')
-                : '';
-              return (
-                <button
-                  key={contact.peerId}
-                  type="button"
-                  onClick={() => {
-                    setActiveView('chats');
-                    setSelectedPeerId(contact.peerId);
-                    setIsSearchOpen(false);
-                  }}
-                  className={`w-full text-left px-4 py-3 flex items-center gap-3 transition-colors cursor-pointer ${
-                    unreadCount > 0
-                      ? 'bg-teal-50/35 dark:bg-teal-950/20 hover:bg-teal-50/60 dark:hover:bg-teal-950/35'
-                      : 'hover:bg-slate-50 dark:hover:bg-slate-900'
-                  }`}
-                >
-                  <div className="relative shrink-0">
-                    <div className="h-10 w-10 rounded-full bg-teal-700 text-white text-sm font-semibold flex items-center justify-center overflow-hidden">
-                      {contact.avatarDataUrl &&
-                      isValidSafeAvatarDataUrl(contact.avatarDataUrl) ? (
-                        <img
-                          src={contact.avatarDataUrl}
-                          alt={contact.displayName}
-                          className="h-full w-full object-cover"
-                        />
-                      ) : (
-                        contact.displayName.slice(0, 2).toUpperCase()
+            {searchQuery.trim().length < 2 && searchHistory.length > 0 && (
+              <div className="p-3 space-y-1">
+                <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 px-1 pb-1">
+                  Pesquisas recentes
+                </p>
+                {searchHistory.map((term) => (
+                  <div
+                    key={term}
+                    className="flex items-center gap-2 rounded-xl hover:bg-slate-50 dark:hover:bg-slate-900 px-2 py-1.5 transition-colors"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setSearchQuery(term)}
+                      className="flex-1 min-w-0 flex items-center gap-2.5 text-left text-sm text-slate-800 dark:text-slate-200 cursor-pointer py-1"
+                    >
+                      <Clock className="w-4 h-4 text-slate-400 dark:text-slate-500 shrink-0" />
+                      <span className="truncate">{term}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => removeSearchHistoryTerm(term)}
+                      className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
+                      aria-label={`Remover "${term}" do histórico`}
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {searchQuery.trim().length >= 2 &&
+              filteredContacts.map((contact) => {
+                const isPeerOnline =
+                  connectionState === 'connected' &&
+                  Boolean(
+                    onlinePeers[contact.peerId] ||
+                      (contact.theirAliasId && onlinePeers[contact.theirAliasId])
+                  );
+                return (
+                  <button
+                    key={contact.peerId}
+                    type="button"
+                    onClick={() => {
+                      saveSearchHistoryTerm(searchQuery);
+                      setActiveView('chats');
+                      setSelectedPeerId(contact.peerId);
+                      setSearchQuery('');
+                      setIsSearchOpen(false);
+                    }}
+                    className="w-full text-left px-4 py-3 flex items-center gap-3 hover:bg-slate-50 dark:hover:bg-slate-900 transition-colors cursor-pointer"
+                  >
+                    <div className="relative shrink-0">
+                      <div className="h-10 w-10 rounded-full bg-teal-700 text-white text-sm font-semibold flex items-center justify-center overflow-hidden">
+                        {contact.avatarDataUrl &&
+                        isValidSafeAvatarDataUrl(contact.avatarDataUrl) ? (
+                          <img
+                            src={contact.avatarDataUrl}
+                            alt={contact.displayName}
+                            className="h-full w-full object-cover"
+                          />
+                        ) : (
+                          contact.displayName.slice(0, 2).toUpperCase()
+                        )}
+                      </div>
+                      {isPeerOnline && (
+                        <span className="absolute -bottom-0.5 -right-0.5 h-3 w-3 rounded-full bg-emerald-500 border-2 border-white dark:border-slate-950" />
                       )}
                     </div>
-                    {isPeerOnline && (
-                      <span className="absolute -bottom-0.5 -right-0.5 h-3 w-3 rounded-full bg-emerald-500 border-2 border-white dark:border-slate-950" />
-                    )}
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center justify-between gap-2">
+                    <div className="min-w-0 flex-1">
                       <p className="text-sm font-semibold text-[#1f1f1f] dark:text-[#e3e3e3] truncate">
                         {contact.displayName}
                       </p>
-                      <span
-                        className={`text-xs tabular-nums shrink-0 ${
-                          unreadCount > 0
-                            ? 'font-semibold text-teal-700 dark:text-teal-400'
-                            : 'text-slate-400 dark:text-slate-500'
-                        }`}
-                      >
-                        {lastMsg ? formatTime(lastMsg.timestamp) : formatTime(contact.addedAt)}
-                      </span>
-                    </div>
-                    <div className="flex items-center justify-between gap-2 mt-0.5">
-                      <p
-                        className={`text-xs truncate ${
-                          unreadCount > 0
-                            ? 'font-medium text-slate-900 dark:text-slate-100'
-                            : 'text-slate-500 dark:text-slate-400'
-                        }`}
-                      >
-                        {lastMsg ? previewText : contact.verified ? 'Verificado' : 'Verificar'}
+                      <p className="text-xs text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                        {isPeerOnline
+                          ? 'Online'
+                          : contact.verified
+                          ? 'Contato verificado'
+                          : 'Contato salvo'}
                       </p>
-                      {unreadCount > 0 && (
-                        <span className="min-w-[20px] h-[20px] px-1.5 rounded-full bg-teal-600 dark:bg-teal-500 text-white text-[10px] font-bold flex items-center justify-center tabular-nums shrink-0">
-                          {unreadCount > 99 ? '99+' : unreadCount}
-                        </span>
-                      )}
                     </div>
-                  </div>
-                  <ChevronRight className="w-4 h-4 text-slate-300 dark:text-slate-600 shrink-0" />
-                </button>
-              );
-            })}
+                    <ChevronRight className="w-4 h-4 text-slate-300 dark:text-slate-600 shrink-0" />
+                  </button>
+                );
+              })}
 
             {searchQuery.trim().length >= 2 &&
               connectionState === 'connected' &&
@@ -7862,7 +7939,9 @@ export default function App() {
                       <button
                         type="button"
                         onClick={() => {
+                          saveSearchHistoryTerm(searchQuery);
                           void handleConnectDirectoryPeer(peer);
+                          setSearchQuery('');
                           setIsSearchOpen(false);
                         }}
                         className="min-h-[34px] inline-flex items-center gap-1 rounded-lg bg-teal-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-teal-800 cursor-pointer whitespace-nowrap shrink-0"
@@ -7876,13 +7955,20 @@ export default function App() {
                 </div>
               )}
 
-            {filteredContacts.length === 0 &&
+            {searchQuery.trim().length < 2 &&
+              searchHistory.length === 0 &&
+              !(connectionState === 'connected' && nearbyPeers.length > 0) && (
+                <div className="p-8 text-center text-sm text-slate-500 dark:text-slate-400">
+                  Digite um nome para buscar contatos no Selo.
+                </div>
+              )}
+
+            {searchQuery.trim().length >= 2 &&
+              filteredContacts.length === 0 &&
               !searchingDirectory &&
               directoryMatches.length === 0 && (
                 <div className="p-8 text-center text-sm text-slate-500 dark:text-slate-400">
-                  {searchQuery.trim().length < 2
-                    ? 'Digite um nome para buscar seus chats ou contatos no Selo.'
-                    : `Nenhum resultado para "${searchQuery.trim()}".`}
+                  {`Nenhum resultado para "${searchQuery.trim()}".`}
                 </div>
               )}
           </div>
