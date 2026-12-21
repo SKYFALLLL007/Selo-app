@@ -1,6 +1,5 @@
 import React, { useState } from 'react';
 import {
-  Archive,
   Bell,
   Brain,
   Check,
@@ -85,7 +84,6 @@ interface SettingsModalProps {
   onToggleBlindPush?: () => void;
   searchable?: boolean;
   onToggleSearchable?: () => void;
-  onOpenVault?: () => void;
   onOpenSentinel?: () => void;
   onOpenMotorDigital?: () => void;
   apkLatestInfo?: ApkLatestInfo | null;
@@ -112,7 +110,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onToggleBlindPush,
   searchable = true,
   onToggleSearchable,
-  onOpenVault,
   onOpenSentinel,
   onOpenMotorDigital,
   apkLatestInfo = null,
@@ -633,11 +630,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           <div className="grid grid-cols-2 gap-1.5">
             {(
               [
-                { id: 'headset', label: 'Tocar No Fone' },
+                { id: 'always', label: 'Tocar' },
                 { id: 'off', label: 'Desligado' },
               ] as const satisfies ReadonlyArray<{ id: BackgroundLiveAudioMode; label: string }>
             ).map((opt) => {
-              const activeMode = appearance.backgroundLiveAudio === 'off' ? 'off' : 'headset';
+              const activeMode = appearance.backgroundLiveAudio === 'off' ? 'off' : 'always';
               const isSelected = activeMode === opt.id;
               return (
                 <button
@@ -1170,32 +1167,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </form>
           )}
         </div>
-
-        {/* Encrypted Vault Backup (.selo) */}
-        {onOpenVault && (
-          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-4 space-y-3">
-            <div className="flex items-center gap-2">
-              <Archive className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
-              <span className="text-sm font-semibold text-slate-900 dark:text-white">
-                Cofre de Backup Criptografado (.selo)
-              </span>
-            </div>
-            <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-              Exporte ou restaure suas chaves privadas, contatos e histórico em um arquivo único protegido por senha (AES-256-GCM + PBKDF2), sem passar por nenhuma nuvem.
-            </p>
-            <button
-              type="button"
-              onClick={() => {
-                onClose();
-                onOpenVault();
-              }}
-              className="w-full min-h-[42px] inline-flex items-center justify-center gap-2 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-sm font-medium px-4 py-2 cursor-pointer transition-colors"
-            >
-              <Archive className="w-4 h-4" />
-              <span>Abrir Gerenciador de Cofre (.selo)</span>
-            </button>
-          </div>
-        )}
 
         {/* Selo Sentinel AI™ Guardian */}
         {onOpenSentinel && (

@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Archive,
   ArrowLeft,
   AudioWaveform,
   Bell,
@@ -11,6 +10,8 @@ import {
   Copy,
   Download,
   Eraser,
+  Eye,
+  EyeOff,
   FileKey2,
   Flame,
   Gamepad2,
@@ -63,7 +64,6 @@ import {
   decryptMessageFromContact,
   derivePeerIdAndFingerprint,
   deriveVoiceCallKey,
-  generateDisposableAlias,
   generateDisposableMailboxId,
   generateIdentity,
 } from './lib/crypto';
@@ -199,7 +199,6 @@ import type {
   VoiceMaskPreset,
   YouTubeSyncEvent,
 } from './types';
-import { AddContactPanel } from './components/AddContactModal';
 import { AttachmentBubble, SAFE_AUDIO_MIMES } from './components/AttachmentBubble';
 import { ContactManageModal, type ContactManageAction } from './components/ContactManageModal';
 import { DecryptPacketPanel } from './components/DecryptPacketModal';
@@ -221,6 +220,7 @@ import {
   type OnlineCheckersSession,
 } from './components/GamesSandboxModal';
 import { VaultModal } from './components/VaultModal';
+import { VaultSafeIcon } from './components/VaultSafeIcon';
 import { SeloSentinelModal } from './components/SeloSentinelModal';
 import { SeloMotorDigitalModal } from './components/SeloMotorDigitalModal';
 import { VoiceCallBar, type VoiceCallStatus } from './components/VoiceCallBar';
@@ -242,7 +242,7 @@ function foldSearchText(raw: string): string {
     .trim();
 }
 
-type WorkspaceView = 'chats' | 'add-contact' | 'my-key';
+type WorkspaceView = 'chats' | 'my-key';
 
 function formatTime(ts: number): string {
   return new Date(ts).toLocaleTimeString('pt-BR', {
@@ -1097,77 +1097,6 @@ export default function App() {
       });
     },
     [deliverRatchetPayload, updateContactRatchet, withPeerLock]
-  );
-
-  const handleAddContactFromModal = useCallback(
-    async (incomingContact: Contact) => {
-      const myId = identityRef.current;
-      if (!myId) return;
-
-      // For SELO-KEY-V2 disposable keys, immediately create an isolated local ECDH identity + mailbox
-      if (incomingContact.theirAliasId && !incomingContact.myLocalIdentity) {
-        const alias = await generateDisposableAlias(myId.displayName);
-        const isolatedIdentity: UserIdentity = {
-          peerId: alias.peerId,
-          displayName: alias.displayName,
-          publicKeyJwk: alias.publicKeyJwk,
-          privateKeyJwk: alias.privateKeyJwk,
-          fingerprint: alias.fingerprint,
-          createdAt: alias.createdAt,
-        };
-        const safety = await computeSafetyVerification(
-          isolatedIdentity.publicKeyJwk,
-          incomingContact.publicKeyJwk
-        );
-        const isolatedContact: Contact = {
-          ...incomingContact,
-          safetyDigits: safety.digits,
-          safetySymbols: safety.symbols,
-          myLocalIdentity: isolatedIdentity,
-          myAliasId: alias.mailboxId,
-        };
-        upsertContact(isolatedContact);
-
-        // Immediately push our disposable mailbox ID & isolated public key inside an E2EE sealed control packet
-        void withPeerLock(isolatedContact.peerId, async () => {
-          const latest =
-            contactsRef.current.find((c) => c.peerId === isolatedContact.peerId) ||
-            isolatedContact;
-          const wireBytes = padWirePayload(
-            encodeControlWirePayload({
-              action: 'alias-sync',
-              mailboxId: alias.mailboxId,
-              sentAt: Date.now(),
-            })
-          );
-          const res = await ratchetEncryptBytes(isolatedIdentity, latest, wireBytes);
-          updateContactRatchet(latest.peerId, res.nextRatchet);
-          await deliverRatchetPayload(
-            latest,
-            res.rawPacket,
-            res.envelope.id,
-            res.envelope.ts
-          );
-        });
-        if (myId.avatarDataUrl && isValidSafeAvatarDataUrl(myId.avatarDataUrl)) {
-          void sendProfileAvatarToContactRef.current(
-            isolatedContact.peerId,
-            myId.avatarDataUrl,
-            isolatedContact
-          );
-        }
-        return;
-      }
-
-      const withBox: Contact = incomingContact.myAliasId
-        ? incomingContact
-        : { ...incomingContact, myAliasId: generateDisposableMailboxId() };
-      upsertContact(withBox);
-      if (myId.avatarDataUrl && isValidSafeAvatarDataUrl(myId.avatarDataUrl)) {
-        void sendProfileAvatarToContactRef.current(withBox.peerId, myId.avatarDataUrl, withBox);
-      }
-    },
-    [deliverRatchetPayload, updateContactRatchet, upsertContact, withPeerLock]
   );
 
   const appendMessageIdempotent = useCallback((msg: ChatMessage, skipExpiry = false) => {
@@ -5687,8 +5616,8 @@ export default function App() {
               onClick={() => setShowVaultModal(true)}
               className="min-h-[38px] px-3.5 rounded-xl border border-teal-500/30 bg-teal-50/70 dark:bg-teal-950/40 text-teal-800 dark:text-teal-300 hover:bg-teal-100 dark:hover:bg-teal-900/50 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
             >
-              <Archive className="w-3.5 h-3.5" />
-              <span>Já tem um cofre? Restaurar Backup (.selo)</span>
+              <VaultSafeIcon className="w-3.5 h-3.5" />
+              <span>Já tem um cofre? Restaurar Backup</span>
             </button>
           </div>
 
@@ -5749,7 +5678,6 @@ export default function App() {
             onToggleBlindPush={() => void handleToggleBlindPush()}
             searchable={searchable}
             onToggleSearchable={() => setSearchable((v) => !v)}
-            onOpenVault={() => setShowVaultModal(true)}
             apkLatestInfo={apkLatestInfo}
             installedApkInfo={installedApkInfo}
             otaStatus={otaStatus}
@@ -5847,14 +5775,15 @@ export default function App() {
           </button>
           <button
             type="button"
-            onClick={() => setActiveView('add-contact')}
-            className={`py-4 border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-              activeView === 'add-contact'
+            onClick={() => setShowVaultModal(true)}
+            className={`py-4 border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center gap-1.5 ${
+              showVaultModal
                 ? 'border-teal-700 dark:border-teal-400 text-slate-900 dark:text-slate-100'
                 : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
             }`}
           >
-            Adicionar Contato
+            <VaultSafeIcon className="w-4 h-4" />
+            <span>Cofre</span>
           </button>
           <button
             type="button"
@@ -5877,7 +5806,7 @@ export default function App() {
             }`}
           >
             <Gamepad2 className="w-4 h-4 shrink-0" />
-            <span>Dama</span>
+            <span>Damas Online</span>
             {pendingGameInvites.length > 0 && (
               <span className="min-w-5 h-5 px-1.5 rounded-full bg-amber-500 text-[11px] font-bold text-slate-950 inline-flex items-center justify-center tabular-nums">
                 {pendingGameInvites.length}
@@ -6100,7 +6029,9 @@ export default function App() {
                 )}
                 <span className="text-xs text-slate-700 dark:text-slate-300 truncate">
                   {connectionState === 'connected'
-                    ? 'Rede local conectada'
+                    ? discoverable
+                      ? 'Visível na rede'
+                      : 'Rede local conectada'
                     : isNativeCapacitorRuntime() && !isRelayServerAvailable()
                     ? 'APK offline (sem servidor)'
                     : 'Modo offline puro'}
@@ -6262,11 +6193,11 @@ export default function App() {
                 {contacts.length === 0 && (
                   <button
                     type="button"
-                    onClick={() => setActiveView('add-contact')}
+                    onClick={() => setIsSearchOpen(true)}
                     className="min-h-[40px] inline-flex items-center gap-1.5 rounded-xl bg-slate-900 dark:bg-teal-700 px-4 py-2 text-xs font-medium text-white hover:bg-slate-800 dark:hover:bg-teal-800 cursor-pointer"
                   >
-                    <UserPlus className="w-3.5 h-3.5" />
-                    <span>Adicionar Primeiro Contato</span>
+                    <Search className="w-3.5 h-3.5" />
+                    <span>Buscar Contatos</span>
                   </button>
                 )}
               </div>
@@ -6477,27 +6408,6 @@ export default function App() {
             !showMobileChatOnly && activeView === 'chats' ? 'hidden md:flex' : 'flex'
           } flex-1 min-w-0 flex-col bg-[#F6F7F9] dark:bg-slate-950 min-h-0`}
         >
-          {activeView === 'add-contact' && (
-            <div className="flex-1 overflow-y-auto p-4 sm:p-8 pb-6 md:pb-8">
-              <div className="max-w-2xl mx-auto">
-                <AddContactPanel
-                  existingContacts={contacts}
-                  nearbyPeers={nearbyPeers}
-                  relayConnected={connectionState === 'connected'}
-                  isOnline={isOnline}
-                  onlinePeers={onlinePeers}
-                  discoverable={discoverable}
-                  onToggleDiscoverable={() => setDiscoverable((v) => !v)}
-                  onOpenSettings={() => setShowSettingsModal(true)}
-                  onAddContact={(c) => void handleAddContactFromModal(c)}
-                  onSendNetworkRequest={(peer) => sendOrQueueHandshake(peer.peerId)}
-                  onSearchDirectory={(q) => searchAllDirectories(q, { includeExisting: true })}
-                  onConnectDirectoryPeer={(peer) => void handleConnectDirectoryPeer(peer)}
-                />
-              </div>
-            </div>
-          )}
-
           {activeView === 'my-key' && (
             <div className="flex-1 overflow-y-auto p-4 sm:p-8 pb-6 md:pb-8">
               <div className="max-w-2xl mx-auto">
@@ -6540,11 +6450,11 @@ export default function App() {
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <button
                     type="button"
-                    onClick={() => setActiveView('add-contact')}
+                    onClick={() => setIsSearchOpen(true)}
                     className="min-h-[48px] flex items-center justify-center gap-2 rounded-xl bg-teal-700 px-4 py-3 text-sm font-medium text-white hover:bg-teal-800 transition-colors cursor-pointer"
                   >
-                    <UserPlus className="w-4 h-4" />
-                    <span>Adicionar Contato</span>
+                    <Search className="w-4 h-4" />
+                    <span>Buscar Contatos</span>
                   </button>
                   <button
                     type="button"
@@ -7356,8 +7266,8 @@ export default function App() {
                           ? isYoutubeOpen
                             ? `Conversar com ${activeContact.displayName}...`
                             : viewOnceDraft
-                            ? `Mensagem para ${activeContact.displayName} (mídia 1x ativa)...`
-                            : `Mensagem cifrada para ${activeContact.displayName}...`
+                            ? 'Mensagem cifrada (1x ativa)'
+                            : 'Mensagem cifrada'
                           : 'Pacote offline: escreva para cifrar em texto...'
                       }
                       className="flex-1 min-h-[48px] max-h-32 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3.5 py-2.5 text-[16px] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:bg-white dark:focus:bg-slate-950 resize-none"
@@ -7424,22 +7334,24 @@ export default function App() {
       {/* Mobile Bottom Tab Navigation (stays anchored at bottom across Conversas, Adicionar, Minha Chave, and Decifrar; hidden inside active chat and full-screen search) */}
       {!showMobileChatOnly && !isSearchOpen && (
       <nav
-        className="md:hidden shrink-0 h-[calc(4rem+env(safe-area-inset-bottom))] pb-[env(safe-area-inset-bottom)] bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 grid grid-cols-4 items-center z-40"
+        className="md:hidden shrink-0 h-[calc(4.15rem+env(safe-area-inset-bottom))] pb-[env(safe-area-inset-bottom)] px-1.5 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 grid grid-cols-4 gap-1 items-center z-40"
         aria-label="Navegação móvel"
       >
         <button
           type="button"
           onClick={() => setActiveView('chats')}
-          className={`relative min-h-[44px] flex flex-col items-center justify-center gap-0.5 cursor-pointer ${
-            activeView === 'chats' ? 'text-teal-700 dark:text-teal-400' : 'text-slate-500 dark:text-slate-400'
+          className={`relative min-h-[48px] min-w-0 px-0.5 flex flex-col items-center justify-center gap-1 cursor-pointer transition-colors ${
+            activeView === 'chats'
+              ? 'text-emerald-600 dark:text-emerald-400 font-semibold'
+              : 'text-slate-500 dark:text-slate-400 font-medium'
           }`}
         >
           <span className="relative inline-flex">
-            <MessageSquareLock className="w-5 h-5" />
+            <MessageSquareLock className="w-5 h-5" strokeWidth={activeView === 'chats' ? 2.4 : 2} />
             {totalUnreadCount + pendingRequests.length > 0 && (
               <span
                 className={`absolute -top-1 -right-2 h-4 min-w-4 px-1 rounded-full text-[10px] font-bold text-white flex items-center justify-center tabular-nums ${
-                  pendingRequests.length > 0 ? 'bg-red-600' : 'bg-teal-600 dark:bg-teal-500'
+                  pendingRequests.length > 0 ? 'bg-red-600' : 'bg-emerald-600 dark:bg-emerald-500'
                 }`}
               >
                 {totalUnreadCount + pendingRequests.length > 99
@@ -7448,48 +7360,63 @@ export default function App() {
               </span>
             )}
           </span>
-          <span className="text-[11px] font-medium">Conversas</span>
+          <span className="text-[10.5px] leading-tight whitespace-nowrap truncate max-w-full">
+            Conversas
+          </span>
         </button>
         <button
           type="button"
-          onClick={() => setActiveView('add-contact')}
-          className={`min-h-[44px] flex flex-col items-center justify-center gap-0.5 cursor-pointer ${
-            activeView === 'add-contact' ? 'text-teal-700 dark:text-teal-400' : 'text-slate-500 dark:text-slate-400'
+          onClick={() => setShowVaultModal(true)}
+          className={`min-h-[48px] min-w-0 px-0.5 flex flex-col items-center justify-center gap-1 cursor-pointer transition-colors ${
+            showVaultModal
+              ? 'text-emerald-600 dark:text-emerald-400 font-semibold'
+              : 'text-slate-500 dark:text-slate-400 font-medium'
           }`}
         >
-          <UserPlus className="w-5 h-5" />
-          <span className="text-[11px] font-medium">Adicionar</span>
+          <VaultSafeIcon className="w-5 h-5" />
+          <span className="text-[10.5px] leading-tight whitespace-nowrap truncate max-w-full">
+            Cofre
+          </span>
         </button>
         <button
           type="button"
           onClick={() => setActiveView('my-key')}
-          className={`min-h-[44px] flex flex-col items-center justify-center gap-0.5 cursor-pointer ${
-            activeView === 'my-key' ? 'text-teal-700 dark:text-teal-400' : 'text-slate-500 dark:text-slate-400'
+          className={`min-h-[48px] min-w-0 px-0.5 flex flex-col items-center justify-center gap-1 cursor-pointer transition-colors ${
+            activeView === 'my-key'
+              ? 'text-emerald-600 dark:text-emerald-400 font-semibold'
+              : 'text-slate-500 dark:text-slate-400 font-medium'
           }`}
         >
-          <KeyRound className="w-5 h-5" />
-          <span className="text-[11px] font-medium">Minha Chave</span>
+          <KeyRound className="w-5 h-5" strokeWidth={activeView === 'my-key' ? 2.4 : 2} />
+          <span className="text-[10.5px] leading-tight whitespace-nowrap truncate max-w-full">
+            Minha Chave
+          </span>
         </button>
         <button
           type="button"
           onClick={() => setShowGamesModal(true)}
-          className={`relative min-h-[44px] flex flex-col items-center justify-center gap-0.5 cursor-pointer ${
+          className={`relative min-h-[48px] min-w-0 px-0.5 flex flex-col items-center justify-center gap-1 cursor-pointer transition-colors ${
             showGamesModal || gameSession?.status === 'playing'
-              ? 'text-teal-700 dark:text-teal-400'
+              ? 'text-emerald-600 dark:text-emerald-400 font-semibold'
               : pendingGameInvites.length > 0
-              ? 'text-amber-600 dark:text-amber-400'
-              : 'text-slate-500 dark:text-slate-400'
+              ? 'text-amber-600 dark:text-amber-400 font-semibold'
+              : 'text-slate-500 dark:text-slate-400 font-medium'
           }`}
         >
           <span className="relative inline-flex">
-            <Gamepad2 className="w-5 h-5" />
+            <Gamepad2
+              className="w-5 h-5"
+              strokeWidth={showGamesModal || gameSession?.status === 'playing' ? 2.4 : 2}
+            />
             {pendingGameInvites.length > 0 && (
               <span className="absolute -top-1 -right-2 h-4 min-w-4 px-1 rounded-full bg-amber-500 text-[10px] font-bold text-slate-950 flex items-center justify-center tabular-nums">
                 {pendingGameInvites.length}
               </span>
             )}
           </span>
-          <span className="text-[11px] font-medium">Dama</span>
+          <span className="text-[10.5px] leading-tight whitespace-nowrap truncate max-w-full">
+            Damas Online
+          </span>
         </button>
       </nav>
       )}
@@ -7497,21 +7424,21 @@ export default function App() {
       {/* Full-Screen Buscar Chats Overlay */}
       {isSearchOpen && (
         <div className="fixed inset-0 z-50 bg-white dark:bg-slate-950 flex flex-col pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]">
-          <div className="shrink-0 h-14 px-3 border-b border-slate-200 dark:border-slate-800 flex items-center gap-2.5 bg-white dark:bg-slate-900">
-            <button
-              type="button"
-              onClick={() => setIsSearchOpen(false)}
-              className="min-h-[40px] min-w-[40px] -ml-1 flex items-center justify-center rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-              aria-label="Voltar"
-            >
-              <ArrowLeft className="w-5 h-5" />
-            </button>
-            <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-              Buscar Chats
-            </h2>
-          </div>
+          <div className="shrink-0 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-3 pt-2 pb-2.5 space-y-2">
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setIsSearchOpen(false)}
+                className="min-h-[38px] min-w-[38px] -ml-1 flex items-center justify-center rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                aria-label="Voltar"
+              >
+                <ArrowLeft className="w-5 h-5" />
+              </button>
+              <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                Buscar Chats
+              </h2>
+            </div>
 
-          <div className="shrink-0 px-3 py-2.5 border-b border-slate-100 dark:border-slate-800/80 bg-white dark:bg-slate-900">
             <div className="relative flex items-center">
               <Search className="w-4 h-4 text-slate-400 absolute left-3 pointer-events-none" />
               <input
@@ -7520,7 +7447,7 @@ export default function App() {
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Buscar chats..."
                 autoFocus
-                className="w-full h-9 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 pl-9 pr-8 text-sm text-[#1f1f1f] dark:text-[#e3e3e3] placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:bg-white dark:focus:bg-slate-950"
+                className="w-full h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 pl-9 pr-8 text-sm text-[#1f1f1f] dark:text-[#e3e3e3] placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:bg-white dark:focus:bg-slate-950"
               />
               {searchQuery && (
                 <button
@@ -7533,9 +7460,122 @@ export default function App() {
                 </button>
               )}
             </div>
+
+            {/* Network Signal & Single Oculto / Visível Toggle */}
+            <div className="flex items-center justify-between gap-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 px-3 py-2.5">
+              <div className="flex items-center gap-2.5 min-w-0">
+                {connectionState === 'connected' ? (
+                  <Wifi className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                ) : (
+                  <WifiOff className="w-4 h-4 text-slate-400 dark:text-slate-500 shrink-0" />
+                )}
+                <div className="min-w-0">
+                  <p className="text-sm font-medium text-slate-800 dark:text-slate-100 truncate">
+                    {connectionState === 'connected'
+                      ? discoverable
+                        ? 'Visível na rede'
+                        : 'Rede local conectada'
+                      : isNativeCapacitorRuntime() && !isRelayServerAvailable()
+                      ? 'APK offline (sem servidor)'
+                      : 'Modo offline puro'}
+                  </p>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                    {connectionState === 'connected'
+                      ? discoverable
+                        ? 'Outras pessoas na rede conseguem ver e conectar'
+                        : 'Seu perfil está oculto para aparelhos próximos'
+                      : 'Conecte-se à rede para ficar visível'}
+                  </p>
+                </div>
+              </div>
+
+              {connectionState !== 'connected' &&
+              isNativeCapacitorRuntime() &&
+              !isRelayServerAvailable() ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsSearchOpen(false);
+                    setShowSettingsModal(true);
+                  }}
+                  className="min-h-[36px] inline-flex items-center gap-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 px-3 py-1.5 text-xs font-medium text-white transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <span>Configurar</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setDiscoverable((v) => !v)}
+                  disabled={connectionState !== 'connected'}
+                  className={`min-h-[36px] inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-40 disabled:cursor-not-allowed ${
+                    discoverable
+                      ? 'bg-emerald-600 text-white hover:bg-emerald-700'
+                      : 'bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700'
+                  }`}
+                >
+                  {discoverable ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+                  <span>{discoverable ? 'Visível' : 'Oculto'}</span>
+                </button>
+              )}
+            </div>
           </div>
 
           <div className="flex-1 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800/80">
+            {connectionState === 'connected' && nearbyPeers.length > 0 && (
+              <div className="p-3 bg-teal-50/40 dark:bg-teal-950/20 space-y-2">
+                <p className="text-xs font-semibold text-teal-800 dark:text-teal-300 px-1">
+                  Aparelhos próximos na rede ({nearbyPeers.length})
+                </p>
+                {nearbyPeers.map((peer) => {
+                  const alreadyContact = contacts.some((c) => c.peerId === peer.peerId);
+                  return (
+                    <div
+                      key={peer.peerId}
+                      className="rounded-xl border border-teal-200/70 dark:border-teal-900/60 bg-white dark:bg-slate-900 px-3 py-2 flex items-center justify-between gap-2.5"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <div className="h-8 w-8 rounded-full bg-teal-700 text-white text-xs font-semibold flex items-center justify-center shrink-0">
+                          {peer.displayName.slice(0, 2).toUpperCase()}
+                        </div>
+                        <div className="min-w-0">
+                          <p className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+                            {peer.displayName}
+                          </p>
+                          <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                            Visível na rede local
+                          </p>
+                        </div>
+                      </div>
+                      {alreadyContact ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActiveView('chats');
+                            setSelectedPeerId(peer.peerId);
+                            setIsSearchOpen(false);
+                          }}
+                          className="min-h-[32px] rounded-lg border border-slate-300 dark:border-slate-700 px-3 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer shrink-0"
+                        >
+                          Abrir
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            sendOrQueueHandshake(peer.peerId);
+                            setIsSearchOpen(false);
+                          }}
+                          className="min-h-[32px] inline-flex items-center gap-1 rounded-lg bg-teal-700 hover:bg-teal-800 px-3 text-xs font-medium text-white cursor-pointer shrink-0"
+                        >
+                          <UserPlus className="w-3.5 h-3.5" />
+                          <span>Conectar</span>
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
             {filteredContacts.map((contact) => {
               const contactMsgs = messages.filter((m) => m.contactPeerId === contact.peerId);
               const lastMsg = contactMsgs[contactMsgs.length - 1];
@@ -7701,7 +7741,6 @@ export default function App() {
           onToggleBlindPush={() => void handleToggleBlindPush()}
           searchable={searchable}
           onToggleSearchable={() => setSearchable((v) => !v)}
-          onOpenVault={() => setShowVaultModal(true)}
           onOpenSentinel={() => setShowSentinelModal(true)}
           onOpenMotorDigital={() => setShowMotorDigitalModal(true)}
           apkLatestInfo={apkLatestInfo}

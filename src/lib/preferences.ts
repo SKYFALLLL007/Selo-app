@@ -46,9 +46,7 @@ export function loadAppearancePreferences(): AppearancePreferences {
         ? parsed.voiceMask
         : 'off';
     const validBgAudio: BackgroundLiveAudioMode =
-      parsed.backgroundLiveAudio === 'headset' || parsed.backgroundLiveAudio === 'off'
-        ? parsed.backgroundLiveAudio
-        : 'always';
+      parsed.backgroundLiveAudio === 'off' ? 'off' : 'always';
     const validBgPhoto: BackgroundLivePhotoMode =
       parsed.backgroundLivePhoto === 'open-only' || parsed.backgroundLivePhoto === 'off'
         ? parsed.backgroundLivePhoto

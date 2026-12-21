@@ -620,6 +620,7 @@ async function startServer() {
     next();
   });
 
+  app.use('/api/vault/zk', express.json({ limit: '6mb' }));
   app.use(express.json({ limit: '64kb' }));
 
   app.post('/api/sentinel/token', rateLimitAuth, (req, res) => {
@@ -866,6 +867,107 @@ async function startServer() {
     } catch {
       res.status(500).send('Erro no download');
     }
+  });
+
+  interface ZkVaultEntry {
+    authHash: string;
+    blob: string;
+    size: number;
+    updatedAt: number;
+  }
+
+  const zkVaults = new Map<string, ZkVaultEntry>();
+  const ZK_VAULT_ID_RE = /^[a-f0-9]{64}$/;
+  const ZK_AUTH_TOKEN_RE = /^[a-f0-9]{64}$/;
+  const MAX_ZK_VAULT_BLOB_CHARS = 5 * 1024 * 1024;
+  const MAX_ZK_VAULTS_TOTAL = 200;
+  const rateLimitZkVaultWrite = createRateLimiter(8, 60_000);
+  const rateLimitZkVaultRead = createRateLimiter(6, 60_000);
+
+  function hashZkAuthToken(token: string): Buffer {
+    return crypto.createHash('sha256').update(token, 'utf8').digest();
+  }
+
+  function verifyZkAuthToken(token: string, expectedHexHash: string): boolean {
+    if (!ZK_AUTH_TOKEN_RE.test(token) || !ZK_AUTH_TOKEN_RE.test(expectedHexHash)) return false;
+    const a = hashZkAuthToken(token);
+    const b = Buffer.from(expectedHexHash, 'hex');
+    if (a.length !== b.length) return false;
+    return crypto.timingSafeEqual(a, b);
+  }
+
+  app.put('/api/vault/zk', rateLimitZkVaultWrite, (req, res) => {
+    const body = req.body as { vaultId?: unknown; authToken?: unknown; blob?: unknown } | undefined;
+    const vaultId = typeof body?.vaultId === 'string' ? body.vaultId : '';
+    const authToken = typeof body?.authToken === 'string' ? body.authToken : '';
+    const blob = typeof body?.blob === 'string' ? body.blob : '';
+
+    if (!ZK_VAULT_ID_RE.test(vaultId) || !ZK_AUTH_TOKEN_RE.test(authToken)) {
+      res.status(400).json({ ok: false, error: 'Identificadores criptográficos inválidos.' });
+      return;
+    }
+    if (
+      blob.length < 40 ||
+      blob.length > MAX_ZK_VAULT_BLOB_CHARS ||
+      !blob.trimStart().startsWith('{')
+    ) {
+      res.status(400).json({ ok: false, error: 'Tamanho ou formato do cofre inválido (máximo 5 MB).' });
+      return;
+    }
+
+    const existing = zkVaults.get(vaultId);
+    if (existing && !verifyZkAuthToken(authToken, existing.authHash)) {
+      res.status(403).json({ ok: false, error: 'Não autorizado a atualizar este cofre.' });
+      return;
+    }
+    if (!existing && zkVaults.size >= MAX_ZK_VAULTS_TOTAL) {
+      res.status(507).json({ ok: false, error: 'Capacidade de cofres no servidor atingida.' });
+      return;
+    }
+
+    const now = Date.now();
+    const authHash = hashZkAuthToken(authToken).toString('hex');
+    zkVaults.set(vaultId, {
+      authHash,
+      blob,
+      size: blob.length,
+      updatedAt: now,
+    });
+    schedulePersistState();
+    res.json({ ok: true, updatedAt: now, size: blob.length });
+  });
+
+  app.post('/api/vault/zk/get', rateLimitZkVaultRead, (req, res) => {
+    const body = req.body as { vaultId?: unknown } | undefined;
+    const vaultId = typeof body?.vaultId === 'string' ? body.vaultId : '';
+    if (!ZK_VAULT_ID_RE.test(vaultId)) {
+      res.status(404).json({ ok: false, error: 'Cofre não encontrado.' });
+      return;
+    }
+    const entry = zkVaults.get(vaultId);
+    if (!entry) {
+      res.status(404).json({ ok: false, error: 'Cofre não encontrado.' });
+      return;
+    }
+    res.json({ ok: true, blob: entry.blob, size: entry.size, updatedAt: entry.updatedAt });
+  });
+
+  app.delete('/api/vault/zk', rateLimitZkVaultRead, (req, res) => {
+    const body = req.body as { vaultId?: unknown; authToken?: unknown } | undefined;
+    const vaultId = typeof body?.vaultId === 'string' ? body.vaultId : '';
+    const authToken = typeof body?.authToken === 'string' ? body.authToken : '';
+    if (!ZK_VAULT_ID_RE.test(vaultId) || !ZK_AUTH_TOKEN_RE.test(authToken)) {
+      res.status(404).json({ ok: false, error: 'Cofre não encontrado.' });
+      return;
+    }
+    const entry = zkVaults.get(vaultId);
+    if (!entry || !verifyZkAuthToken(authToken, entry.authHash)) {
+      res.status(404).json({ ok: false, error: 'Cofre não encontrado ou credenciais inválidas.' });
+      return;
+    }
+    zkVaults.delete(vaultId);
+    schedulePersistState();
+    res.json({ ok: true });
   });
 
   const GITHUB_REPO = process.env.SELO_GITHUB_REPO?.trim() || 'SKYFALLLL007/Selo-app';
@@ -1461,6 +1563,7 @@ async function startServer() {
     pendingHandshakes: Array<[string, QueuedHandshake[]]>;
     pendingAcks: Array<[string, QueuedAck[]]>;
     pushSubscriptions: Array<[string, Array<[string, StoredPushSubscription]>]>;
+    zkVaults?: Array<[string, ZkVaultEntry]>;
   }
 
   function normalizeUniqueNameKey(name: string): string {
@@ -1549,6 +1652,7 @@ async function startServer() {
         k,
         Array.from(map.entries()),
       ]),
+      zkVaults: Array.from(zkVaults.entries()),
     };
     return JSON.stringify(payload);
   }
@@ -1707,6 +1811,26 @@ async function startServer() {
               }
             }
             if (subMap.size > 0) pushSubscriptionsByTarget.set(targetId, subMap);
+          }
+        }
+        if (Array.isArray(parsed.zkVaults)) {
+          for (const [k, v] of parsed.zkVaults) {
+            if (
+              ZK_VAULT_ID_RE.test(k) &&
+              v &&
+              typeof v.authHash === 'string' &&
+              ZK_AUTH_TOKEN_RE.test(v.authHash) &&
+              typeof v.blob === 'string' &&
+              v.blob.length >= 40 &&
+              v.blob.length <= MAX_ZK_VAULT_BLOB_CHARS
+            ) {
+              zkVaults.set(k, {
+                authHash: v.authHash,
+                blob: v.blob,
+                size: v.blob.length,
+                updatedAt: typeof v.updatedAt === 'number' ? v.updatedAt : now,
+              });
+            }
           }
         }
         break;

@@ -1,26 +1,33 @@
-import React, { useState, useRef } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
-  Archive,
   ArrowDownToLine,
   CheckCircle2,
+  Cloud,
   FileCheck2,
+  FolderOpen,
   KeyRound,
   Lock,
   ShieldAlert,
   ShieldCheck,
+  Trash2,
   Upload,
   X,
 } from 'lucide-react';
 import {
   createEncryptedVault,
   decryptEncryptedVault,
+  deleteZkVaultFromCloud,
   downloadVaultFile,
+  fetchAndDecryptZkVault,
+  saveZkVaultToCloud,
   shareVaultFile,
+  ZK_MIN_PASSWORD_LENGTH,
   type SeloVaultPayload,
 } from '../lib/vault';
 import type { Contact, ChatMessage, UserIdentity } from '../types';
 import type { PinLockConfig } from '../lib/pinLock';
 import type { AppearancePreferences } from '../lib/preferences';
+import { VaultSafeIcon } from './VaultSafeIcon';
 
 interface VaultModalProps {
   identity: UserIdentity | null;
@@ -35,6 +42,23 @@ interface VaultModalProps {
   initialTab?: 'export' | 'import';
 }
 
+function getPasswordStrength(pass: string): { label: string; score: number; color: string } {
+  if (!pass) return { label: '', score: 0, color: 'bg-slate-200 dark:bg-slate-700' };
+  let score = 0;
+  if (pass.length >= ZK_MIN_PASSWORD_LENGTH) score += 1;
+  if (pass.length >= 14) score += 1;
+  if (/[A-Z]/.test(pass) && /[a-z]/.test(pass)) score += 1;
+  if (/\d/.test(pass)) score += 1;
+  if (/[^A-Za-z0-9]/.test(pass)) score += 1;
+
+  if (pass.length < ZK_MIN_PASSWORD_LENGTH) {
+    return { label: `Curta (mín. ${ZK_MIN_PASSWORD_LENGTH} caracteres)`, score: 1, color: 'bg-red-500' };
+  }
+  if (score <= 2) return { label: 'Razoável — adicione números ou símbolos', score: 2, color: 'bg-amber-500' };
+  if (score <= 3) return { label: 'Boa', score: 3, color: 'bg-teal-500' };
+  return { label: 'Muito forte', score: 4, color: 'bg-emerald-600' };
+}
+
 export const VaultModal: React.FC<VaultModalProps> = ({
   identity,
   contacts,
@@ -47,37 +71,135 @@ export const VaultModal: React.FC<VaultModalProps> = ({
   onClose,
   initialTab = 'export',
 }) => {
-  const [tab, setTab] = useState<'export' | 'import'>(
-    !identity ? 'import' : initialTab
-  );
+  const [tab, setTab] = useState<'export' | 'import'>(!identity ? 'import' : initialTab);
+  const [restoreSource, setRestoreSource] = useState<'cloud' | 'file'>('cloud');
 
-  // Export states
+  // Cloud ZK Save states
+  const [zkSaveName, setZkSaveName] = useState(identity?.displayName || '');
+  const [zkSavePass, setZkSavePass] = useState('');
+  const [zkSaveConfirmPass, setZkSaveConfirmPass] = useState('');
+  const [zkSaving, setZkSaving] = useState(false);
+  const [zkSaveError, setZkSaveError] = useState('');
+  const [zkSaveSuccess, setZkSaveSuccess] = useState('');
+
+  // Cloud ZK Delete states
+  const [showDeleteForm, setShowDeleteForm] = useState(false);
+  const [zkDelName, setZkDelName] = useState(identity?.displayName || '');
+  const [zkDelPass, setZkDelPass] = useState('');
+  const [zkDeleting, setZkDeleting] = useState(false);
+  const [zkDelError, setZkDelError] = useState('');
+  const [zkDelSuccess, setZkDelSuccess] = useState('');
+
+  // Local .selo Export states
   const [exportPass, setExportPass] = useState('');
   const [exportConfirmPass, setExportConfirmPass] = useState('');
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState('');
   const [exportSuccess, setExportSuccess] = useState('');
+  const [lastBlob, setLastBlob] = useState<Blob | null>(null);
 
-  // Import states
+  // Cloud ZK Restore states
+  const [zkRestoreName, setZkRestoreName] = useState(identity?.displayName || '');
+  const [zkRestorePass, setZkRestorePass] = useState('');
+  const [zkRestoring, setZkRestoring] = useState(false);
+  const [zkRestoreError, setZkRestoreError] = useState('');
+
+  // Local .selo Import states
   const [importFile, setImportFile] = useState<File | null>(null);
   const [importPass, setImportPass] = useState('');
   const [importing, setImporting] = useState(false);
   const [importError, setImportError] = useState('');
+
+  // Shared authenticated preview
   const [unlockedPayload, setUnlockedPayload] = useState<SeloVaultPayload | null>(null);
+  const [unlockedFrom, setUnlockedFrom] = useState<'cloud' | 'file' | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  const [lastBlob, setLastBlob] = useState<Blob | null>(null);
+  const zkStrength = useMemo(() => getPasswordStrength(zkSavePass), [zkSavePass]);
 
-  const handleExport = async (e: React.FormEvent) => {
+  const buildPayload = (): SeloVaultPayload | null => {
+    if (!identity) return null;
+    return {
+      v: 1,
+      app: 'selo',
+      exportedAt: Date.now(),
+      identity,
+      contacts,
+      messages: messages.filter((m) => m.expiresAt === undefined || m.expiresAt > Date.now()),
+      pinConfig,
+      appearance,
+      searchable,
+      revokedPeers,
+    };
+  };
+
+  const handleSaveZkCloud = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!identity) return;
+    const payload = buildPayload();
+    if (!payload) return;
+    setZkSaveError('');
+    setZkSaveSuccess('');
+
+    if (zkSaveName.trim().length < 2) {
+      setZkSaveError('Informe o nome do perfil (mínimo 2 caracteres).');
+      return;
+    }
+    if (zkSavePass.length < ZK_MIN_PASSWORD_LENGTH) {
+      setZkSaveError(`Use uma senha forte com no mínimo ${ZK_MIN_PASSWORD_LENGTH} caracteres.`);
+      return;
+    }
+    if (zkSavePass !== zkSaveConfirmPass) {
+      setZkSaveError('A confirmação da senha não confere.');
+      return;
+    }
+
+    setZkSaving(true);
+    try {
+      const res = await saveZkVaultToCloud(payload, zkSaveName, zkSavePass);
+      const kb = Math.max(1, Math.round(res.size / 1024));
+      setZkSaveSuccess(
+        `Cofre salvo e cifrado no seu aparelho (${kb} KB). O servidor não conhece seu nome nem sua senha.`
+      );
+      setZkSavePass('');
+      setZkSaveConfirmPass('');
+    } catch (err) {
+      setZkSaveError(err instanceof Error ? err.message : 'Falha ao salvar cofre na nuvem.');
+    } finally {
+      setZkSaving(false);
+    }
+  };
+
+  const handleDeleteZkCloud = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setZkDelError('');
+    setZkDelSuccess('');
+    if (zkDelName.trim().length < 2 || !zkDelPass) {
+      setZkDelError('Informe o nome do perfil e a senha do cofre para confirmar a exclusão.');
+      return;
+    }
+    setZkDeleting(true);
+    try {
+      await deleteZkVaultFromCloud(zkDelName, zkDelPass);
+      setZkDelSuccess('Cofre apagado definitivamente da nuvem.');
+      setZkDelPass('');
+    } catch (err) {
+      setZkDelError(err instanceof Error ? err.message : 'Não foi possível apagar o cofre.');
+    } finally {
+      setZkDeleting(false);
+    }
+  };
+
+  const handleExportLocal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const payload = buildPayload();
+    if (!payload || !identity) return;
     setExportError('');
     setExportSuccess('');
     setLastBlob(null);
 
     if (exportPass.length < 6) {
-      setExportError('A senha do cofre deve ter no mínimo 6 caracteres.');
+      setExportError('A senha do arquivo deve ter no mínimo 6 caracteres.');
       return;
     }
     if (exportPass !== exportConfirmPass) {
@@ -87,67 +209,71 @@ export const VaultModal: React.FC<VaultModalProps> = ({
 
     setExporting(true);
     try {
-      const payload: SeloVaultPayload = {
-        v: 1,
-        app: 'selo',
-        exportedAt: Date.now(),
-        identity,
-        contacts,
-        messages: messages.filter((m) => m.expiresAt === undefined || m.expiresAt > Date.now()),
-        pinConfig,
-        appearance,
-        searchable,
-        revokedPeers,
-      };
-
       const blob = await createEncryptedVault(payload, exportPass);
       setLastBlob(blob);
       const res = await downloadVaultFile(blob, identity.displayName);
       if (res.ok) {
         setExportSuccess(
-          `Arquivo de cofre (.selo) salvo com sucesso em: ${res.location || 'Downloads'}. Guarde a senha criada — ela é necessária para restaurar este arquivo.`
+          `Arquivo .selo salvo em: ${res.location || 'Downloads'}. Guarde a senha para restaurar este backup.`
         );
       } else {
-        setExportError(res.error || 'Não foi possível concluir o download do cofre.');
+        setExportError(res.error || 'Não foi possível concluir o download do arquivo.');
       }
       setExportPass('');
       setExportConfirmPass('');
     } catch (err) {
-      setExportError(err instanceof Error ? err.message : 'Falha ao criar cofre criptografado.');
+      setExportError(err instanceof Error ? err.message : 'Falha ao criar arquivo criptografado.');
     } finally {
       setExporting(false);
     }
   };
 
-  const handleSelectFile = (file: File) => {
-    setImportError('');
-    setUnlockedPayload(null);
-    if (!file.name.endsWith('.selo') && !file.name.endsWith('.vault') && !file.name.endsWith('.bin')) {
-      // Still allow but warn
+  const handleUnlockZkCloud = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setZkRestoreError('');
+    if (zkRestoreName.trim().length < 2) {
+      setZkRestoreError('Digite o nome de perfil usado ao salvar o cofre.');
+      return;
     }
-    setImportFile(file);
+    if (!zkRestorePass) {
+      setZkRestoreError('Digite a senha do cofre.');
+      return;
+    }
+    setZkRestoring(true);
+    try {
+      const payload = await fetchAndDecryptZkVault(zkRestoreName, zkRestorePass);
+      setUnlockedPayload(payload);
+      setUnlockedFrom('cloud');
+    } catch (err) {
+      setZkRestoreError(err instanceof Error ? err.message : 'Não foi possível abrir o cofre.');
+      setUnlockedPayload(null);
+      setUnlockedFrom(null);
+    } finally {
+      setZkRestoring(false);
+    }
   };
 
-  const handleUnlockImport = async (e: React.FormEvent) => {
+  const handleUnlockLocalFile = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!importFile) {
       setImportError('Selecione um arquivo de cofre (.selo).');
       return;
     }
     if (!importPass.trim()) {
-      setImportError('Digite a senha do cofre.');
+      setImportError('Digite a senha do arquivo.');
       return;
     }
-
     setImportError('');
     setImporting(true);
     try {
       const buffer = await importFile.arrayBuffer();
       const payload = await decryptEncryptedVault(new Uint8Array(buffer), importPass);
       setUnlockedPayload(payload);
+      setUnlockedFrom('file');
     } catch (err) {
-      setImportError(err instanceof Error ? err.message : 'Falha ao decifrar o cofre.');
+      setImportError(err instanceof Error ? err.message : 'Falha ao decifrar o arquivo.');
       setUnlockedPayload(null);
+      setUnlockedFrom(null);
     } finally {
       setImporting(false);
     }
@@ -160,281 +286,571 @@ export const VaultModal: React.FC<VaultModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4">
-      <div className="w-full max-w-lg rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-7 shadow-2xl space-y-5 max-h-[92dvh] overflow-y-auto">
-        {/* Header */}
-        <div className="flex items-start justify-between gap-4">
-          <div className="flex items-center gap-3">
-            <div className="h-10 w-10 rounded-2xl bg-teal-700 text-white flex items-center justify-center shrink-0">
-              <Archive className="w-5 h-5" />
-            </div>
-            <div>
-              <h2 className="text-lg font-bold text-slate-900 dark:text-slate-100">
-                Cofre Criptografado de Backup
-              </h2>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                Transfira suas chaves e conversas entre aparelhos com zero nuvem
-              </p>
-            </div>
+    <div className="fixed inset-0 z-50 h-dvh w-full bg-[#F6F7F9] dark:bg-slate-950 flex flex-col pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]">
+      {/* Full-screen sticky header */}
+      <header className="shrink-0 h-16 px-4 sm:px-6 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex items-center justify-between gap-3">
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="h-10 w-10 rounded-2xl bg-teal-700 text-white flex items-center justify-center shrink-0">
+            <VaultSafeIcon className="w-5 h-5" />
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="min-h-[44px] min-w-[44px] -mr-2 -mt-2 flex items-center justify-center rounded-xl text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-            aria-label="Fechar"
-          >
-            <X className="w-5 h-5" />
-          </button>
+          <div className="min-w-0">
+            <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-slate-100 truncate">
+              Cofre Criptografado
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+              Cifragem total no aparelho · Zero acesso do servidor
+            </p>
+          </div>
         </div>
+        <button
+          type="button"
+          onClick={onClose}
+          className="min-h-[44px] min-w-[44px] -mr-2 flex items-center justify-center rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
+          aria-label="Fechar cofre"
+        >
+          <X className="w-5 h-5" />
+        </button>
+      </header>
 
-        {/* Tab Switcher */}
-        <div className="grid grid-cols-2 gap-1 rounded-xl bg-slate-100 dark:bg-slate-800 p-1">
-          <button
-            type="button"
-            disabled={!identity}
-            onClick={() => {
-              setTab('export');
-              setExportError('');
-              setExportSuccess('');
-            }}
-            className={`min-h-[40px] flex items-center justify-center gap-2 rounded-lg text-xs sm:text-sm font-medium transition-colors cursor-pointer whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed ${
-              tab === 'export'
-                ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
-                : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100'
-            }`}
-          >
-            <ArrowDownToLine className="w-4 h-4" />
-            <span>Exportar Cofre</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setTab('import');
-              setImportError('');
-            }}
-            className={`min-h-[40px] flex items-center justify-center gap-2 rounded-lg text-xs sm:text-sm font-medium transition-colors cursor-pointer whitespace-nowrap ${
-              tab === 'import'
-                ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
-                : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100'
-            }`}
-          >
-            <Upload className="w-4 h-4" />
-            <span>Restaurar Cofre</span>
-          </button>
-        </div>
+      {/* Scrollable body */}
+      <div className="flex-1 overflow-y-auto">
+        <div className="max-w-xl mx-auto w-full px-4 py-5 space-y-5">
+          {/* Primary Tab Switcher */}
+          <div className="grid grid-cols-2 gap-1 rounded-xl bg-slate-200/80 dark:bg-slate-800 p-1">
+            <button
+              type="button"
+              disabled={!identity}
+              onClick={() => {
+                setTab('export');
+                setExportError('');
+                setExportSuccess('');
+                setZkSaveError('');
+                setZkSaveSuccess('');
+              }}
+              className={`min-h-[42px] flex items-center justify-center gap-2 rounded-lg text-xs sm:text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed ${
+                tab === 'export'
+                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100'
+              }`}
+            >
+              <Lock className="w-4 h-4" />
+              <span>Salvar / Backup</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setTab('import');
+                setImportError('');
+                setZkRestoreError('');
+              }}
+              className={`min-h-[42px] flex items-center justify-center gap-2 rounded-lg text-xs sm:text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                tab === 'import'
+                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100'
+              }`}
+            >
+              <Upload className="w-4 h-4" />
+              <span>Restaurar</span>
+            </button>
+          </div>
 
-        {tab === 'export' ? (
-          <div className="space-y-4">
-            <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-4 space-y-2 text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-              <p>
-                O arquivo <strong className="text-slate-800 dark:text-slate-100">.selo</strong> contém sua chave privada, contatos e histórico de mensagens. Ele é protegido por criptografia <strong className="text-teal-700 dark:text-teal-400">AES-256-GCM com PBKDF2 (150.000 iterações)</strong>.
-              </p>
-              <p className="text-amber-700 dark:text-amber-400 font-medium">
-                Memorize ou anote a senha criada abaixo. Sem ela, é matematicamente impossível abrir o cofre.
-              </p>
-            </div>
-
-            <form onSubmit={handleExport} className="space-y-3.5">
-              <div>
-                <label className="block text-xs font-semibold text-slate-800 dark:text-slate-200 mb-1">
-                  Senha para trancar o cofre (mínimo 6 dígitos)
-                </label>
-                <input
-                  type="password"
-                  value={exportPass}
-                  onChange={(e) => setExportPass(e.target.value)}
-                  placeholder="Crie uma senha forte..."
-                  required
-                  className="w-full h-11 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3.5 text-base text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-teal-600"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-800 dark:text-slate-200 mb-1">
-                  Confirme a senha
-                </label>
-                <input
-                  type="password"
-                  value={exportConfirmPass}
-                  onChange={(e) => setExportConfirmPass(e.target.value)}
-                  placeholder="Repita a mesma senha..."
-                  required
-                  className="w-full h-11 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3.5 text-base text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-teal-600"
-                />
-              </div>
-
-              {exportError && (
-                <p className="text-xs font-medium text-red-600 dark:text-red-400" role="alert">
-                  {exportError}
-                </p>
-              )}
-
-              {exportSuccess && (
-                <div className="space-y-2">
-                  <div className="rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 p-3 flex items-start gap-2.5 text-xs text-emerald-800 dark:text-emerald-200">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
-                    <p>{exportSuccess}</p>
+          {tab === 'export' ? (
+            <div className="space-y-5">
+              {/* Zero-Knowledge Cloud Vault Card */}
+              <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 space-y-4">
+                <div className="flex items-start gap-3">
+                  <div className="h-9 w-9 rounded-xl bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-400 flex items-center justify-center shrink-0">
+                    <Cloud className="w-5 h-5" />
                   </div>
-                  {lastBlob && (
-                    <button
-                      type="button"
-                      onClick={() => void shareVaultFile(lastBlob, identity?.displayName || 'meu-selo')}
-                      className="w-full min-h-[42px] inline-flex items-center justify-center gap-2 rounded-xl border border-teal-700/40 bg-teal-50 dark:bg-teal-950/60 px-4 py-2 text-xs font-semibold text-teal-800 dark:text-teal-300 hover:bg-teal-100 dark:hover:bg-teal-900/60 transition-colors cursor-pointer"
-                    >
-                      <ArrowDownToLine className="w-4 h-4" />
-                      <span>Compartilhar / Salvar Cópia Extra (.selo)</span>
-                    </button>
-                  )}
+                  <div className="min-w-0 space-y-1">
+                    <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                      Cofre Nuvem Zero-Knowledge (Opcional)
+                    </h3>
+                    <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                      Tudo é trancado no seu aparelho antes de enviar com{' '}
+                      <strong className="text-teal-700 dark:text-teal-400">
+                        AES-256-GCM + PBKDF2 (310.000 ciclos)
+                      </strong>
+                      . Nem o servidor sabe seu nome de perfil ou senha.
+                    </p>
+                  </div>
                 </div>
-              )}
 
-              <button
-                type="submit"
-                disabled={exporting || exportPass.length < 6}
-                className="w-full min-h-[46px] inline-flex items-center justify-center gap-2 rounded-xl bg-teal-700 px-4 py-2.5 text-sm font-semibold text-white hover:bg-teal-800 disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer"
-              >
-                <Lock className="w-4 h-4" />
-                <span>{exporting ? 'Criptografando cofre...' : 'Baixar Cofre Criptografado (.selo)'}</span>
-              </button>
-            </form>
-          </div>
-        ) : (
-          <div className="space-y-4">
-            {!unlockedPayload ? (
-              <form onSubmit={handleUnlockImport} className="space-y-4">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
-                    Arquivo de Cofre (.selo)
-                  </label>
-                  <div
-                    onClick={() => fileInputRef.current?.click()}
-                    className="cursor-pointer border-2 border-dashed border-slate-300 dark:border-slate-700 rounded-2xl p-4 sm:p-6 text-center hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors"
-                  >
+                <div className="rounded-xl border border-amber-200 dark:border-amber-900/60 bg-amber-50/70 dark:bg-amber-950/30 p-3 text-xs text-amber-800 dark:text-amber-300 flex items-start gap-2">
+                  <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
+                  <p>
+                    Se você esquecer a senha ou o nome exato do perfil, ninguém consegue recuperar este cofre. Use uma senha longa e única.
+                  </p>
+                </div>
+
+                <form onSubmit={handleSaveZkCloud} className="space-y-3">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-800 dark:text-slate-200 mb-1">
+                      Nome de perfil do cofre
+                    </label>
                     <input
-                      ref={fileInputRef}
-                      type="file"
-                      accept=".selo,.vault,.bin"
-                      className="hidden"
-                      onChange={(e) => {
-                        const f = e.target.files?.[0];
-                        if (f) handleSelectFile(f);
-                        e.target.value = '';
-                      }}
+                      type="text"
+                      value={zkSaveName}
+                      onChange={(e) => setZkSaveName(e.target.value)}
+                      placeholder="Ex.: Meu perfil"
+                      autoComplete="off"
+                      required
+                      className="w-full h-11 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3.5 text-base text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:bg-white dark:focus:bg-slate-950"
                     />
-                    {importFile ? (
-                      <div className="flex items-center justify-center gap-2 text-sm font-semibold text-teal-700 dark:text-teal-400">
-                        <FileCheck2 className="w-5 h-5 shrink-0" />
-                        <span className="truncate">{importFile.name}</span>
-                      </div>
-                    ) : (
-                      <div className="space-y-1">
-                        <Upload className="w-6 h-6 text-slate-400 mx-auto" />
-                        <p className="text-sm font-medium text-slate-700 dark:text-slate-300">
-                          Clique para escolher o arquivo <strong className="text-teal-700 dark:text-teal-400">.selo</strong>
-                        </p>
-                        <p className="text-xs text-slate-400 dark:text-slate-500">
-                          O arquivo nunca sai do seu navegador
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-800 dark:text-slate-200 mb-1">
+                      Senha forte do cofre (mínimo {ZK_MIN_PASSWORD_LENGTH} caracteres)
+                    </label>
+                    <input
+                      type="password"
+                      value={zkSavePass}
+                      onChange={(e) => setZkSavePass(e.target.value)}
+                      placeholder="Crie uma senha longa e exclusiva..."
+                      autoComplete="new-password"
+                      required
+                      className="w-full h-11 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3.5 text-base text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:bg-white dark:focus:bg-slate-950"
+                    />
+                    {zkSavePass && (
+                      <div className="mt-1.5 space-y-1">
+                        <div className="grid grid-cols-4 gap-1 h-1.5">
+                          {[1, 2, 3, 4].map((level) => (
+                            <div
+                              key={level}
+                              className={`rounded-full ${
+                                level <= zkStrength.score
+                                  ? zkStrength.color
+                                  : 'bg-slate-200 dark:bg-slate-800'
+                              }`}
+                            />
+                          ))}
+                        </div>
+                        <p className="text-xs text-slate-500 dark:text-slate-400">
+                          {zkStrength.label}
                         </p>
                       </div>
                     )}
                   </div>
-                </div>
 
-                <div>
-                  <label className="block text-xs font-semibold text-slate-800 dark:text-slate-200 mb-1">
-                    Senha do Cofre
-                  </label>
-                  <input
-                    type="password"
-                    value={importPass}
-                    onChange={(e) => setImportPass(e.target.value)}
-                    placeholder="Digite a senha criada na exportação..."
-                    required
-                    className="w-full h-11 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3.5 text-base text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-teal-600"
-                  />
-                </div>
-
-                {importError && (
-                  <p className="text-xs font-medium text-red-600 dark:text-red-400" role="alert">
-                    {importError}
-                  </p>
-                )}
-
-                <button
-                  type="submit"
-                  disabled={importing || !importFile || !importPass.trim()}
-                  className="w-full min-h-[46px] inline-flex items-center justify-center gap-2 rounded-xl bg-teal-700 px-4 py-2.5 text-sm font-semibold text-white hover:bg-teal-800 disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer"
-                >
-                  <KeyRound className="w-4 h-4" />
-                  <span>{importing ? 'Decifrando cofre...' : 'Destrancar e Conferir Cofre'}</span>
-                </button>
-              </form>
-            ) : (
-              <div className="rounded-2xl border border-teal-200 dark:border-teal-800 bg-teal-50/50 dark:bg-teal-950/40 p-4 sm:p-5 space-y-4">
-                <div className="flex items-center gap-2 text-teal-800 dark:text-teal-300 font-semibold text-sm">
-                  <ShieldCheck className="w-5 h-5 text-teal-600" />
-                  <span>Cofre Autenticado com Sucesso</span>
-                </div>
-
-                <div className="space-y-2 text-xs sm:text-sm text-slate-700 dark:text-slate-200 divide-y divide-teal-200/60 dark:divide-teal-900/60">
-                  <div className="flex items-center justify-between py-1.5">
-                    <span>Identidade:</span>
-                    <span className="font-semibold text-slate-900 dark:text-slate-100">
-                      {unlockedPayload.identity.displayName}
-                    </span>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-800 dark:text-slate-200 mb-1">
+                      Confirme a senha
+                    </label>
+                    <input
+                      type="password"
+                      value={zkSaveConfirmPass}
+                      onChange={(e) => setZkSaveConfirmPass(e.target.value)}
+                      placeholder="Repita a senha do cofre..."
+                      autoComplete="new-password"
+                      required
+                      className="w-full h-11 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3.5 text-base text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:bg-white dark:focus:bg-slate-950"
+                    />
                   </div>
-                  <div className="flex items-center justify-between py-1.5">
-                    <span>ID Selo:</span>
-                    <span className="font-mono text-xs text-slate-600 dark:text-slate-400">
-                      {unlockedPayload.identity.peerId}
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-between py-1.5">
-                    <span>Contatos salvos:</span>
-                    <span className="font-semibold">{unlockedPayload.contacts.length}</span>
-                  </div>
-                  <div className="flex items-center justify-between py-1.5">
-                    <span>Mensagens no histórico:</span>
-                    <span className="font-semibold">{unlockedPayload.messages.length}</span>
-                  </div>
-                  <div className="flex items-center justify-between py-1.5">
-                    <span>Exportado em:</span>
-                    <span className="tabular-nums">
-                      {new Date(unlockedPayload.exportedAt).toLocaleDateString('pt-BR')}
-                    </span>
-                  </div>
-                </div>
 
-                <div className="rounded-xl border border-amber-200 dark:border-amber-900/60 bg-amber-50/80 dark:bg-amber-950/30 p-3 text-xs text-amber-800 dark:text-amber-300 flex items-start gap-2">
-                  <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
-                  <p>
-                    A restauração substituirá a chave e os contatos locais atuais pelos dados contidos neste cofre.
-                  </p>
-                </div>
+                  {zkSaveError && (
+                    <p className="text-xs font-medium text-red-600 dark:text-red-400" role="alert">
+                      {zkSaveError}
+                    </p>
+                  )}
 
-                <div className="flex gap-2.5 pt-1">
+                  {zkSaveSuccess && (
+                    <div className="rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 p-3 flex items-start gap-2.5 text-xs text-emerald-800 dark:text-emerald-200">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                      <p>{zkSaveSuccess}</p>
+                    </div>
+                  )}
+
                   <button
-                    type="button"
-                    onClick={handleConfirmRestore}
-                    className="flex-1 min-h-[44px] rounded-xl bg-teal-700 px-4 py-2 text-sm font-semibold text-white hover:bg-teal-800 cursor-pointer"
+                    type="submit"
+                    disabled={zkSaving || zkSavePass.length < ZK_MIN_PASSWORD_LENGTH}
+                    className="w-full min-h-[46px] inline-flex items-center justify-center gap-2 rounded-xl bg-teal-700 px-4 py-2.5 text-sm font-semibold text-white hover:bg-teal-800 disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer"
                   >
-                    Confirmar e Restaurar
+                    <VaultSafeIcon className="w-4 h-4" />
+                    <span>{zkSaving ? 'Trancando e enviando...' : 'Salvar Cofre na Nuvem'}</span>
                   </button>
+                </form>
+
+                {/* Collapsible Delete Cloud Vault */}
+                <div className="pt-2 border-t border-slate-100 dark:border-slate-800">
                   <button
                     type="button"
                     onClick={() => {
-                      setUnlockedPayload(null);
-                      setImportPass('');
+                      setShowDeleteForm((v) => !v);
+                      setZkDelError('');
+                      setZkDelSuccess('');
                     }}
-                    className="min-h-[44px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-4 py-2 text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 cursor-pointer"
+                    className="inline-flex items-center gap-1.5 text-xs font-medium text-red-600 dark:text-red-400 hover:underline cursor-pointer"
                   >
-                    Voltar
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>{showDeleteForm ? 'Cancelar exclusão' : 'Apagar cofre da nuvem'}</span>
                   </button>
+
+                  {showDeleteForm && (
+                    <form onSubmit={handleDeleteZkCloud} className="mt-3 space-y-2.5 rounded-xl border border-red-200 dark:border-red-900/60 bg-red-50/50 dark:bg-red-950/20 p-3.5">
+                      <p className="text-xs text-red-700 dark:text-red-300">
+                        Confirme nome do perfil e senha para remover seu cofre cifrado do servidor.
+                      </p>
+                      <input
+                        type="text"
+                        value={zkDelName}
+                        onChange={(e) => setZkDelName(e.target.value)}
+                        placeholder="Nome de perfil do cofre"
+                        autoComplete="off"
+                        required
+                        className="w-full h-10 rounded-lg border border-red-200 dark:border-red-900 bg-white dark:bg-slate-950 px-3 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-red-500"
+                      />
+                      <input
+                        type="password"
+                        value={zkDelPass}
+                        onChange={(e) => setZkDelPass(e.target.value)}
+                        placeholder="Senha do cofre"
+                        autoComplete="off"
+                        required
+                        className="w-full h-10 rounded-lg border border-red-200 dark:border-red-900 bg-white dark:bg-slate-950 px-3 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-red-500"
+                      />
+                      {zkDelError && (
+                        <p className="text-xs font-medium text-red-600 dark:text-red-400" role="alert">
+                          {zkDelError}
+                        </p>
+                      )}
+                      {zkDelSuccess && (
+                        <p className="text-xs font-medium text-emerald-700 dark:text-emerald-300">
+                          {zkDelSuccess}
+                        </p>
+                      )}
+                      <button
+                        type="submit"
+                        disabled={zkDeleting}
+                        className="w-full min-h-[40px] inline-flex items-center justify-center gap-1.5 rounded-lg bg-red-600 px-3 py-2 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-50 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>{zkDeleting ? 'Apagando...' : 'Confirmar Exclusão Definitiva'}</span>
+                      </button>
+                    </form>
+                  )}
                 </div>
-              </div>
-            )}
-          </div>
-        )}
+              </section>
+
+              {/* Local Offline .selo File Card */}
+              <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 space-y-4">
+                <div className="flex items-start gap-3">
+                  <div className="h-9 w-9 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 flex items-center justify-center shrink-0">
+                    <ArrowDownToLine className="w-5 h-5" />
+                  </div>
+                  <div className="min-w-0 space-y-1">
+                    <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                      Arquivo Local .selo (100% Offline)
+                    </h3>
+                    <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                      Salve uma cópia cifrada diretamente no seu aparelho, cartão ou armazenamento externo sem usar nenhum servidor.
+                    </p>
+                  </div>
+                </div>
+
+                <form onSubmit={handleExportLocal} className="space-y-3">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-800 dark:text-slate-200 mb-1">
+                      Senha do arquivo (mínimo 6 caracteres)
+                    </label>
+                    <input
+                      type="password"
+                      value={exportPass}
+                      onChange={(e) => setExportPass(e.target.value)}
+                      placeholder="Crie uma senha..."
+                      autoComplete="new-password"
+                      required
+                      className="w-full h-11 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3.5 text-base text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:bg-white dark:focus:bg-slate-950"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-800 dark:text-slate-200 mb-1">
+                      Confirme a senha
+                    </label>
+                    <input
+                      type="password"
+                      value={exportConfirmPass}
+                      onChange={(e) => setExportConfirmPass(e.target.value)}
+                      placeholder="Repita a senha..."
+                      autoComplete="new-password"
+                      required
+                      className="w-full h-11 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3.5 text-base text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:bg-white dark:focus:bg-slate-950"
+                    />
+                  </div>
+
+                  {exportError && (
+                    <p className="text-xs font-medium text-red-600 dark:text-red-400" role="alert">
+                      {exportError}
+                    </p>
+                  )}
+
+                  {exportSuccess && (
+                    <div className="space-y-2">
+                      <div className="rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 p-3 flex items-start gap-2.5 text-xs text-emerald-800 dark:text-emerald-200">
+                        <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                        <p>{exportSuccess}</p>
+                      </div>
+                      {lastBlob && (
+                        <button
+                          type="button"
+                          onClick={() => void shareVaultFile(lastBlob, identity?.displayName || 'meu-selo')}
+                          className="w-full min-h-[42px] inline-flex items-center justify-center gap-2 rounded-xl border border-teal-700/40 bg-teal-50 dark:bg-teal-950/60 px-4 py-2 text-xs font-semibold text-teal-800 dark:text-teal-300 hover:bg-teal-100 dark:hover:bg-teal-900/60 transition-colors cursor-pointer"
+                        >
+                          <ArrowDownToLine className="w-4 h-4" />
+                          <span>Compartilhar / Salvar Cópia Extra (.selo)</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
+
+                  <button
+                    type="submit"
+                    disabled={exporting || exportPass.length < 6}
+                    className="w-full min-h-[46px] inline-flex items-center justify-center gap-2 rounded-xl bg-slate-900 dark:bg-slate-100 px-4 py-2.5 text-sm font-semibold text-white dark:text-slate-900 hover:bg-slate-800 dark:hover:bg-white disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                  >
+                    <ArrowDownToLine className="w-4 h-4" />
+                    <span>{exporting ? 'Criptografando arquivo...' : 'Baixar Arquivo .selo'}</span>
+                  </button>
+                </form>
+              </section>
+            </div>
+          ) : (
+            <div className="space-y-4">
+              {!unlockedPayload ? (
+                <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 space-y-4">
+                  {/* Restore sub-mode switcher */}
+                  <div className="grid grid-cols-2 gap-1 rounded-xl bg-slate-100 dark:bg-slate-800 p-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRestoreSource('cloud');
+                        setImportError('');
+                      }}
+                      className={`min-h-[38px] flex items-center justify-center gap-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                        restoreSource === 'cloud'
+                          ? 'bg-white dark:bg-slate-900 text-teal-700 dark:text-teal-400 shadow-xs'
+                          : 'text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      <Cloud className="w-3.5 h-3.5" />
+                      <span>Cofre Nuvem</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRestoreSource('file');
+                        setZkRestoreError('');
+                      }}
+                      className={`min-h-[38px] flex items-center justify-center gap-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                        restoreSource === 'file'
+                          ? 'bg-white dark:bg-slate-900 text-teal-700 dark:text-teal-400 shadow-xs'
+                          : 'text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      <FolderOpen className="w-3.5 h-3.5" />
+                      <span>Arquivo .selo</span>
+                    </button>
+                  </div>
+
+                  {restoreSource === 'cloud' ? (
+                    <form onSubmit={handleUnlockZkCloud} className="space-y-3.5">
+                      <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                        Digite o mesmo nome de perfil e a senha forte usados ao salvar. A decifragem acontece totalmente no seu aparelho.
+                      </p>
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-800 dark:text-slate-200 mb-1">
+                          Nome de perfil
+                        </label>
+                        <input
+                          type="text"
+                          value={zkRestoreName}
+                          onChange={(e) => setZkRestoreName(e.target.value)}
+                          placeholder="Digite o nome de perfil..."
+                          autoComplete="off"
+                          required
+                          className="w-full h-11 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3.5 text-base text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:bg-white dark:focus:bg-slate-950"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-800 dark:text-slate-200 mb-1">
+                          Senha do cofre
+                        </label>
+                        <input
+                          type="password"
+                          value={zkRestorePass}
+                          onChange={(e) => setZkRestorePass(e.target.value)}
+                          placeholder="Digite a senha do cofre..."
+                          autoComplete="off"
+                          required
+                          className="w-full h-11 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3.5 text-base text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:bg-white dark:focus:bg-slate-950"
+                        />
+                      </div>
+
+                      {zkRestoreError && (
+                        <p className="text-xs font-medium text-red-600 dark:text-red-400" role="alert">
+                          {zkRestoreError}
+                        </p>
+                      )}
+
+                      <button
+                        type="submit"
+                        disabled={zkRestoring || !zkRestoreName.trim() || !zkRestorePass}
+                        className="w-full min-h-[46px] inline-flex items-center justify-center gap-2 rounded-xl bg-teal-700 px-4 py-2.5 text-sm font-semibold text-white hover:bg-teal-800 disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                      >
+                        <KeyRound className="w-4 h-4" />
+                        <span>{zkRestoring ? 'Abrindo e decifrando...' : 'Abrir Cofre na Nuvem'}</span>
+                      </button>
+                    </form>
+                  ) : (
+                    <form onSubmit={handleUnlockLocalFile} className="space-y-4">
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
+                          Arquivo de Cofre (.selo)
+                        </label>
+                        <div
+                          onClick={() => fileInputRef.current?.click()}
+                          className="cursor-pointer border-2 border-dashed border-slate-300 dark:border-slate-700 rounded-2xl p-5 text-center hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors"
+                        >
+                          <input
+                            ref={fileInputRef}
+                            type="file"
+                            accept=".selo,.vault,.bin"
+                            className="hidden"
+                            onChange={(e) => {
+                              const f = e.target.files?.[0];
+                              if (f) {
+                                setImportError('');
+                                setUnlockedPayload(null);
+                                setImportFile(f);
+                              }
+                              e.target.value = '';
+                            }}
+                          />
+                          {importFile ? (
+                            <div className="flex items-center justify-center gap-2 text-sm font-semibold text-teal-700 dark:text-teal-400">
+                              <FileCheck2 className="w-5 h-5 shrink-0" />
+                              <span className="truncate">{importFile.name}</span>
+                            </div>
+                          ) : (
+                            <div className="space-y-1">
+                              <Upload className="w-6 h-6 text-slate-400 mx-auto" />
+                              <p className="text-sm font-medium text-slate-700 dark:text-slate-300">
+                                Clique para escolher o arquivo{' '}
+                                <strong className="text-teal-700 dark:text-teal-400">.selo</strong>
+                              </p>
+                              <p className="text-xs text-slate-400 dark:text-slate-500">
+                                O arquivo nunca sai do seu aparelho
+                              </p>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-800 dark:text-slate-200 mb-1">
+                          Senha do arquivo
+                        </label>
+                        <input
+                          type="password"
+                          value={importPass}
+                          onChange={(e) => setImportPass(e.target.value)}
+                          placeholder="Digite a senha criada na exportação..."
+                          autoComplete="off"
+                          required
+                          className="w-full h-11 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3.5 text-base text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:bg-white dark:focus:bg-slate-950"
+                        />
+                      </div>
+
+                      {importError && (
+                        <p className="text-xs font-medium text-red-600 dark:text-red-400" role="alert">
+                          {importError}
+                        </p>
+                      )}
+
+                      <button
+                        type="submit"
+                        disabled={importing || !importFile || !importPass.trim()}
+                        className="w-full min-h-[46px] inline-flex items-center justify-center gap-2 rounded-xl bg-teal-700 px-4 py-2.5 text-sm font-semibold text-white hover:bg-teal-800 disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                      >
+                        <KeyRound className="w-4 h-4" />
+                        <span>{importing ? 'Decifrando arquivo...' : 'Destrancar e Conferir Arquivo'}</span>
+                      </button>
+                    </form>
+                  )}
+                </div>
+              ) : (
+                <div className="rounded-2xl border border-teal-200 dark:border-teal-800 bg-white dark:bg-slate-900 p-4 sm:p-5 space-y-4">
+                  <div className="flex items-center gap-2 text-teal-800 dark:text-teal-300 font-semibold text-sm">
+                    <ShieldCheck className="w-5 h-5 text-teal-600" />
+                    <span>
+                      {unlockedFrom === 'cloud'
+                        ? 'Cofre Nuvem Autenticado com Sucesso'
+                        : 'Arquivo .selo Autenticado com Sucesso'}
+                    </span>
+                  </div>
+
+                  <div className="space-y-2 text-xs sm:text-sm text-slate-700 dark:text-slate-200 divide-y divide-slate-100 dark:divide-slate-800">
+                    <div className="flex items-center justify-between py-1.5">
+                      <span>Identidade:</span>
+                      <span className="font-semibold text-slate-900 dark:text-slate-100">
+                        {unlockedPayload.identity.displayName}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between py-1.5">
+                      <span>ID Selo:</span>
+                      <span className="font-mono text-xs text-slate-600 dark:text-slate-400">
+                        {unlockedPayload.identity.peerId}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between py-1.5">
+                      <span>Contatos salvos:</span>
+                      <span className="font-semibold">{unlockedPayload.contacts.length}</span>
+                    </div>
+                    <div className="flex items-center justify-between py-1.5">
+                      <span>Mensagens no histórico:</span>
+                      <span className="font-semibold">{unlockedPayload.messages.length}</span>
+                    </div>
+                    <div className="flex items-center justify-between py-1.5">
+                      <span>Salvo em:</span>
+                      <span className="tabular-nums">
+                        {new Date(unlockedPayload.exportedAt).toLocaleDateString('pt-BR')}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="rounded-xl border border-amber-200 dark:border-amber-900/60 bg-amber-50/80 dark:bg-amber-950/30 p-3 text-xs text-amber-800 dark:text-amber-300 flex items-start gap-2">
+                    <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
+                    <p>
+                      A restauração substituirá a chave e os contatos locais atuais pelos dados contidos neste cofre.
+                    </p>
+                  </div>
+
+                  <div className="flex gap-2.5 pt-1">
+                    <button
+                      type="button"
+                      onClick={handleConfirmRestore}
+                      className="flex-1 min-h-[46px] rounded-xl bg-teal-700 px-4 py-2 text-sm font-semibold text-white hover:bg-teal-800 cursor-pointer"
+                    >
+                      Confirmar e Restaurar
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setUnlockedPayload(null);
+                        setUnlockedFrom(null);
+                        setImportPass('');
+                        setZkRestorePass('');
+                      }}
+                      className="min-h-[46px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-4 py-2 text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 cursor-pointer"
+                    >
+                      Voltar
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );

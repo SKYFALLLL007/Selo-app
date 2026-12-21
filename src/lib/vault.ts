@@ -2,6 +2,7 @@ import type { Contact, ChatMessage, UserIdentity } from '../types';
 import type { PinLockConfig } from './pinLock';
 import type { AppearancePreferences } from './preferences';
 import { seloMotorTelemetry } from './seloMotorTelemetry';
+import { buildApiUrl } from './serverEndpoint';
 
 export interface SeloVaultPayload {
   v: 1;
@@ -335,4 +336,289 @@ export async function shareVaultFile(blob: Blob, alias: string): Promise<boolean
 
   await downloadVaultFile(blob, alias);
   return true;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Zero-Knowledge Cloud Vault (Proton Drive style · 100% client-side crypto)  */
+/* -------------------------------------------------------------------------- */
+
+const ZK_VAULT_DOMAIN = 'selo-zk-vault-v1';
+const ZK_PBKDF2_ITERATIONS = 310_000;
+export const ZK_MIN_PASSWORD_LENGTH = 10;
+
+export function normalizeZkProfileName(name: string): string {
+  return name
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function bytesToHex(bytes: Uint8Array): string {
+  let out = '';
+  for (let i = 0; i < bytes.length; i++) {
+    out += bytes[i].toString(16).padStart(2, '0');
+  }
+  return out;
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let bin = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(bin);
+}
+
+function base64ToBytes(b64: string): Uint8Array {
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) {
+    out[i] = bin.charCodeAt(i);
+  }
+  return out;
+}
+
+interface DerivedZkKeys {
+  vaultId: string;
+  authToken: string;
+  encKey: CryptoKey;
+}
+
+async function deriveZkVaultKeys(profileName: string, passphrase: string): Promise<DerivedZkKeys> {
+  const normalizedName = normalizeZkProfileName(profileName);
+  if (normalizedName.length < 2) {
+    throw new Error('Informe o nome do perfil (mínimo 2 caracteres).');
+  }
+  const cleanPass = passphrase;
+  if (!cleanPass || cleanPass.length < 1) {
+    throw new Error('Informe a senha do cofre.');
+  }
+
+  const salt = encoder.encode(`${ZK_VAULT_DOMAIN}:${normalizedName}`);
+  const baseKey = await crypto.subtle.importKey(
+    'raw',
+    encoder.encode(cleanPass) as unknown as BufferSource,
+    { name: 'PBKDF2' },
+    false,
+    ['deriveBits']
+  );
+
+  const masterBits = await crypto.subtle.deriveBits(
+    {
+      name: 'PBKDF2',
+      salt: salt as unknown as BufferSource,
+      iterations: ZK_PBKDF2_ITERATIONS,
+      hash: 'SHA-256',
+    },
+    baseKey,
+    512
+  );
+
+  const hmacKey = await crypto.subtle.importKey(
+    'raw',
+    masterBits,
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+
+  const [idBits, authBits, encBits] = await Promise.all([
+    crypto.subtle.sign('HMAC', hmacKey, encoder.encode(`${ZK_VAULT_DOMAIN}:id`)),
+    crypto.subtle.sign('HMAC', hmacKey, encoder.encode(`${ZK_VAULT_DOMAIN}:auth`)),
+    crypto.subtle.sign('HMAC', hmacKey, encoder.encode(`${ZK_VAULT_DOMAIN}:enc`)),
+  ]);
+
+  const encKey = await crypto.subtle.importKey(
+    'raw',
+    encBits,
+    { name: 'AES-GCM' },
+    false,
+    ['encrypt', 'decrypt']
+  );
+
+  return {
+    vaultId: bytesToHex(new Uint8Array(idBits)),
+    authToken: bytesToHex(new Uint8Array(authBits)),
+    encKey,
+  };
+}
+
+export async function saveZkVaultToCloud(
+  payload: SeloVaultPayload,
+  profileName: string,
+  passphrase: string
+): Promise<{ updatedAt: number; size: number }> {
+  if (passphrase.length < ZK_MIN_PASSWORD_LENGTH) {
+    throw new Error(
+      `Use uma senha forte com pelo menos ${ZK_MIN_PASSWORD_LENGTH} caracteres para o cofre na nuvem.`
+    );
+  }
+  const { vaultId, authToken, encKey } = await deriveZkVaultKeys(profileName, passphrase);
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const aad = encoder.encode(`${ZK_VAULT_DOMAIN}:${vaultId}`);
+  const plaintext = encoder.encode(JSON.stringify(payload));
+
+  const ctBuffer = await crypto.subtle.encrypt(
+    {
+      name: 'AES-GCM',
+      iv: iv as unknown as BufferSource,
+      additionalData: aad as unknown as BufferSource,
+    },
+    encKey,
+    plaintext as unknown as BufferSource
+  );
+
+  const blob = JSON.stringify({
+    v: 1,
+    iv: bytesToBase64(iv),
+    ct: bytesToBase64(new Uint8Array(ctBuffer)),
+  });
+
+  if (blob.length > 5 * 1024 * 1024) {
+    throw new Error('O backup ultrapassou o limite de 5 MB para o cofre na nuvem. Use o arquivo local .selo.');
+  }
+
+  const res = await fetch(buildApiUrl('/api/vault/zk'), {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ vaultId, authToken, blob }),
+  });
+
+  const data = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    error?: string;
+    updatedAt?: number;
+    size?: number;
+  };
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error || 'Não foi possível salvar o cofre criptografado no servidor.');
+  }
+
+  seloMotorTelemetry.emit({
+    module: 'vault',
+    trace: 'core-vault',
+    traceDirection: 'forward',
+    direction: 'out',
+    label: 'Cofre Zero-Knowledge salvo na nuvem',
+    bytes: blob.length,
+    status: 'active',
+  });
+
+  return {
+    updatedAt: typeof data.updatedAt === 'number' ? data.updatedAt : Date.now(),
+    size: typeof data.size === 'number' ? data.size : blob.length,
+  };
+}
+
+export async function fetchAndDecryptZkVault(
+  profileName: string,
+  passphrase: string
+): Promise<SeloVaultPayload> {
+  const { vaultId, encKey } = await deriveZkVaultKeys(profileName, passphrase);
+
+  const res = await fetch(buildApiUrl('/api/vault/zk/get'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ vaultId }),
+  });
+
+  if (res.status === 429) {
+    throw new Error('Muitas tentativas seguidas. Aguarde um minuto e tente novamente.');
+  }
+  const data = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    blob?: string;
+    error?: string;
+  };
+  if (!res.ok || !data.ok || typeof data.blob !== 'string') {
+    throw new Error('Cofre não encontrado ou nome/senha incorretos.');
+  }
+
+  let parsedBlob: { v?: unknown; iv?: unknown; ct?: unknown };
+  try {
+    parsedBlob = JSON.parse(data.blob) as { v?: unknown; iv?: unknown; ct?: unknown };
+  } catch {
+    throw new Error('Dados do cofre corrompidos.');
+  }
+
+  if (parsedBlob.v !== 1 || typeof parsedBlob.iv !== 'string' || typeof parsedBlob.ct !== 'string') {
+    throw new Error('Formato de cofre inválido.');
+  }
+
+  let iv: Uint8Array;
+  let ct: Uint8Array;
+  try {
+    iv = base64ToBytes(parsedBlob.iv);
+    ct = base64ToBytes(parsedBlob.ct);
+  } catch {
+    throw new Error('Dados do cofre corrompidos.');
+  }
+  if (iv.length !== 12 || ct.length < 16) {
+    throw new Error('Estrutura criptográfica do cofre inválida.');
+  }
+  const aad = encoder.encode(`${ZK_VAULT_DOMAIN}:${vaultId}`);
+
+  let plainBuffer: ArrayBuffer;
+  try {
+    plainBuffer = await crypto.subtle.decrypt(
+      {
+        name: 'AES-GCM',
+        iv: iv as unknown as BufferSource,
+        additionalData: aad as unknown as BufferSource,
+      },
+      encKey,
+      ct as unknown as BufferSource
+    );
+  } catch {
+    throw new Error('Nome do perfil ou senha incorretos.');
+  }
+
+  const parsed = JSON.parse(decoder.decode(plainBuffer)) as Partial<SeloVaultPayload>;
+  if (
+    parsed.v !== 1 ||
+    parsed.app !== 'selo' ||
+    !parsed.identity ||
+    typeof parsed.identity.peerId !== 'string' ||
+    !parsed.identity.publicKeyJwk ||
+    !parsed.identity.privateKeyJwk ||
+    !Array.isArray(parsed.contacts)
+  ) {
+    throw new Error('O conteúdo decifrado do cofre não possui uma estrutura válida do Selo.');
+  }
+
+  seloMotorTelemetry.emit({
+    module: 'vault',
+    trace: 'core-vault',
+    traceDirection: 'reverse',
+    direction: 'in',
+    label: 'Cofre Zero-Knowledge restaurado',
+    bytes: data.blob.length,
+    status: 'active',
+  });
+
+  return parsed as SeloVaultPayload;
+}
+
+export async function deleteZkVaultFromCloud(
+  profileName: string,
+  passphrase: string
+): Promise<void> {
+  const { vaultId, authToken } = await deriveZkVaultKeys(profileName, passphrase);
+
+  const res = await fetch(buildApiUrl('/api/vault/zk'), {
+    method: 'DELETE',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ vaultId, authToken }),
+  });
+
+  if (res.status === 429) {
+    throw new Error('Muitas tentativas seguidas. Aguarde um minuto e tente novamente.');
+  }
+  const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error || 'Não foi possível localizar ou apagar o cofre com esses dados.');
+  }
 }
