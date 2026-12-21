@@ -233,6 +233,14 @@ import type { SeloVaultPayload } from './lib/vault';
 import { seloSentinelAI } from './lib/seloSentinelAI';
 import { seloThreatDefense } from './lib/seloThreatDefense';
 
+function foldSearchText(raw: string): string {
+  return raw
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim();
+}
+
 type WorkspaceView = 'chats' | 'add-contact' | 'my-key' | 'decrypt';
 
 function formatTime(ts: number): string {
@@ -3087,6 +3095,35 @@ export default function App() {
     }
   }, [connectionState, outboxHandshakes.length, sendRelayHandshake]);
 
+  const searchAllDirectories = useCallback(
+    async (
+      rawQuery: string,
+      options?: { includeExisting?: boolean }
+    ): Promise<DirectoryPeer[]> => {
+      const trimmed = rawQuery.trim();
+      if (connectionState !== 'connected' || trimmed.length < 2) {
+        return [];
+      }
+
+      const relayRes = await searchDirectory(trimmed).catch(() => []);
+      const existingIds = options?.includeExisting
+        ? new Set<string>()
+        : new Set(contactsRef.current.map((c) => c.peerId));
+      const filtered = relayRes.filter((peer) => !existingIds.has(peer.peerId));
+      const foldedQ = foldSearchText(trimmed);
+      return filtered
+        .sort((a, b) => {
+          if (a.online !== b.online) return a.online ? -1 : 1;
+          const aStarts = foldSearchText(a.displayName).startsWith(foldedQ);
+          const bStarts = foldSearchText(b.displayName).startsWith(foldedQ);
+          if (aStarts !== bStarts) return aStarts ? -1 : 1;
+          return b.lastSeenAt - a.lastSeenAt;
+        })
+        .slice(0, 20);
+    },
+    [connectionState, searchDirectory]
+  );
+
   useEffect(() => {
     const trimmed = searchQuery.trim();
     if (connectionState !== 'connected' || trimmed.length < 2) {
@@ -3099,10 +3136,9 @@ export default function App() {
     setSearchingDirectory(true);
     const timer = window.setTimeout(async () => {
       try {
-        const res = await searchDirectory(trimmed);
+        const results = await searchAllDirectories(trimmed);
         if (!cancelled) {
-          const existingIds = new Set(contactsRef.current.map((c) => c.peerId));
-          setDirectoryMatches(res.filter((p) => !existingIds.has(p.peerId)));
+          setDirectoryMatches(results);
         }
       } finally {
         if (!cancelled) setSearchingDirectory(false);
@@ -3113,7 +3149,7 @@ export default function App() {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [searchQuery, connectionState, searchDirectory, contacts.length]);
+  }, [searchQuery, connectionState, searchAllDirectories, contacts.length]);
 
   useEffect(() => {
     if (connectionState !== 'connected' || outboxRef.current.length === 0) return;
@@ -4587,6 +4623,7 @@ export default function App() {
       peerId: derived.peerId,
       displayName: peer.displayName,
       publicKeyJwk: peer.publicKeyJwk,
+      ...(peer.pqPublicKeyB64 ? { pqPublicKeyB64: peer.pqPublicKeyB64 } : {}),
       fingerprint: derived.fingerprint,
       safetyDigits: safety.digits,
       safetySymbols: safety.symbols,
@@ -6213,12 +6250,18 @@ export default function App() {
             )}
 
             {/* Global Name Search Matches inside Selo */}
-            {searchQuery.trim().length >= 2 && connectionState === 'connected' && (searchingDirectory || directoryMatches.length > 0) && (
+            {searchQuery.trim().length >= 2 &&
+              connectionState === 'connected' &&
+              (searchingDirectory || directoryMatches.length > 0) && (
               <div className="p-3 bg-slate-50/80 dark:bg-slate-950/60 space-y-2">
                 <p className="text-xs font-semibold text-slate-600 dark:text-slate-300 px-1">
                   {searchingDirectory ? 'Procurando no Selo...' : 'Pessoas encontradas no Selo'}
                 </p>
-                {directoryMatches.map((peer) => (
+                {directoryMatches.map((peer) => {
+                  const isPeerOnline = Boolean(
+                    peer.online || (connectionState === 'connected' && onlinePeers[peer.peerId])
+                  );
+                  return (
                   <div
                     key={peer.peerId}
                     className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-2.5 flex items-center justify-between gap-2.5"
@@ -6230,7 +6273,7 @@ export default function App() {
                         </div>
                         <span
                           className={`absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border-2 border-white dark:border-slate-900 ${
-                            peer.online ? 'bg-emerald-500' : 'bg-slate-400 dark:bg-slate-600'
+                            isPeerOnline ? 'bg-emerald-500' : 'bg-slate-400 dark:bg-slate-600'
                           }`}
                         />
                       </div>
@@ -6239,7 +6282,7 @@ export default function App() {
                           {peer.displayName}
                         </p>
                         <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                          {peer.online ? 'Online agora' : 'Offline · Recebe ao entrar'}
+                          {isPeerOnline ? 'Online agora' : 'Offline · Recebe ao entrar'}
                         </p>
                       </div>
                     </div>
@@ -6252,7 +6295,8 @@ export default function App() {
                       <span>Conectar</span>
                     </button>
                   </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>
@@ -6271,11 +6315,15 @@ export default function App() {
                   existingContacts={contacts}
                   nearbyPeers={nearbyPeers}
                   relayConnected={connectionState === 'connected'}
+                  isOnline={isOnline}
+                  onlinePeers={onlinePeers}
                   discoverable={discoverable}
                   onToggleDiscoverable={() => setDiscoverable((v) => !v)}
                   onOpenSettings={() => setShowSettingsModal(true)}
                   onAddContact={(c) => void handleAddContactFromModal(c)}
                   onSendNetworkRequest={(peer) => sendOrQueueHandshake(peer.peerId)}
+                  onSearchDirectory={(q) => searchAllDirectories(q, { includeExisting: true })}
+                  onConnectDirectoryPeer={(peer) => void handleConnectDirectoryPeer(peer)}
                 />
               </div>
             </div>
@@ -7394,7 +7442,11 @@ export default function App() {
                   <p className="text-xs font-semibold text-slate-600 dark:text-slate-300 px-1">
                     {searchingDirectory ? 'Procurando no Selo...' : 'Pessoas encontradas no Selo'}
                   </p>
-                  {directoryMatches.map((peer) => (
+                  {directoryMatches.map((peer) => {
+                    const isPeerOnline = Boolean(
+                      peer.online || (connectionState === 'connected' && onlinePeers[peer.peerId])
+                    );
+                    return (
                     <div
                       key={peer.peerId}
                       className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-2.5 flex items-center justify-between gap-2.5"
@@ -7406,7 +7458,7 @@ export default function App() {
                           </div>
                           <span
                             className={`absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border-2 border-white dark:border-slate-900 ${
-                              peer.online ? 'bg-emerald-500' : 'bg-slate-400 dark:bg-slate-600'
+                              isPeerOnline ? 'bg-emerald-500' : 'bg-slate-400 dark:bg-slate-600'
                             }`}
                           />
                         </div>
@@ -7415,7 +7467,7 @@ export default function App() {
                             {peer.displayName}
                           </p>
                           <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                            {peer.online ? 'Online agora' : 'Offline · Recebe ao entrar'}
+                            {isPeerOnline ? 'Online agora' : 'Offline · Recebe ao entrar'}
                           </p>
                         </div>
                       </div>
@@ -7431,7 +7483,8 @@ export default function App() {
                         <span>Conectar</span>
                       </button>
                     </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
 

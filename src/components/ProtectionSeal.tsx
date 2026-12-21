@@ -39,8 +39,8 @@ export const ProtectionSeal: React.FC<ProtectionSealProps> = ({ compact = false 
       </button>
 
       {isOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4 animate-in fade-in duration-200">
-          <div className="w-full max-w-lg rounded-3xl border border-emerald-500/20 dark:border-emerald-500/30 bg-white dark:bg-slate-900 p-5 sm:p-7 shadow-2xl space-y-5 max-h-[90dvh] overflow-y-auto">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-0 sm:p-4 animate-in fade-in duration-200">
+          <div className="w-full max-w-none sm:max-w-2xl h-dvh sm:h-auto sm:max-h-[92dvh] rounded-none sm:rounded-3xl border-0 sm:border sm:border-emerald-500/20 dark:sm:border-emerald-500/30 bg-white dark:bg-slate-900 px-3 py-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] sm:p-7 shadow-2xl space-y-5 overflow-y-auto">
             {/* Header Badge */}
             <div className="flex items-start justify-between gap-4">
               <div className="flex items-center gap-3">

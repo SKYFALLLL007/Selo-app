@@ -227,6 +227,7 @@ export interface DirectoryPeer {
   peerId: string;
   displayName: string;
   publicKeyJwk: PublicKeyJwk;
+  pqPublicKeyB64?: string;
   online: boolean;
   lastSeenAt: number;
 }

@@ -7,3 +7,5 @@ coverage/
 .env*
 !.env.example
 .selo-vapid.json
+.selo-relay-state.json
+.aistudio/
