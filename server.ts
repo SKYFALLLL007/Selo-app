@@ -970,6 +970,286 @@ async function startServer() {
     res.json({ ok: true });
   });
 
+  // Zero-knowledge streaming encrypted attachment relay (Signal-style, auto-deleted after download or 48h TTL).
+  const ATTACHMENTS_DIR_PRIMARY = path.resolve(__dirname, '.selo-attachments');
+  const ATTACHMENTS_DIR_FALLBACK = '/tmp/.selo-attachments';
+  let activeAttachmentsDir = ATTACHMENTS_DIR_PRIMARY;
+  try {
+    fs.mkdirSync(activeAttachmentsDir, { recursive: true });
+    fs.accessSync(activeAttachmentsDir, fs.constants.W_OK);
+  } catch {
+    activeAttachmentsDir = ATTACHMENTS_DIR_FALLBACK;
+    try {
+      fs.mkdirSync(activeAttachmentsDir, { recursive: true });
+    } catch {
+      // Directory error handled per request
+    }
+  }
+  const ATTACHMENTS_INDEX_FILE = () => path.join(activeAttachmentsDir, 'index.json');
+  const ATTACHMENT_ID_RE = /^[a-f0-9]{64}$/;
+  const MAX_ENCRYPTED_ATTACHMENT_BYTES = 100 * 1024 * 1024 + 4096; // 100 MB plaintext + GCM tag/overhead
+  const MAX_TOTAL_ATTACHMENT_STORAGE_BYTES = 600 * 1024 * 1024; // 600 MB disk cap
+  const ATTACHMENT_TTL_MS = 48 * 60 * 60 * 1000;
+  const rateLimitAttachmentUpload = createRateLimiter(15, 5 * 60_000);
+  const rateLimitAttachmentDownload = createRateLimiter(60, 60_000);
+
+  interface StoredEncryptedAttachment {
+    deleteHash: string;
+    size: number;
+    createdAt: number;
+    expiresAt: number;
+  }
+
+  const encryptedAttachments = new Map<string, StoredEncryptedAttachment>();
+  let totalEncryptedAttachmentBytes = 0;
+
+  function persistAttachmentsIndex() {
+    try {
+      const payload = JSON.stringify(Array.from(encryptedAttachments.entries()));
+      const tmp = `${ATTACHMENTS_INDEX_FILE()}.tmp`;
+      fs.writeFileSync(tmp, payload, 'utf8');
+      fs.renameSync(tmp, ATTACHMENTS_INDEX_FILE());
+    } catch {
+      // Best-effort persistence
+    }
+  }
+
+  function removeEncryptedAttachmentFile(id: string) {
+    const existing = encryptedAttachments.get(id);
+    if (existing) {
+      totalEncryptedAttachmentBytes = Math.max(0, totalEncryptedAttachmentBytes - existing.size);
+      encryptedAttachments.delete(id);
+    }
+    if (ATTACHMENT_ID_RE.test(id)) {
+      const filePath = path.join(activeAttachmentsDir, `${id}.enc`);
+      try {
+        if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+      } catch {
+        // Ignore unlink errors
+      }
+    }
+  }
+
+  function sweepExpiredAttachments() {
+    const now = Date.now();
+    let changed = false;
+    for (const [id, entry] of encryptedAttachments.entries()) {
+      const filePath = path.join(activeAttachmentsDir, `${id}.enc`);
+      if (entry.expiresAt <= now || !fs.existsSync(filePath)) {
+        removeEncryptedAttachmentFile(id);
+        changed = true;
+      }
+    }
+    // Clean any orphan .enc files on disk not tracked in index
+    try {
+      for (const name of fs.readdirSync(activeAttachmentsDir)) {
+        if (!name.endsWith('.enc')) continue;
+        const id = name.slice(0, -4);
+        if (!ATTACHMENT_ID_RE.test(id) || !encryptedAttachments.has(id)) {
+          try {
+            fs.unlinkSync(path.join(activeAttachmentsDir, name));
+          } catch {
+            // Ignore
+          }
+        }
+      }
+    } catch {
+      // Ignore
+    }
+    if (changed) persistAttachmentsIndex();
+  }
+
+  // Load persisted attachment index on startup
+  try {
+    const idxFile = ATTACHMENTS_INDEX_FILE();
+    if (fs.existsSync(idxFile)) {
+      const parsed = JSON.parse(fs.readFileSync(idxFile, 'utf8'));
+      if (Array.isArray(parsed)) {
+        for (const item of parsed) {
+          if (
+            Array.isArray(item) &&
+            item.length === 2 &&
+            typeof item[0] === 'string' &&
+            ATTACHMENT_ID_RE.test(item[0]) &&
+            item[1] &&
+            typeof item[1].deleteHash === 'string' &&
+            ATTACHMENT_ID_RE.test(item[1].deleteHash) &&
+            typeof item[1].size === 'number' &&
+            item[1].size > 0 &&
+            typeof item[1].expiresAt === 'number'
+          ) {
+            encryptedAttachments.set(item[0], {
+              deleteHash: item[1].deleteHash,
+              size: item[1].size,
+              createdAt: typeof item[1].createdAt === 'number' ? item[1].createdAt : Date.now(),
+              expiresAt: item[1].expiresAt,
+            });
+            totalEncryptedAttachmentBytes += item[1].size;
+          }
+        }
+      }
+    }
+  } catch {
+    // Ignore corrupted index
+  }
+  sweepExpiredAttachments();
+  const attachmentSweepTimer = setInterval(sweepExpiredAttachments, 10 * 60_000);
+  attachmentSweepTimer.unref?.();
+
+  app.post('/api/attachments/upload', rateLimitAttachmentUpload, (req, res) => {
+    sweepExpiredAttachments();
+
+    const contentLenHeader = req.headers['content-length'];
+    if (typeof contentLenHeader === 'string') {
+      const declared = Number(contentLenHeader);
+      if (Number.isFinite(declared) && declared > MAX_ENCRYPTED_ATTACHMENT_BYTES) {
+        res.status(413).json({ ok: false, error: 'Arquivo cifrado excede o limite de 100 MB.' });
+        return;
+      }
+      if (
+        Number.isFinite(declared) &&
+        totalEncryptedAttachmentBytes + declared > MAX_TOTAL_ATTACHMENT_STORAGE_BYTES
+      ) {
+        res.status(507).json({ ok: false, error: 'Armazenamento temporário cheio. Tente novamente mais tarde.' });
+        return;
+      }
+    }
+
+    const id = crypto.randomBytes(32).toString('hex');
+    const deleteToken = crypto.randomBytes(32).toString('hex');
+    const deleteHash = crypto.createHash('sha256').update(deleteToken, 'utf8').digest('hex');
+    const targetPath = path.join(activeAttachmentsDir, `${id}.enc`);
+
+    let writeStream: fs.WriteStream;
+    try {
+      fs.mkdirSync(activeAttachmentsDir, { recursive: true });
+      writeStream = fs.createWriteStream(targetPath, { flags: 'wx' });
+    } catch {
+      res.status(500).json({ ok: false, error: 'Não foi possível preparar o armazenamento temporário.' });
+      return;
+    }
+
+    let bytesReceived = 0;
+    let aborted = false;
+
+    const abortUpload = (status: number, errorMsg: string) => {
+      if (aborted) return;
+      aborted = true;
+      writeStream.destroy();
+      try {
+        if (fs.existsSync(targetPath)) fs.unlinkSync(targetPath);
+      } catch {
+        // Ignore
+      }
+      if (!res.headersSent) {
+        res.status(status).json({ ok: false, error: errorMsg });
+      }
+    };
+
+    req.on('data', (chunk: Buffer) => {
+      if (aborted) return;
+      bytesReceived += chunk.length;
+      if (bytesReceived > MAX_ENCRYPTED_ATTACHMENT_BYTES) {
+        abortUpload(413, 'Arquivo cifrado excede o limite de 100 MB.');
+        req.destroy();
+        return;
+      }
+      if (totalEncryptedAttachmentBytes + bytesReceived > MAX_TOTAL_ATTACHMENT_STORAGE_BYTES) {
+        abortUpload(507, 'Armazenamento temporário cheio. Tente novamente mais tarde.');
+        req.destroy();
+        return;
+      }
+      if (!writeStream.write(chunk)) {
+        req.pause();
+        writeStream.once('drain', () => {
+          if (!aborted) req.resume();
+        });
+      }
+    });
+
+    req.on('aborted', () => abortUpload(400, 'Envio interrompido.'));
+    req.on('error', () => abortUpload(400, 'Falha na transmissão do arquivo.'));
+    writeStream.on('error', () => abortUpload(500, 'Erro ao gravar arquivo cifrado.'));
+
+    req.on('end', () => {
+      if (aborted) return;
+      if (bytesReceived < 17) {
+        abortUpload(400, 'Arquivo vazio ou inválido.');
+        return;
+      }
+      writeStream.end(() => {
+        if (aborted) return;
+        const now = Date.now();
+        const expiresAt = now + ATTACHMENT_TTL_MS;
+        encryptedAttachments.set(id, {
+          deleteHash,
+          size: bytesReceived,
+          createdAt: now,
+          expiresAt,
+        });
+        totalEncryptedAttachmentBytes += bytesReceived;
+        persistAttachmentsIndex();
+        res.json({ ok: true, id, deleteToken, size: bytesReceived, expiresAt });
+      });
+    });
+  });
+
+  app.get('/api/attachments/:id', rateLimitAttachmentDownload, (req, res) => {
+    const id = typeof req.params.id === 'string' ? req.params.id : '';
+    if (!ATTACHMENT_ID_RE.test(id)) {
+      res.status(404).json({ ok: false, error: 'Arquivo não encontrado.' });
+      return;
+    }
+    const entry = encryptedAttachments.get(id);
+    if (!entry || entry.expiresAt <= Date.now()) {
+      removeEncryptedAttachmentFile(id);
+      persistAttachmentsIndex();
+      res.status(404).json({ ok: false, error: 'Arquivo expirado ou já removido.' });
+      return;
+    }
+    const filePath = path.join(activeAttachmentsDir, `${id}.enc`);
+    if (!fs.existsSync(filePath)) {
+      removeEncryptedAttachmentFile(id);
+      persistAttachmentsIndex();
+      res.status(404).json({ ok: false, error: 'Arquivo não encontrado.' });
+      return;
+    }
+    res.setHeader('Content-Type', 'application/octet-stream');
+    res.setHeader('Content-Length', String(entry.size));
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    const stream = fs.createReadStream(filePath);
+    stream.on('error', () => {
+      if (!res.headersSent) res.status(500).end();
+      else res.destroy();
+    });
+    stream.pipe(res);
+  });
+
+  app.delete('/api/attachments/:id', rateLimitAttachmentDownload, (req, res) => {
+    const id = typeof req.params.id === 'string' ? req.params.id : '';
+    const tokenHeader = req.headers['x-selo-delete-token'];
+    const token = typeof tokenHeader === 'string' ? tokenHeader.trim() : '';
+    if (!ATTACHMENT_ID_RE.test(id) || !ATTACHMENT_ID_RE.test(token)) {
+      res.status(404).json({ ok: false, error: 'Arquivo não encontrado.' });
+      return;
+    }
+    const entry = encryptedAttachments.get(id);
+    if (!entry) {
+      res.json({ ok: true, alreadyRemoved: true });
+      return;
+    }
+    const actualHash = crypto.createHash('sha256').update(token, 'utf8').digest();
+    const expectedHash = Buffer.from(entry.deleteHash, 'hex');
+    if (actualHash.length !== expectedHash.length || !crypto.timingSafeEqual(actualHash, expectedHash)) {
+      res.status(403).json({ ok: false, error: 'Não autorizado.' });
+      return;
+    }
+    removeEncryptedAttachmentFile(id);
+    persistAttachmentsIndex();
+    res.json({ ok: true });
+  });
+
   const GITHUB_REPO = process.env.SELO_GITHUB_REPO?.trim() || 'SKYFALLLL007/Selo-app';
   const GITHUB_RELEASES_FALLBACK_URL = `https://github.com/${GITHUB_REPO}/releases/download/latest-apk/Selo.apk`;
 

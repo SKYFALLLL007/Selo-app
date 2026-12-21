@@ -17,8 +17,10 @@ const KIND_YOUTUBE = 0x02;
 const KIND_CONTROL = 0x03;
 const KIND_PADDED = 0x04;
 const KIND_GAME = 0x05;
+const KIND_FILE_REF = 0x06;
 
-export const MAX_ATTACHMENT_BYTES = 4 * 1024 * 1024; // 4 MB raw file max
+export const MAX_INLINE_ATTACHMENT_BYTES = 3 * 1024 * 1024; // 3 MB inline over WS / offline
+export const MAX_ATTACHMENT_BYTES = 100 * 1024 * 1024; // 100 MB encrypted blob relay (Signal-style)
 
 const SAFE_PREVIEW_IMAGE_MIMES = new Set([
   'image/png',
@@ -103,8 +105,8 @@ export function encodeFileWirePayload(
   meta: MessageAttachmentMeta,
   fileBytes: Uint8Array
 ): Uint8Array {
-  if (fileBytes.length > MAX_ATTACHMENT_BYTES) {
-    throw new Error('Arquivo excede o limite de 4 MB para envio direto na rede local.');
+  if (fileBytes.length > MAX_INLINE_ATTACHMENT_BYTES) {
+    throw new Error('Arquivo excede o limite de 3 MB para envio direto em linha.');
   }
 
   const safeMeta: MessageAttachmentMeta = {
@@ -353,9 +355,47 @@ export function encodeGameWirePayload(event: GameSyncEvent): Uint8Array {
   return out;
 }
 
+export interface WireFileRefPointer {
+  id: string;
+  keyB64: string;
+  ivB64: string;
+  sha256: string;
+  deleteToken: string;
+  cipherSize: number;
+}
+
+const HEX_64_RE = /^[a-f0-9]{64}$/;
+
+export function encodeFileRefWirePayload(
+  meta: MessageAttachmentMeta,
+  pointer: WireFileRefPointer
+): Uint8Array {
+  if (
+    !HEX_64_RE.test(pointer.id) ||
+    !HEX_64_RE.test(pointer.sha256) ||
+    !HEX_64_RE.test(pointer.deleteToken)
+  ) {
+    throw new Error('Identificadores do anexo cifrado inválidos.');
+  }
+  const safeMeta: MessageAttachmentMeta = {
+    name: sanitizeFileName(meta.name),
+    mimeType: (meta.mimeType || 'application/octet-stream').slice(0, 120),
+    size: Math.min(Math.max(0, Math.floor(meta.size)), MAX_ATTACHMENT_BYTES),
+    viewOnce: Boolean(meta.viewOnce),
+    ...(meta.metadataStripped ? { metadataStripped: true } : {}),
+  };
+  const jsonBytes = encoder.encode(JSON.stringify({ meta: safeMeta, pointer }));
+  const out = new Uint8Array(6 + jsonBytes.length);
+  out.set(WIRE_MAGIC, 0);
+  out[5] = KIND_FILE_REF;
+  out.set(jsonBytes, 6);
+  return out;
+}
+
 export type DecodedWirePayload =
   | { kind: 'text'; text: string }
   | { kind: 'file'; meta: MessageAttachmentMeta; fileBytes: Uint8Array }
+  | { kind: 'file-ref'; meta: MessageAttachmentMeta; pointer: WireFileRefPointer }
   | { kind: 'youtube'; event: YouTubeSyncEvent }
   | { kind: 'control'; event: ControlSyncEvent }
   | { kind: 'game'; event: GameSyncEvent };
@@ -398,6 +438,58 @@ export function decodeWirePayload(bytes: Uint8Array): DecodedWirePayload {
       ...(rawMeta.metadataStripped ? { metadataStripped: true } : {}),
     };
     return { kind: 'file', meta, fileBytes };
+  }
+
+  if (kind === KIND_FILE_REF) {
+    const raw = JSON.parse(decoder.decode(bytes.subarray(6))) as {
+      meta?: Record<string, unknown>;
+      pointer?: Record<string, unknown>;
+    };
+    const rawMeta = raw.meta || {};
+    const rawPtr = raw.pointer || {};
+    const id = typeof rawPtr.id === 'string' ? rawPtr.id : '';
+    const sha256 = typeof rawPtr.sha256 === 'string' ? rawPtr.sha256 : '';
+    const deleteToken = typeof rawPtr.deleteToken === 'string' ? rawPtr.deleteToken : '';
+    const keyB64 = typeof rawPtr.keyB64 === 'string' ? rawPtr.keyB64 : '';
+    const ivB64 = typeof rawPtr.ivB64 === 'string' ? rawPtr.ivB64 : '';
+    const cipherSize =
+      typeof rawPtr.cipherSize === 'number' && Number.isFinite(rawPtr.cipherSize)
+        ? Math.floor(rawPtr.cipherSize)
+        : 0;
+    const rawSize =
+      typeof rawMeta.size === 'number' && Number.isFinite(rawMeta.size)
+        ? Math.floor(rawMeta.size)
+        : 0;
+    if (
+      !HEX_64_RE.test(id) ||
+      !HEX_64_RE.test(sha256) ||
+      !HEX_64_RE.test(deleteToken) ||
+      keyB64.length < 40 ||
+      keyB64.length > 64 ||
+      ivB64.length < 14 ||
+      ivB64.length > 32 ||
+      rawSize <= 0 ||
+      rawSize > MAX_ATTACHMENT_BYTES ||
+      cipherSize <= 0 ||
+      cipherSize > MAX_ATTACHMENT_BYTES + 4096
+    ) {
+      throw new Error('Referência de anexo cifrado inválida.');
+    }
+    const meta: MessageAttachmentMeta = {
+      name: sanitizeFileName(typeof rawMeta.name === 'string' ? rawMeta.name : 'arquivo-selo'),
+      mimeType:
+        typeof rawMeta.mimeType === 'string' && rawMeta.mimeType.trim()
+          ? rawMeta.mimeType.trim().slice(0, 120)
+          : 'application/octet-stream',
+      size: rawSize,
+      viewOnce: Boolean(rawMeta.viewOnce),
+      ...(rawMeta.metadataStripped ? { metadataStripped: true } : {}),
+    };
+    return {
+      kind: 'file-ref',
+      meta,
+      pointer: { id, keyB64, ivB64, sha256, deleteToken, cipherSize },
+    };
   }
 
   if (kind === KIND_YOUTUBE) {

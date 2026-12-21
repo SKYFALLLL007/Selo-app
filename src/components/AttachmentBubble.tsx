@@ -4,9 +4,11 @@ import {
   Download,
   Eye,
   FileText,
+  Film,
   Flame,
   Image as ImageIcon,
   Lock,
+  Maximize2,
   Pause,
   Play,
   Volume2,
@@ -37,6 +39,27 @@ export const SAFE_AUDIO_MIMES = new Set([
   'audio/opus',
   'audio/flac',
 ]);
+
+export const SAFE_VIDEO_MIMES = new Set([
+  'video/mp4',
+  'video/webm',
+  'video/ogg',
+  'video/quicktime',
+  'video/x-matroska',
+  'video/3gpp',
+  'video/x-m4v',
+]);
+
+const VIDEO_EXT_RE = /\.(mp4|webm|ogg|ogv|mov|m4v|3gp|mkv)$/i;
+
+export function isSafeVideoAttachment(mimeType: string, fileName?: string): boolean {
+  const baseMime = (mimeType || '').split(';')[0].trim().toLowerCase();
+  if (SAFE_VIDEO_MIMES.has(baseMime)) return true;
+  if ((!baseMime || baseMime === 'application/octet-stream') && fileName) {
+    return VIDEO_EXT_RE.test(fileName.trim());
+  }
+  return false;
+}
 
 const WAVEFORM_BAR_CLASSES = [
   'h-1',
@@ -95,20 +118,27 @@ export const AttachmentBubble: React.FC<AttachmentBubbleProps> = ({
   // View-once active viewing state
   const [viewingOnceOpen, setViewingOnceOpen] = useState(false);
   const ephemeralAudioRef = useRef<HTMLAudioElement | null>(null);
+  const ephemeralVideoRef = useRef<HTMLVideoElement | null>(null);
+
+  // Inline video player state
+  const inlineVideoRef = useRef<HTMLVideoElement | null>(null);
+  const [videoPlaybackError, setVideoPlaybackError] = useState(false);
+  const [videoZoomOpen, setVideoZoomOpen] = useState(false);
 
   // Telegram-style fullscreen photo zoom lightbox state
   const [imageZoomOpen, setImageZoomOpen] = useState(false);
 
   useEffect(() => {
-    if (!imageZoomOpen) return;
+    if (!imageZoomOpen && !videoZoomOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setImageZoomOpen(false);
+        setVideoZoomOpen(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [imageZoomOpen]);
+  }, [imageZoomOpen, videoZoomOpen]);
 
   useEffect(() => {
     if (isAlreadyViewed && !isOutgoing) {
@@ -147,11 +177,12 @@ export const AttachmentBubble: React.FC<AttachmentBubbleProps> = ({
   }, [objectUrl, onMediaLoaded]);
 
   const baseMime = (attachment?.mimeType || '').split(';')[0].trim().toLowerCase();
+  const safeName = attachment ? sanitizeFileName(attachment.name) : '';
   const isImage = Boolean(attachment) && isPreviewableImageMime(baseMime);
   const isAudio = Boolean(attachment) && SAFE_AUDIO_MIMES.has(baseMime);
+  const isVideo = Boolean(attachment) && !isImage && !isAudio && isSafeVideoAttachment(baseMime, safeName);
 
   if (!attachment) return null;
-  const safeName = sanitizeFileName(attachment.name);
 
   const handleDownload = async () => {
     if (!blob || isViewOnce || downloading) return;
@@ -195,6 +226,9 @@ export const AttachmentBubble: React.FC<AttachmentBubbleProps> = ({
     if (ephemeralAudioRef.current) {
       ephemeralAudioRef.current.pause();
     }
+    if (ephemeralVideoRef.current) {
+      ephemeralVideoRef.current.pause();
+    }
     setViewingOnceOpen(false);
     if (!isOutgoing && onConsumeViewOnce) {
       onConsumeViewOnce(message);
@@ -220,7 +254,13 @@ export const AttachmentBubble: React.FC<AttachmentBubbleProps> = ({
         </div>
         <div className="min-w-0 flex-1">
           <p className="font-semibold truncate">
-            {isImage ? 'Foto de visualização única' : isAudio ? 'Áudio de visualização única' : 'Mídia de visualização única'}
+            {isImage
+              ? 'Foto de visualização única'
+              : isAudio
+              ? 'Áudio de visualização única'
+              : isVideo
+              ? 'Vídeo de visualização única'
+              : 'Mídia de visualização única'}
           </p>
           <p className="text-[11px] opacity-80">
             {isOutgoing ? 'Visualizada e autodestruída pelo destinatário' : 'Visualizada e autodestruída permanentemente'}
@@ -241,7 +281,13 @@ export const AttachmentBubble: React.FC<AttachmentBubbleProps> = ({
                 1x
               </span>
               <span>
-                {isImage ? 'Foto de visualização única' : isAudio ? 'Áudio de visualização única' : 'Mídia de visualização única'}
+                {isImage
+                  ? 'Foto de visualização única'
+                  : isAudio
+                  ? 'Áudio de visualização única'
+                  : isVideo
+                  ? 'Vídeo de visualização única'
+                  : 'Mídia de visualização única'}
               </span>
             </div>
             <span className="text-[11px] text-teal-700 dark:text-teal-400 font-medium flex items-center gap-1">
@@ -251,7 +297,7 @@ export const AttachmentBubble: React.FC<AttachmentBubbleProps> = ({
           </div>
 
           <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-            Esta mídia se apagará permanentemente logo após você {isAudio ? 'escutar' : 'abrir'}.
+            Esta mídia se apagará permanentemente logo após você {isAudio ? 'escutar' : isVideo ? 'assistir' : 'abrir'}.
           </p>
 
           <button
@@ -271,6 +317,11 @@ export const AttachmentBubble: React.FC<AttachmentBubbleProps> = ({
               <>
                 <Volume2 className="w-4 h-4" />
                 <span>Toque para escutar o áudio (1x)</span>
+              </>
+            ) : isVideo ? (
+              <>
+                <Film className="w-4 h-4" />
+                <span>Toque para assistir o vídeo (1x)</span>
               </>
             ) : (
               <>
@@ -334,6 +385,20 @@ export const AttachmentBubble: React.FC<AttachmentBubbleProps> = ({
                     className="w-full"
                   />
                 </div>
+              ) : isVideo && objectUrl ? (
+                <div className="flex flex-col items-center justify-center max-h-[65dvh] overflow-hidden rounded-2xl bg-black p-1">
+                  <video
+                    ref={ephemeralVideoRef}
+                    src={objectUrl}
+                    controls
+                    autoPlay
+                    playsInline
+                    controlsList="nodownload"
+                    onEnded={handleCloseAndDestroyViewOnce}
+                    onContextMenu={(e) => e.preventDefault()}
+                    className="max-h-[60dvh] w-full rounded-xl bg-black object-contain"
+                  />
+                </div>
               ) : (
                 <p className="text-center text-sm text-slate-300 py-6">Mídia carregada.</p>
               )}
@@ -368,7 +433,15 @@ export const AttachmentBubble: React.FC<AttachmentBubbleProps> = ({
               <span className="h-4 px-1 rounded-full bg-white text-teal-900 font-bold text-[9px] flex items-center justify-center">
                 1x
               </span>
-              <span>{isImage ? 'Foto de visualização única' : isAudio ? 'Áudio de visualização única' : 'Mídia de visualização única'}</span>
+              <span>
+                {isImage
+                  ? 'Foto de visualização única'
+                  : isAudio
+                  ? 'Áudio de visualização única'
+                  : isVideo
+                  ? 'Vídeo de visualização única'
+                  : 'Mídia de visualização única'}
+              </span>
             </div>
             <span className="text-[11px] text-teal-200 flex items-center gap-1">
               <Flame className="w-3.5 h-3.5 text-amber-300" />
@@ -392,6 +465,19 @@ export const AttachmentBubble: React.FC<AttachmentBubbleProps> = ({
                   Cópia efêmera do remetente
                 </span>
               </div>
+            </div>
+          )}
+
+          {isVideo && objectUrl && (
+            <div className="rounded-xl overflow-hidden border border-white/10 bg-black">
+              <video
+                src={objectUrl}
+                controls
+                playsInline
+                preload="metadata"
+                onContextMenu={(e) => e.preventDefault()}
+                className="max-h-48 w-full object-contain bg-black"
+              />
             </div>
           )}
 
@@ -436,6 +522,81 @@ export const AttachmentBubble: React.FC<AttachmentBubbleProps> = ({
                 <Download className="w-4 h-4" />
               )}
             </button>
+          )}
+        </div>
+      ) : isVideo && objectUrl ? (
+        <div className="w-[265px] sm:w-[320px] max-w-full rounded-2xl overflow-hidden bg-black shadow-sm border border-black/15 dark:border-white/10">
+          <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 bg-slate-900/95 text-white border-b border-white/10">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <Film className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+              <span className="text-[11px] font-medium truncate">{safeName}</span>
+            </div>
+            <div className="flex items-center gap-1 shrink-0">
+              {!videoPlaybackError && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (inlineVideoRef.current) {
+                      inlineVideoRef.current.pause();
+                    }
+                    setVideoZoomOpen(true);
+                  }}
+                  title="Assistir em tela cheia"
+                  aria-label="Assistir vídeo em tela cheia"
+                  className="h-7 w-7 rounded-full bg-white/10 hover:bg-white/20 text-white flex items-center justify-center transition-colors cursor-pointer"
+                >
+                  <Maximize2 className="w-3.5 h-3.5" />
+                </button>
+              )}
+              {blob && (
+                <button
+                  type="button"
+                  disabled={downloading}
+                  onClick={() => void handleDownload()}
+                  title="Baixar vídeo"
+                  aria-label="Baixar vídeo"
+                  className="h-7 w-7 rounded-full bg-white/10 hover:bg-white/20 text-white flex items-center justify-center transition-colors cursor-pointer disabled:opacity-60"
+                >
+                  {downloadSaved ? (
+                    <Check className="w-3.5 h-3.5 text-emerald-400" />
+                  ) : (
+                    <Download className="w-3.5 h-3.5" />
+                  )}
+                </button>
+              )}
+            </div>
+          </div>
+
+          {videoPlaybackError ? (
+            <div className="p-4 bg-slate-900 text-center space-y-2">
+              <p className="text-xs text-slate-300 leading-relaxed">
+                Não foi possível reproduzir este formato direto no chat. Use o botão baixar para abrir no celular.
+              </p>
+              {blob && (
+                <button
+                  type="button"
+                  disabled={downloading}
+                  onClick={() => void handleDownload()}
+                  className="min-h-[34px] inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Baixar vídeo ({formatFileSize(attachment.size)})</span>
+                </button>
+              )}
+            </div>
+          ) : (
+            <video
+              ref={inlineVideoRef}
+              src={objectUrl}
+              controls
+              playsInline
+              preload="metadata"
+              controlsList="nodownload"
+              onLoadedMetadata={() => onMediaLoaded?.()}
+              onError={() => setVideoPlaybackError(true)}
+              onContextMenu={(e) => e.preventDefault()}
+              className="block w-full max-h-80 bg-black object-contain"
+            />
           )}
         </div>
       ) : isAudio && objectUrl ? (
@@ -557,7 +718,7 @@ export const AttachmentBubble: React.FC<AttachmentBubbleProps> = ({
         </div>
       )}
 
-      {!isAudio && !(isImage && objectUrl) && (
+      {!isAudio && !(isImage && objectUrl) && !(isVideo && objectUrl) && (
         <div className="flex items-center justify-between gap-3 text-xs">
           <span className={`truncate tabular-nums ${isOutgoing ? 'text-teal-100' : 'text-slate-500 dark:text-slate-400'}`}>
             {safeName} · {formatFileSize(attachment.size)}
@@ -642,6 +803,72 @@ export const AttachmentBubble: React.FC<AttachmentBubbleProps> = ({
               onClick={(e) => e.stopPropagation()}
               className="max-h-[85dvh] max-w-[94vw] object-contain rounded-lg select-none"
               referrerPolicy="no-referrer"
+            />
+          </div>
+        </div>
+      )}
+
+      {videoZoomOpen && isVideo && objectUrl && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Assistir vídeo"
+          onClick={() => setVideoZoomOpen(false)}
+          className="fixed inset-0 z-50 bg-black/95 flex flex-col animate-in fade-in duration-150"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="flex items-center justify-between gap-2 p-3 sm:p-4"
+          >
+            <div className="flex items-center gap-2 min-w-0 text-white">
+              <Film className="w-4 h-4 text-emerald-400 shrink-0" />
+              <span className="text-sm font-medium truncate">{safeName}</span>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              {blob && (
+                <button
+                  type="button"
+                  disabled={downloading}
+                  onClick={() => void handleDownload()}
+                  title="Baixar vídeo"
+                  aria-label="Baixar vídeo"
+                  className="min-h-[44px] min-w-[44px] rounded-full bg-white/10 hover:bg-white/20 text-white flex items-center justify-center transition-colors cursor-pointer disabled:opacity-60"
+                >
+                  {downloadSaved ? (
+                    <Check className="w-5 h-5 text-emerald-400" />
+                  ) : (
+                    <Download className="w-5 h-5" />
+                  )}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setVideoZoomOpen(false)}
+                title="Fechar"
+                aria-label="Fechar vídeo"
+                className="min-h-[44px] min-w-[44px] rounded-full bg-white/10 hover:bg-white/20 text-white flex items-center justify-center transition-colors cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+          </div>
+
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="flex-1 min-h-0 flex items-center justify-center p-2 sm:p-6"
+          >
+            <video
+              src={objectUrl}
+              controls
+              autoPlay
+              playsInline
+              controlsList="nodownload"
+              onError={() => {
+                setVideoPlaybackError(true);
+                setVideoZoomOpen(false);
+              }}
+              onContextMenu={(e) => e.preventDefault()}
+              className="max-h-[85dvh] max-w-[96vw] w-full rounded-xl bg-black object-contain"
             />
           </div>
         </div>

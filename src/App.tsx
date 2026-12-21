@@ -158,8 +158,13 @@ import {
   type VoiceMaskPipeline,
 } from './lib/voiceMasking';
 import {
+  downloadAndDecryptAttachment,
+  encryptAndUploadAttachment,
+} from './lib/encryptedAttachment';
+import {
   decodeWirePayload,
   encodeControlWirePayload,
+  encodeFileRefWirePayload,
   encodeFileWirePayload,
   encodeGameWirePayload,
   encodeTextWireBytes,
@@ -167,6 +172,7 @@ import {
   isPreviewableImageMime,
   isValidSafeAvatarDataUrl,
   MAX_ATTACHMENT_BYTES,
+  MAX_INLINE_ATTACHMENT_BYTES,
   padWirePayload,
   sanitizeFileName,
 } from './lib/wirePayload';
@@ -199,7 +205,11 @@ import type {
   VoiceMaskPreset,
   YouTubeSyncEvent,
 } from './types';
-import { AttachmentBubble, SAFE_AUDIO_MIMES } from './components/AttachmentBubble';
+import {
+  AttachmentBubble,
+  isSafeVideoAttachment,
+  SAFE_AUDIO_MIMES,
+} from './components/AttachmentBubble';
 import { ContactManageModal, type ContactManageAction } from './components/ContactManageModal';
 import { DecryptPacketPanel } from './components/DecryptPacketModal';
 import { MyKeyPanel } from './components/MyKeyModal';
@@ -348,6 +358,11 @@ export default function App() {
   const [draftText, setDraftText] = useState('');
   const [composerError, setComposerError] = useState('');
   const [sending, setSending] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState<{
+    name: string;
+    percent: number;
+    phase: 'encrypting' | 'uploading';
+  } | null>(null);
 
   const [showVaultModal, setShowVaultModal] = useState(false);
   const [showSentinelModal, setShowSentinelModal] = useState(false);
@@ -1773,6 +1788,7 @@ export default function App() {
               const blob = new Blob([new Uint8Array(decoded.fileBytes)], { type: decoded.meta.mimeType });
               await saveAttachmentBlob(incoming.id, blob);
               const isAudio = decoded.meta.mimeType.toLowerCase().startsWith('audio/');
+              const isVideo = isSafeVideoAttachment(decoded.meta.mimeType, decoded.meta.name);
               const isViewOnce = Boolean(decoded.meta.viewOnce);
               appendMessageIdempotent({
                 id: incoming.id,
@@ -1781,9 +1797,13 @@ export default function App() {
                 plaintext: isViewOnce
                   ? isAudio
                     ? 'Áudio de visualização única recebido'
+                    : isVideo
+                    ? 'Vídeo de visualização única recebido'
                     : 'Foto de visualização única recebida'
                   : isAudio
                   ? 'Mensagem de áudio recebida'
+                  : isVideo
+                  ? `Vídeo: ${decoded.meta.name}`
                   : `Arquivo: ${decoded.meta.name}`,
                 timestamp: incoming.timestamp,
                 transport: 'local-network',
@@ -1803,11 +1823,95 @@ export default function App() {
                 isViewOnce
                   ? isAudio
                     ? 'Enviou um áudio de visualização única (1x)'
+                    : isVideo
+                    ? 'Enviou um vídeo de visualização única (1x)'
                     : 'Enviou uma foto de visualização única (1x)'
                   : isAudio
                   ? 'Enviou uma mensagem de áudio'
+                  : isVideo
+                  ? 'Enviou um vídeo cifrado'
                   : `Arquivo cifrado recebido: ${decoded.meta.name}`
               );
+              return;
+            }
+
+            if (decoded.kind === 'file-ref') {
+              const sandboxResult = seloThreatDefense.inspectFileInSandbox(
+                decoded.meta.name,
+                decoded.meta.mimeType,
+                decoded.meta.size,
+                'incoming'
+              );
+              if (!sandboxResult.isSafe) {
+                return;
+              }
+              const isAudio = decoded.meta.mimeType.toLowerCase().startsWith('audio/');
+              const isVideo = isSafeVideoAttachment(decoded.meta.mimeType, decoded.meta.name);
+              const isViewOnce = Boolean(decoded.meta.viewOnce);
+              try {
+                const decryptedBytes = await downloadAndDecryptAttachment(decoded.pointer);
+                const blob = new Blob([new Uint8Array(decryptedBytes)], {
+                  type: decoded.meta.mimeType,
+                });
+                await saveAttachmentBlob(incoming.id, blob);
+                appendMessageIdempotent({
+                  id: incoming.id,
+                  contactPeerId: latestContact.peerId,
+                  direction: 'incoming',
+                  plaintext: isViewOnce
+                    ? isAudio
+                      ? 'Áudio de visualização única recebido'
+                      : isVideo
+                      ? 'Vídeo de visualização única recebido'
+                      : 'Foto de visualização única recebida'
+                    : isAudio
+                    ? 'Mensagem de áudio recebida'
+                    : isVideo
+                    ? `Vídeo: ${decoded.meta.name}`
+                    : `Arquivo: ${decoded.meta.name}`,
+                  timestamp: incoming.timestamp,
+                  transport: 'local-network',
+                  status: 'received',
+                  ratchetStep: res.stepNumber,
+                  viewOnce: isViewOnce,
+                  isViewed: false,
+                  attachment: {
+                    ...decoded.meta,
+                    size: decryptedBytes.length,
+                    viewOnce: isViewOnce,
+                    isViewed: false,
+                  },
+                });
+                notifyIfNeeded(
+                  latestContact.displayName,
+                  latestContact.peerId,
+                  isViewOnce
+                    ? isAudio
+                      ? 'Enviou um áudio de visualização única (1x)'
+                      : isVideo
+                      ? 'Enviou um vídeo de visualização única (1x)'
+                      : 'Enviou uma foto de visualização única (1x)'
+                    : isAudio
+                    ? 'Enviou uma mensagem de áudio'
+                    : isVideo
+                    ? 'Enviou um vídeo cifrado'
+                    : `Arquivo cifrado recebido: ${decoded.meta.name}`
+                );
+              } catch (dlErr) {
+                appendMessageIdempotent({
+                  id: incoming.id,
+                  contactPeerId: latestContact.peerId,
+                  direction: 'incoming',
+                  plaintext:
+                    dlErr instanceof Error
+                      ? `Anexo indisponível (${decoded.meta.name}): ${dlErr.message}`
+                      : `Anexo indisponível (${decoded.meta.name}).`,
+                  timestamp: incoming.timestamp,
+                  transport: 'local-network',
+                  status: 'received',
+                  ratchetStep: res.stepNumber,
+                });
+              }
               return;
             }
 
@@ -3824,11 +3928,11 @@ export default function App() {
   const handleSendFileAttachment = async (file: File, forceViewOnce?: boolean) => {
     if (!identity || !activeContact || sending) return;
     if (!activeContact.verified) {
-      setComposerError('Toque em "Verificar" para liberar o envio de arquivos e áudios.');
+      setComposerError('Toque em "Verificar" para liberar o envio de arquivos, vídeos e áudios.');
       return;
     }
     if (file.size > MAX_ATTACHMENT_BYTES) {
-      setComposerError('Arquivo grande demais. O limite para envio direto na rede é 4 MB.');
+      setComposerError('Arquivo grande demais. O limite máximo é 100 MB.');
       return;
     }
 
@@ -3853,26 +3957,50 @@ export default function App() {
         : { file, stripped: false };
       const cleanFile = sanitized.file;
 
-      const rawBytes = new Uint8Array(await cleanFile.arrayBuffer());
-      if (rawBytes.length > MAX_ATTACHMENT_BYTES) {
-        setComposerError('Arquivo grande demais após limpeza de metadados (máx. 4 MB).');
+      if (cleanFile.size > MAX_ATTACHMENT_BYTES) {
+        setComposerError('Arquivo grande demais após limpeza de metadados (máx. 100 MB).');
         return;
       }
 
       const safeName = sanitizeFileName(cleanFile.name);
       const mimeType = cleanFile.type || 'application/octet-stream';
-      const wireBytes = padWirePayload(
-        encodeFileWirePayload(
-          {
-            name: safeName,
-            mimeType,
-            size: rawBytes.length,
-            viewOnce: isViewOnce,
-            metadataStripped: sanitized.stripped,
-          },
-          rawBytes
-        )
-      );
+      const isAudio = mimeType.toLowerCase().startsWith('audio/');
+      const isVideo = isSafeVideoAttachment(mimeType, safeName);
+      const useEncryptedRelay = cleanFile.size > MAX_INLINE_ATTACHMENT_BYTES;
+
+      let wireBytes: Uint8Array;
+      if (useEncryptedRelay) {
+        setUploadProgress({ name: safeName, percent: 0, phase: 'encrypting' });
+        const pointer = await encryptAndUploadAttachment(cleanFile, (pct) => {
+          setUploadProgress({ name: safeName, percent: pct, phase: 'uploading' });
+        });
+        wireBytes = padWirePayload(
+          encodeFileRefWirePayload(
+            {
+              name: safeName,
+              mimeType,
+              size: cleanFile.size,
+              viewOnce: isViewOnce,
+              metadataStripped: sanitized.stripped,
+            },
+            pointer
+          )
+        );
+      } else {
+        const rawBytes = new Uint8Array(await cleanFile.arrayBuffer());
+        wireBytes = padWirePayload(
+          encodeFileWirePayload(
+            {
+              name: safeName,
+              mimeType,
+              size: rawBytes.length,
+              viewOnce: isViewOnce,
+              metadataStripped: sanitized.stripped,
+            },
+            rawBytes
+          )
+        );
+      }
 
       await withPeerLock(activeContact.peerId, async () => {
         const latestContact =
@@ -3889,7 +4017,6 @@ export default function App() {
           res.envelope.ts
         );
 
-        const isAudio = mimeType.toLowerCase().startsWith('audio/');
         appendMessageIdempotent({
           id: res.envelope.id,
           contactPeerId: latestContact.peerId,
@@ -3897,9 +4024,13 @@ export default function App() {
           plaintext: isViewOnce
             ? isAudio
               ? 'Áudio de visualização única enviado'
+              : isVideo
+              ? 'Vídeo de visualização única enviado'
               : 'Foto de visualização única enviada'
             : isAudio
             ? 'Mensagem de áudio enviada'
+            : isVideo
+            ? `Vídeo: ${safeName}`
             : `Arquivo: ${safeName}`,
           timestamp: res.envelope.ts,
           transport: 'local-network',
@@ -3910,7 +4041,7 @@ export default function App() {
           attachment: {
             name: safeName,
             mimeType,
-            size: rawBytes.length,
+            size: cleanFile.size,
             viewOnce: isViewOnce,
             isViewed: false,
             metadataStripped: sanitized.stripped,
@@ -3923,6 +4054,7 @@ export default function App() {
     } catch (err) {
       setComposerError(err instanceof Error ? err.message : 'Falha ao cifrar e enviar arquivo.');
     } finally {
+      setUploadProgress(null);
       setSending(false);
     }
   };
@@ -6934,6 +7066,13 @@ export default function App() {
                       !msg.viewOnce &&
                       !msg.attachment?.isViewed &&
                       !msg.isViewed;
+                    const isRegularVideoBubble =
+                      Boolean(msg.attachment) &&
+                      isSafeVideoAttachment(attMime, msg.attachment?.name) &&
+                      !msg.attachment?.viewOnce &&
+                      !msg.viewOnce &&
+                      !msg.attachment?.isViewed &&
+                      !msg.isViewed;
                     const trimmedMsgText = msg.plaintext.trim();
                     const isEncryptedPacketText =
                       trimmedMsgText.startsWith('SELO-SS2:') ||
@@ -6968,7 +7107,7 @@ export default function App() {
                         >
                         <div
                           className={
-                            isRegularAudioBubble || isRegularImageBubble
+                            isRegularAudioBubble || isRegularImageBubble || isRegularVideoBubble
                               ? 'max-w-[94%] sm:max-w-[82%] selo-protected-chat'
                               : isIncomingFullText
                               ? 'w-fit max-w-[85%] sm:max-w-[78%] px-0.5 py-0.5 text-[16px] leading-[1.35] whitespace-pre-wrap break-words text-[#1f1f1f] dark:text-[#e3e3e3] selo-protected-chat'
@@ -7185,6 +7324,31 @@ export default function App() {
                     e.target.value = '';
                   }}
                 />
+
+                {uploadProgress && (
+                  <div className="rounded-xl border border-teal-200 dark:border-teal-800 bg-teal-50/70 dark:bg-teal-950/40 px-3 py-2 space-y-1.5">
+                    <div className="flex items-center justify-between gap-2 text-xs font-medium text-teal-900 dark:text-teal-200">
+                      <span className="truncate">
+                        {uploadProgress.phase === 'encrypting'
+                          ? `Cifrando ${uploadProgress.name}...`
+                          : `Enviando cifrado: ${uploadProgress.name}`}
+                      </span>
+                      <span className="tabular-nums shrink-0 font-semibold">
+                        {uploadProgress.phase === 'encrypting'
+                          ? '...'
+                          : `${uploadProgress.percent}%`}
+                      </span>
+                    </div>
+                    <div className="h-1.5 w-full rounded-full bg-teal-200/70 dark:bg-teal-900 overflow-hidden">
+                      <div
+                        className="h-full rounded-full bg-emerald-600 dark:bg-emerald-400 transition-all duration-150"
+                        style={{
+                          width: `${uploadProgress.phase === 'encrypting' ? 12 : Math.max(8, uploadProgress.percent)}%`,
+                        }}
+                      />
+                    </div>
+                  </div>
+                )}
 
                 {composerError && (
                   <p className="text-xs font-medium text-red-600 dark:text-red-400" role="alert">

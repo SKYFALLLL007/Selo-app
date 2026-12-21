@@ -93,8 +93,8 @@ class SeloThreatDefenseEngine {
       };
     }
 
-    if (sizeBytes > 6 * 1024 * 1024) {
-      const reason = `Arquivo "${cleanName}" excede o limite seguro da Sandbox (${Math.round(sizeBytes / 1024)} KB).`;
+    if (sizeBytes > 100 * 1024 * 1024) {
+      const reason = `Arquivo "${cleanName}" excede o limite seguro da Sandbox (${Math.round(sizeBytes / (1024 * 1024))} MB).`;
       seloSentinelAI.recordThreat({
         type: 'SANDBOX_ISOLATION',
         severity: 'medium',

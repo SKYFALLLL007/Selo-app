@@ -223,18 +223,17 @@ export async function sanitizeFileMetadata(
     };
   }
 
-  const rawBuf = await file.arrayBuffer();
   const cleanName = cleanAnonymousFileName(file.name);
   seloMotorTelemetry.emit({
     module: 'sandbox',
     trace: 'core-sandbox',
     direction: 'internal',
     label: `Arquivo sanitizado (${cleanName})`,
-    bytes: rawBuf.byteLength,
+    bytes: file.size,
     status: 'active',
   });
   return {
-    file: new File([rawBuf], cleanName, {
+    file: new File([file], cleanName, {
       type: file.type || 'application/octet-stream',
       lastModified: 0,
     }),
