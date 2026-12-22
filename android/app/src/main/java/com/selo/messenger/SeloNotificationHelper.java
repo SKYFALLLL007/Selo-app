@@ -46,6 +46,8 @@ public final class SeloNotificationHelper {
     public static final String KEY_SERVER_URL = "server_url";
     public static final String KEY_TARGETS_JSON = "targets_json";
     public static final String KEY_POLL_TOKEN = "blind_poll_token";
+    public static final String KEY_POLL_TOKEN_INVALID = "blind_poll_token_invalid";
+    public static final String KEY_FCM_TOKEN = "fcm_push_token";
     public static final String KEY_ENABLED = "blind_alerts_enabled";
     public static final String KEY_LAST_ALERT_COUNT = "last_alert_count";
     public static final String KEY_HAS_UNREAD_ALERT = "has_unread_alert";
@@ -459,6 +461,8 @@ public final class SeloNotificationHelper {
             if (SeloNativeBridge.isForegroundActive) return;
 
             JSONObject resp = new JSONObject(sb.toString());
+            boolean tokenInvalid = resp.optBoolean("tokenInvalid", false);
+            prefs.edit().putBoolean(KEY_POLL_TOKEN_INVALID, tokenInvalid).apply();
             JSONArray livePulses = resp.optJSONArray("livePulses");
             if (livePulses != null && livePulses.length() > 0) {
                 handleIncomingLivePulses(ctx, prefs, livePulses);
@@ -499,6 +503,29 @@ public final class SeloNotificationHelper {
             if (conn != null) {
                 conn.disconnect();
             }
+        }
+    }
+
+    public static void handleBlindFcmWakeUp(Context ctx) {
+        if (ctx == null || SeloNativeBridge.isForegroundActive) return;
+        SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        if (!prefs.getBoolean(KEY_ENABLED, false)) return;
+        if (!hasNotificationPermission(ctx)) return;
+
+        int beforeCount = prefs.getInt(KEY_LAST_ALERT_COUNT, 0);
+        boolean beforeUnread = prefs.getBoolean(KEY_HAS_UNREAD_ALERT, false);
+        checkPendingFromServer(ctx);
+        int afterCount = prefs.getInt(KEY_LAST_ALERT_COUNT, 0);
+        boolean afterUnread = prefs.getBoolean(KEY_HAS_UNREAD_ALERT, false);
+        boolean tokenInvalid = prefs.getBoolean(KEY_POLL_TOKEN_INVALID, false);
+
+        // Even if server poll token rotated after days offline or network hiccup, still wake user blindly.
+        if (
+            !SeloNativeBridge.isForegroundActive &&
+            (tokenInvalid || (afterCount == beforeCount && afterUnread == beforeUnread && !afterUnread))
+        ) {
+            prefs.edit().putBoolean(KEY_HAS_UNREAD_ALERT, true).apply();
+            showBlindAlert(ctx, "Selo", "Nova atividade criptografada aguardando.");
         }
     }
 

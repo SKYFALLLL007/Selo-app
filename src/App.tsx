@@ -7700,31 +7700,22 @@ export default function App() {
             </div>
 
             {/* Network Signal & Single Oculto / Visível Toggle */}
-            <div className="flex items-center justify-between gap-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 px-3 py-2.5">
+            <div className="flex items-center justify-between gap-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 px-3.5 py-2.5">
               <div className="flex items-center gap-2.5 min-w-0">
                 {connectionState === 'connected' ? (
                   <Wifi className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
                 ) : (
                   <WifiOff className="w-4 h-4 text-slate-400 dark:text-slate-500 shrink-0" />
                 )}
-                <div className="min-w-0">
-                  <p className="text-sm font-medium text-slate-800 dark:text-slate-100 truncate">
-                    {connectionState === 'connected'
-                      ? discoverable
-                        ? 'Visível na rede'
-                        : 'Rede local conectada'
-                      : isNativeCapacitorRuntime() && !isRelayServerAvailable()
-                      ? 'APK offline (sem servidor)'
-                      : 'Modo offline puro'}
-                  </p>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                    {connectionState === 'connected'
-                      ? discoverable
-                        ? 'Outras pessoas na rede conseguem ver e conectar'
-                        : 'Seu perfil está oculto para aparelhos próximos'
-                      : 'Conecte-se à rede para ficar visível'}
-                  </p>
-                </div>
+                <p className="text-sm font-medium text-slate-800 dark:text-slate-100 whitespace-nowrap truncate">
+                  {connectionState === 'connected'
+                    ? discoverable
+                      ? 'Visível na rede'
+                      : 'Rede local conectada'
+                    : isNativeCapacitorRuntime() && !isRelayServerAvailable()
+                    ? 'Offline (sem servidor)'
+                    : 'Modo offline'}
+                </p>
               </div>
 
               {connectionState !== 'connected' &&
@@ -7745,7 +7736,7 @@ export default function App() {
                   type="button"
                   onClick={() => setDiscoverable((v) => !v)}
                   disabled={connectionState !== 'connected'}
-                  className={`min-h-[36px] inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-40 disabled:cursor-not-allowed ${
+                  className={`min-h-[36px] min-w-[88px] inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-40 disabled:cursor-not-allowed ${
                     discoverable
                       ? 'bg-emerald-600 text-white hover:bg-emerald-700'
                       : 'bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700'

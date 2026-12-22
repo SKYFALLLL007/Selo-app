@@ -234,8 +234,68 @@ public class SeloNativeBridge {
             String cleanToken = (token != null) ? token.trim() : "";
             prefs.edit()
                 .putString(SeloNotificationHelper.KEY_POLL_TOKEN, cleanToken)
+                .putBoolean(SeloNotificationHelper.KEY_POLL_TOKEN_INVALID, false)
                 .apply();
         } catch (Throwable ignored) {
+        }
+    }
+
+    @JavascriptInterface
+    public boolean consumePollTokenInvalidFlag() {
+        try {
+            Context ctx = activity.getApplicationContext();
+            SharedPreferences prefs = ctx.getSharedPreferences(
+                SeloNotificationHelper.PREFS_NAME,
+                Context.MODE_PRIVATE
+            );
+            boolean invalid = prefs.getBoolean(SeloNotificationHelper.KEY_POLL_TOKEN_INVALID, false);
+            if (invalid) {
+                prefs.edit().putBoolean(SeloNotificationHelper.KEY_POLL_TOKEN_INVALID, false).apply();
+            }
+            return invalid;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    @JavascriptInterface
+    public String getFcmToken() {
+        try {
+            Context ctx = activity.getApplicationContext();
+            SharedPreferences prefs = ctx.getSharedPreferences(
+                SeloNotificationHelper.PREFS_NAME,
+                Context.MODE_PRIVATE
+            );
+            String cached = prefs.getString(SeloNotificationHelper.KEY_FCM_TOKEN, "");
+            if (cached == null) cached = "";
+            // Best-effort refresh via FirebaseMessaging (no-op if google-services.json not configured)
+            try {
+                com.google.firebase.messaging.FirebaseMessaging.getInstance()
+                    .getToken()
+                    .addOnSuccessListener(fresh -> {
+                        if (fresh != null) {
+                            String clean = fresh.trim();
+                            if (clean.length() >= 32 && clean.length() <= 4096) {
+                                prefs.edit()
+                                    .putString(SeloNotificationHelper.KEY_FCM_TOKEN, clean)
+                                    .apply();
+                            }
+                        }
+                    });
+            } catch (Throwable ignoredNoFcm) {
+            }
+            return cached.trim();
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    @JavascriptInterface
+    public void setFcmAutoInitEnabled(boolean enabled) {
+        try {
+            com.google.firebase.messaging.FirebaseMessaging.getInstance()
+                .setAutoInitEnabled(enabled);
+        } catch (Throwable ignoredNoFcm) {
         }
     }
 

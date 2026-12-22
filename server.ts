@@ -236,11 +236,122 @@ async function startServer() {
     y: String(rawServerAuthPub.y || ''),
     ext: true,
   };
-  const pollTokenSecret = crypto
-    .createHmac('sha256', vapidConfig.privateKey)
-    .update('selo-poll-token-v1')
-    .digest();
+  const pollTokenSecret = process.env.SELO_POLL_TOKEN_SECRET?.trim()
+    ? crypto
+        .createHash('sha256')
+        .update(process.env.SELO_POLL_TOKEN_SECRET.trim())
+        .digest()
+    : crypto
+        .createHmac('sha256', vapidConfig.privateKey)
+        .update('selo-poll-token-v1')
+        .digest();
   const sentinelTokenSecret = crypto.randomBytes(32);
+
+  interface FcmServiceAccountConfig {
+    projectId: string;
+    clientEmail: string;
+    privateKeyPem: string;
+  }
+
+  function loadFcmServiceAccount(): FcmServiceAccountConfig | null {
+    const rawJsonEnv = process.env.FCM_SERVICE_ACCOUNT_JSON?.trim() || '';
+    const rawB64Env = process.env.FCM_SERVICE_ACCOUNT_BASE64?.trim() || '';
+    let jsonStr = rawJsonEnv;
+    if (!jsonStr && rawB64Env) {
+      try {
+        jsonStr = Buffer.from(rawB64Env, 'base64').toString('utf8');
+      } catch {
+        return null;
+      }
+    }
+    if (!jsonStr) return null;
+    try {
+      const parsed = JSON.parse(jsonStr) as {
+        project_id?: unknown;
+        client_email?: unknown;
+        private_key?: unknown;
+      };
+      const envProjectId = process.env.FCM_PROJECT_ID?.trim() || '';
+      const projectId = (typeof parsed.project_id === 'string' ? parsed.project_id.trim() : '') || envProjectId;
+      const clientEmail = typeof parsed.client_email === 'string' ? parsed.client_email.trim() : '';
+      const privateKeyPem = typeof parsed.private_key === 'string' ? parsed.private_key.replace(/\\n/g, '\n') : '';
+      if (
+        !/^[a-z0-9-]{4,64}$/.test(projectId) ||
+        !/^[^@\s]+@[^@\s]+\.iam\.gserviceaccount\.com$/.test(clientEmail) ||
+        !privateKeyPem.includes('BEGIN PRIVATE KEY')
+      ) {
+        return null;
+      }
+      return { projectId, clientEmail, privateKeyPem };
+    } catch {
+      return null;
+    }
+  }
+
+  const fcmConfig = loadFcmServiceAccount();
+  let cachedFcmAccessToken: { token: string; expiresAt: number } | null = null;
+  let fcmTokenPromise: Promise<string | null> | null = null;
+
+  async function getFcmAccessToken(): Promise<string | null> {
+    if (!fcmConfig) return null;
+    const now = Date.now();
+    if (cachedFcmAccessToken && cachedFcmAccessToken.expiresAt > now + 60_000) {
+      return cachedFcmAccessToken.token;
+    }
+    if (fcmTokenPromise) return fcmTokenPromise;
+
+    fcmTokenPromise = (async () => {
+      try {
+        const iat = Math.floor(Date.now() / 1000);
+        const exp = iat + 3600;
+        const header = Buffer.from(JSON.stringify({ alg: 'RS256', typ: 'JWT' }), 'utf8').toString('base64url');
+        const payload = Buffer.from(
+          JSON.stringify({
+            iss: fcmConfig.clientEmail,
+            scope: 'https://www.googleapis.com/auth/firebase.messaging',
+            aud: 'https://oauth2.googleapis.com/token',
+            iat,
+            exp,
+          }),
+          'utf8'
+        ).toString('base64url');
+        const unsigned = `${header}.${payload}`;
+        const signer = crypto.createSign('RSA-SHA256');
+        signer.update(unsigned);
+        signer.end();
+        const sig = signer.sign(fcmConfig.privateKeyPem, 'base64url');
+        const assertion = `${unsigned}.${sig}`;
+
+        const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams({
+            grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+            assertion,
+          }).toString(),
+          signal: AbortSignal.timeout(10_000),
+        });
+        if (!tokenRes.ok) return null;
+        const data = (await tokenRes.json().catch(() => ({}))) as {
+          access_token?: unknown;
+          expires_in?: unknown;
+        };
+        if (typeof data.access_token !== 'string' || !data.access_token) return null;
+        const expiresInSec = typeof data.expires_in === 'number' && data.expires_in > 120 ? data.expires_in : 3600;
+        cachedFcmAccessToken = {
+          token: data.access_token,
+          expiresAt: Date.now() + expiresInSec * 1000,
+        };
+        return cachedFcmAccessToken.token;
+      } catch {
+        return null;
+      } finally {
+        fcmTokenPromise = null;
+      }
+    })();
+
+    return fcmTokenPromise;
+  }
 
   function verifyRelayAuthProof(
     clientPublicKeyJwk: PublicKeyJwk,
@@ -754,6 +865,10 @@ async function startServer() {
 
   app.get('/api/push/vapid-public-key', (_req, res) => {
     res.json({ publicKey: vapidConfig.publicKey });
+  });
+
+  app.get('/api/push/capabilities', (_req, res) => {
+    res.json({ ok: true, webPush: true, fcm: Boolean(fcmConfig) });
   });
 
   app.get('/api/youtube/search', rateLimitMedia, async (req, res) => {
@@ -1761,7 +1876,7 @@ async function startServer() {
     maxPayload: 8 * 1024 * 1024,
   });
 
-  const QUEUE_TTL_MS = 48 * 60 * 60 * 1000;
+  const QUEUE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
   const DIRECTORY_TTL_MS = 7 * 24 * 60 * 60 * 1000;
   const MAX_DIRECTORY_ENTRIES = 5000;
   const MAX_PENDING_PER_PEER = 120;
@@ -1862,6 +1977,16 @@ async function startServer() {
     updatedAt: number;
   }
 
+  interface StoredFcmToken {
+    token: string;
+    updatedAt: number;
+  }
+
+  const FCM_TOKEN_RE = /^[A-Za-z0-9:_-]{32,4096}$/;
+  function isValidFcmToken(value: unknown): value is string {
+    return typeof value === 'string' && FCM_TOKEN_RE.test(value);
+  }
+
   const PUSH_SUB_TTL_MS = 30 * 24 * 60 * 60 * 1000;
   const PUSH_COOLDOWN_MS = 3000;
   const MAX_PUSH_SUBS_PER_TARGET = 5;
@@ -1870,6 +1995,8 @@ async function startServer() {
 
   const pushSubscriptionsByTarget = new Map<string, Map<string, StoredPushSubscription>>();
   const pushLastSentByEndpoint = new Map<string, number>();
+  const fcmTokensByTarget = new Map<string, Map<string, StoredFcmToken>>();
+  const fcmLastSentByToken = new Map<string, number>();
 
   const STATE_FILE_PRIMARY = path.resolve(__dirname, '.selo-relay-state.json');
   const STATE_FILE_FALLBACK = '/tmp/.selo-relay-state.json';
@@ -1885,6 +2012,7 @@ async function startServer() {
     pendingHandshakes: Array<[string, QueuedHandshake[]]>;
     pendingAcks: Array<[string, QueuedAck[]]>;
     pushSubscriptions: Array<[string, Array<[string, StoredPushSubscription]>]>;
+    fcmTokens?: Array<[string, Array<[string, StoredFcmToken]>]>;
     zkVaults?: Array<[string, ZkVaultEntry]>;
   }
 
@@ -1971,6 +2099,10 @@ async function startServer() {
       pendingHandshakes: Array.from(pendingHandshakes.entries()),
       pendingAcks: Array.from(pendingAcks.entries()),
       pushSubscriptions: Array.from(pushSubscriptionsByTarget.entries()).map(([k, map]) => [
+        k,
+        Array.from(map.entries()),
+      ]),
+      fcmTokens: Array.from(fcmTokensByTarget.entries()).map(([k, map]) => [
         k,
         Array.from(map.entries()),
       ]),
@@ -2135,6 +2267,23 @@ async function startServer() {
             if (subMap.size > 0) pushSubscriptionsByTarget.set(targetId, subMap);
           }
         }
+        if (Array.isArray(parsed.fcmTokens)) {
+          for (const [targetId, entries] of parsed.fcmTokens) {
+            if (!isValidPeerId(targetId) || !Array.isArray(entries)) continue;
+            const tokMap = new Map<string, StoredFcmToken>();
+            for (const [tok, stored] of entries) {
+              if (
+                isValidFcmToken(tok) &&
+                stored &&
+                typeof stored.updatedAt === 'number' &&
+                stored.updatedAt + PUSH_SUB_TTL_MS > now
+              ) {
+                tokMap.set(tok, { token: tok, updatedAt: stored.updatedAt });
+              }
+            }
+            if (tokMap.size > 0) fcmTokensByTarget.set(targetId, tokMap);
+          }
+        }
         if (Array.isArray(parsed.zkVaults)) {
           for (const [k, v] of parsed.zkVaults) {
             if (
@@ -2175,6 +2324,20 @@ async function startServer() {
       }
     }
     pushLastSentByEndpoint.delete(endpoint);
+    if (changed) schedulePersistState();
+  }
+
+  function removeFcmTokenEverywhere(token: string) {
+    let changed = false;
+    for (const [targetId, tokens] of fcmTokensByTarget.entries()) {
+      if (tokens.delete(token)) {
+        changed = true;
+        if (tokens.size === 0) {
+          fcmTokensByTarget.delete(targetId);
+        }
+      }
+    }
+    fcmLastSentByToken.delete(token);
     if (changed) schedulePersistState();
   }
 
@@ -2285,6 +2448,87 @@ async function startServer() {
       return;
     }
     removePushEndpointEverywhere(body.endpoint);
+    res.json({ ok: true });
+  });
+
+  app.post('/api/push/fcm/register', rateLimitPush, (req, res) => {
+    const body = req.body as {
+      token?: unknown;
+      targets?: unknown;
+      nonce?: unknown;
+      targetProofs?: unknown;
+    } | undefined;
+    if (!isValidFcmToken(body?.token)) {
+      res.status(400).json({ error: 'Token FCM inválido.' });
+      return;
+    }
+    const token = body.token;
+    const rawTargets = Array.isArray(body?.targets) ? body.targets : [];
+    const targetSet = new Set<string>();
+    const seloTargets: string[] = [];
+    for (const item of rawTargets) {
+      if (isValidPeerId(item)) {
+        targetSet.add(item);
+        if (isSeloPeerId(item)) seloTargets.push(item);
+        if (targetSet.size >= MAX_PUSH_TARGETS_PER_REQ) break;
+      }
+    }
+    if (targetSet.size === 0) {
+      res.status(400).json({ error: 'Nenhum identificador de entrega válido.' });
+      return;
+    }
+    if (seloTargets.length > 0) {
+      if (!consumeHttpChallenge(body?.nonce)) {
+        res.status(403).json({ error: 'Desafio criptográfico expirado ou ausente para registro FCM.' });
+        return;
+      }
+      const proofs =
+        body?.targetProofs && typeof body.targetProofs === 'object'
+          ? (body.targetProofs as Record<string, { publicKeyJwk?: unknown; proof?: unknown }>)
+          : {};
+      for (const seloId of seloTargets) {
+        const entry = proofs[seloId];
+        if (
+          !entry ||
+          !isValidPublicKeyJwk(entry.publicKeyJwk) ||
+          derivePeerIdFromPublicKeyJwk(entry.publicKeyJwk) !== seloId ||
+          !verifyRelayAuthProof(entry.publicKeyJwk, body?.nonce, seloId, entry.proof)
+        ) {
+          res.status(403).json({ error: 'Assinatura criptográfica inválida para identificador FCM.' });
+          return;
+        }
+      }
+    }
+
+    const now = Date.now();
+    for (const [targetId, tokens] of fcmTokensByTarget.entries()) {
+      if (!targetSet.has(targetId) && tokens.delete(token) && tokens.size === 0) {
+        fcmTokensByTarget.delete(targetId);
+      }
+    }
+    for (const targetId of targetSet) {
+      let tokens = fcmTokensByTarget.get(targetId);
+      if (!tokens) {
+        tokens = new Map();
+        fcmTokensByTarget.set(targetId, tokens);
+      }
+      if (!tokens.has(token) && tokens.size >= MAX_PUSH_SUBS_PER_TARGET) {
+        const oldest = tokens.keys().next().value;
+        if (oldest) tokens.delete(oldest);
+      }
+      tokens.set(token, { token, updatedAt: now });
+    }
+    schedulePersistState();
+    res.json({ ok: true, count: targetSet.size, fcmConfigured: Boolean(fcmConfig) });
+  });
+
+  app.post('/api/push/fcm/unregister', rateLimitPush, (req, res) => {
+    const body = req.body as { token?: unknown } | undefined;
+    if (!isValidFcmToken(body?.token)) {
+      res.status(400).json({ error: 'Token FCM inválido.' });
+      return;
+    }
+    removeFcmTokenEverywhere(body.token);
     res.json({ ok: true });
   });
 
@@ -2467,6 +2711,10 @@ async function startServer() {
     }
 
     const authorizedSeloSet = verifySignedPollToken(pollToken);
+    const hasSeloTargets = cleanTargets.some((t) => isSeloPeerId(t));
+    const tokenInvalid =
+      hasSeloTargets &&
+      cleanTargets.some((t) => isSeloPeerId(t) && !(authorizedSeloSet && authorizedSeloSet.has(t)));
     const isTargetAuthorized = (targetId: string) =>
       isDisposableMailboxId(targetId) || Boolean(authorizedSeloSet && authorizedSeloSet.has(targetId));
 
@@ -2521,6 +2769,7 @@ async function startServer() {
       hasPending: totalPending > 0 || incomingCall !== null || livePulses.length > 0,
       incomingCall,
       livePulses,
+      tokenInvalid,
     });
   });
 
@@ -2620,6 +2869,21 @@ async function startServer() {
         pushLastSentByEndpoint.delete(endpoint);
       }
     }
+    for (const [targetId, tokens] of fcmTokensByTarget.entries()) {
+      for (const [tok, stored] of tokens.entries()) {
+        if (stored.updatedAt + PUSH_SUB_TTL_MS <= now) {
+          tokens.delete(tok);
+        }
+      }
+      if (tokens.size === 0) {
+        fcmTokensByTarget.delete(targetId);
+      }
+    }
+    for (const [tok, lastSent] of fcmLastSentByToken.entries()) {
+      if (lastSent + 60_000 <= now) {
+        fcmLastSentByToken.delete(tok);
+      }
+    }
     for (const [callId, call] of activeRingingCalls.entries()) {
       if (call.expiresAt <= now) {
         activeRingingCalls.delete(callId);
@@ -2668,27 +2932,83 @@ async function startServer() {
     return getTargetSocket(targetId) !== null;
   }
 
+  function sendBlindFcmWakeUp(token: string) {
+    if (!fcmConfig) return;
+    void (async () => {
+      const accessToken = await getFcmAccessToken();
+      if (!accessToken) return;
+      const endpoint = `https://fcm.googleapis.com/v1/projects/${fcmConfig.projectId}/messages:send`;
+      try {
+        const res = await fetch(endpoint, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            'Content-Type': 'application/json',
+          },
+          // Strictly empty zero-knowledge wake-up ping: zero sender, contact, text, or media metadata.
+          body: JSON.stringify({
+            message: {
+              token,
+              android: {
+                priority: 'HIGH',
+                ttl: '86400s',
+              },
+              data: {
+                v: '1',
+                kind: 'selo-blind-activity',
+              },
+            },
+          }),
+          signal: AbortSignal.timeout(10_000),
+        });
+        if (res.status === 404 || res.status === 410) {
+          removeFcmTokenEverywhere(token);
+        } else if (res.status === 400) {
+          const errText = await res.text().catch(() => '');
+          if (errText.includes('UNREGISTERED') || errText.includes('INVALID_ARGUMENT')) {
+            removeFcmTokenEverywhere(token);
+          }
+        }
+      } catch {
+        // Silent retry on next activity event
+      }
+    })();
+  }
+
   function triggerBlindPush(targetId: string) {
     if (getTargetSocket(targetId) !== null) return;
-    const subs = pushSubscriptionsByTarget.get(targetId);
-    if (!subs || subs.size === 0) return;
-
     const now = Date.now();
-    for (const [endpoint, stored] of subs.entries()) {
-      const lastSent = pushLastSentByEndpoint.get(endpoint) ?? 0;
-      if (now - lastSent < PUSH_COOLDOWN_MS) continue;
-      pushLastSentByEndpoint.set(endpoint, now);
 
-      void webpush
-        .sendNotification(stored.subscription, BLIND_PUSH_PAYLOAD, {
-          TTL: 86400,
-          urgency: 'high',
-        })
-        .catch((err: { statusCode?: number }) => {
-          if (err && (err.statusCode === 404 || err.statusCode === 410)) {
-            removePushEndpointEverywhere(endpoint);
-          }
-        });
+    const subs = pushSubscriptionsByTarget.get(targetId);
+    if (subs && subs.size > 0) {
+      for (const [endpoint, stored] of subs.entries()) {
+        const lastSent = pushLastSentByEndpoint.get(endpoint) ?? 0;
+        if (now - lastSent < PUSH_COOLDOWN_MS) continue;
+        pushLastSentByEndpoint.set(endpoint, now);
+
+        void webpush
+          .sendNotification(stored.subscription, BLIND_PUSH_PAYLOAD, {
+            TTL: 86400,
+            urgency: 'high',
+          })
+          .catch((err: { statusCode?: number }) => {
+            if (err && (err.statusCode === 404 || err.statusCode === 410)) {
+              removePushEndpointEverywhere(endpoint);
+            }
+          });
+      }
+    }
+
+    if (fcmConfig) {
+      const fcmTokens = fcmTokensByTarget.get(targetId);
+      if (fcmTokens && fcmTokens.size > 0) {
+        for (const token of fcmTokens.keys()) {
+          const lastSent = fcmLastSentByToken.get(token) ?? 0;
+          if (now - lastSent < PUSH_COOLDOWN_MS) continue;
+          fcmLastSentByToken.set(token, now);
+          sendBlindFcmWakeUp(token);
+        }
+      }
     }
   }
 

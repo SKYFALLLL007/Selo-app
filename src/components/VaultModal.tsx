@@ -294,11 +294,11 @@ export const VaultModal: React.FC<VaultModalProps> = ({
             <VaultSafeIcon className="w-5 h-5" />
           </div>
           <div className="min-w-0">
-            <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-slate-100 truncate">
+            <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-slate-100 leading-tight">
               Cofre Criptografado
             </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
-              Cifragem total no aparelho · Zero acesso do servidor
+            <p className="text-xs text-slate-500 dark:text-slate-400 leading-tight mt-0.5">
+              Cifragem total no aparelho
             </p>
           </div>
         </div>
@@ -315,6 +315,9 @@ export const VaultModal: React.FC<VaultModalProps> = ({
       {/* Scrollable body */}
       <div className="flex-1 overflow-y-auto">
         <div className="max-w-xl mx-auto w-full px-4 py-5 space-y-5">
+          <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed text-center px-1">
+            Zero acesso do servidor — seus dados são cifrados no seu aparelho e só abrem com a sua senha.
+          </p>
           {/* Primary Tab Switcher */}
           <div className="grid grid-cols-2 gap-1 rounded-xl bg-slate-200/80 dark:bg-slate-800 p-1">
             <button

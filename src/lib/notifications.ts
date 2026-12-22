@@ -22,6 +22,9 @@ interface SeloAndroidNativeBridge {
   resetPendingBadge: () => void;
   syncBlindConfig: (serverUrl: string, targetsJson: string, enabled: boolean) => void;
   setBlindPollToken?: (token: string) => void;
+  consumePollTokenInvalidFlag?: () => boolean;
+  getFcmToken?: () => string;
+  setFcmAutoInitEnabled?: (enabled: boolean) => void;
   setVoiceCallAudioMode?: (active: boolean) => void;
   setVoiceCallSpeakerphone?: (enabled: boolean) => void;
   reassertVoiceCallAudioRouting?: () => void;
@@ -516,6 +519,36 @@ async function syncNativePollToken(
   }
 }
 
+async function syncNativeFcmToken(
+  nativeBridge: SeloAndroidNativeBridge,
+  targets: string[],
+  targetCredentials?: PushTargetCredentialMap
+): Promise<void> {
+  if (typeof nativeBridge.getFcmToken !== 'function') return;
+  try {
+    nativeBridge.setFcmAutoInitEnabled?.(true);
+    let token = nativeBridge.getFcmToken().trim();
+    if (!token) {
+      // Allow FirebaseMessaging.getToken() async fetch a moment to populate SharedPreferences
+      await new Promise((resolve) => window.setTimeout(resolve, 1800));
+      token = nativeBridge.getFcmToken().trim();
+    }
+    if (token.length < 32 || token.length > 4096) return;
+    const proofPayload = await buildPushTargetProofs(targets, targetCredentials);
+    await fetch(buildApiUrl('/api/push/fcm/register'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        token,
+        targets: targets.slice(0, 200),
+        ...proofPayload,
+      }),
+    });
+  } catch {
+    // Silent retry next sync
+  }
+}
+
 export async function enableAndSyncBlindPush(
   targets: string[],
   targetCredentials?: PushTargetCredentialMap
@@ -539,8 +572,10 @@ export async function enableAndSyncBlindPush(
 
     try {
       const baseUrl = getConfiguredServerBaseUrl();
-      nativeBridge.syncBlindConfig(baseUrl, JSON.stringify(targets.slice(0, 200)), true);
-      void syncNativePollToken(nativeBridge, targets.slice(0, 200), targetCredentials);
+      const sliced = targets.slice(0, 200);
+      nativeBridge.syncBlindConfig(baseUrl, JSON.stringify(sliced), true);
+      void syncNativePollToken(nativeBridge, sliced, targetCredentials);
+      void syncNativeFcmToken(nativeBridge, sliced, targetCredentials);
       saveBlindPushEnabled(true);
       return { ok: true };
     } catch {
@@ -637,12 +672,15 @@ export async function syncBlindPushTargets(
   if (nativeBridge) {
     if (getNotificationPermission() !== 'granted') return;
     try {
+      const sliced = targets.slice(0, 200);
       nativeBridge.syncBlindConfig(
         getConfiguredServerBaseUrl(),
-        JSON.stringify(targets.slice(0, 200)),
+        JSON.stringify(sliced),
         true
       );
-      void syncNativePollToken(nativeBridge, targets.slice(0, 200), targetCredentials);
+      nativeBridge.consumePollTokenInvalidFlag?.();
+      void syncNativePollToken(nativeBridge, sliced, targetCredentials);
+      void syncNativeFcmToken(nativeBridge, sliced, targetCredentials);
     } catch {
       // Ignore native bridge error
     }
@@ -684,7 +722,16 @@ export async function disableBlindPush(): Promise<void> {
   const nativeBridge = getNativeAndroidBridge();
   if (nativeBridge) {
     try {
+      const token = nativeBridge.getFcmToken?.().trim() || '';
+      nativeBridge.setFcmAutoInitEnabled?.(false);
       nativeBridge.syncBlindConfig(getConfiguredServerBaseUrl(), '[]', false);
+      if (token.length >= 32 && token.length <= 4096) {
+        await fetch(buildApiUrl('/api/push/fcm/unregister'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ token }),
+        }).catch(() => {});
+      }
     } catch {
       // Ignore native bridge error
     }
