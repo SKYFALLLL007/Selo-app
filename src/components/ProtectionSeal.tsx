@@ -24,18 +24,18 @@ export const ProtectionSeal: React.FC<ProtectionSealProps> = ({ compact = false 
         onClick={() => setIsOpen(true)}
         title="Selo de Proteção Criptográfica Ativo"
         aria-label="Abrir garantias do Selo de Proteção Criptográfica"
-        className={`inline-flex items-center gap-1.5 rounded-full border transition-all cursor-pointer group select-none ${
+        className={`inline-flex items-center gap-1.5 rounded-full border transition-all cursor-pointer group select-none whitespace-nowrap shrink-0 ${
           compact
             ? 'px-2 py-0.5 text-[11px] font-semibold border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-500/20'
             : 'px-2.5 py-1 text-xs font-semibold border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20 hover:border-emerald-500/50 shadow-xs'
         }`}
       >
-        <span className="relative flex h-2 w-2">
+        <span className="relative flex h-2 w-2 shrink-0">
           <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
           <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500" />
         </span>
-        <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 group-hover:scale-110 transition-transform" />
-        <span className="tracking-tight">Selo Protegido</span>
+        <ShieldCheck className="w-3.5 h-3.5 shrink-0 text-emerald-600 dark:text-emerald-400 group-hover:scale-110 transition-transform" />
+        <span className="tracking-tight whitespace-nowrap">Selo Protegido</span>
       </button>
 
       {isOpen && (

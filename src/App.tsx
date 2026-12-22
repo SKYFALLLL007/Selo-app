@@ -5684,29 +5684,19 @@ export default function App() {
     return (
       <div className="min-h-dvh h-dvh w-full overflow-y-auto overflow-x-hidden bg-white dark:bg-slate-900 sm:bg-[#F6F7F9] sm:dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col sm:items-center sm:p-6">
         <div className="w-full max-w-none sm:max-w-md min-h-full sm:min-h-0 flex-1 sm:flex-none sm:my-auto rounded-none sm:rounded-3xl border-0 sm:border sm:border-slate-200 dark:sm:border-slate-800 bg-white dark:bg-slate-900 px-5 sm:p-8 pt-[max(1.25rem,env(safe-area-inset-top))] pb-[max(1.5rem,env(safe-area-inset-bottom))] sm:pt-8 sm:pb-8 shadow-none sm:shadow-sm flex flex-col justify-start space-y-6">
-          <div className="flex items-center justify-between gap-3">
-            <div className="flex items-center gap-3 min-w-0">
-              <img
-                src="/pwa-192x192.png"
-                alt="SeloChat"
-                className="h-11 w-11 rounded-2xl border border-slate-200 dark:border-slate-700 shadow-xs shrink-0"
-              />
-              <div className="min-w-0">
-                <div className="flex items-center gap-2">
-                  <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100 truncate">SeloChat</h1>
-                  <ProtectionSeal compact />
-                </div>
-                <p className="text-xs text-slate-500 dark:text-slate-400 truncate">Mensagens Privadas Anônimas</p>
+          <div className="flex items-center gap-3">
+            <img
+              src="/pwa-192x192.png"
+              alt="SeloChat"
+              className="h-11 w-11 rounded-2xl border border-slate-200 dark:border-slate-700 shadow-xs shrink-0"
+            />
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-2 flex-nowrap">
+                <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap shrink-0">SeloChat</h1>
+                <ProtectionSeal compact />
               </div>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Mensagens Privadas Anônimas</p>
             </div>
-            <button
-              type="button"
-              onClick={() => setShowSettingsModal(true)}
-              className="min-h-[36px] inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-1 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 cursor-pointer whitespace-nowrap shrink-0"
-            >
-              <SlidersHorizontal className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400" />
-              <span>Tema / Letra</span>
-            </button>
           </div>
 
           <div className="space-y-2">
