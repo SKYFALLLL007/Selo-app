@@ -7,6 +7,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import type webpushTypes from 'web-push';
 import { WebSocketServer, WebSocket } from 'ws';
+import zlib from 'zlib';
 
 const require = createRequire(import.meta.url);
 const webpush = require('web-push') as typeof webpushTypes;
@@ -221,7 +222,7 @@ async function startServer() {
   server.headersTimeout = 66_000;
   const PORT = Number(process.env.PORT) || 3000;
 
-  const vapidConfig = loadOrCreateVapidKeys();
+  let vapidConfig = loadOrCreateVapidKeys();
   webpush.setVapidDetails(vapidConfig.subject, vapidConfig.publicKey, vapidConfig.privateKey);
 
   app.disable('x-powered-by');
@@ -236,10 +237,14 @@ async function startServer() {
     y: String(rawServerAuthPub.y || ''),
     ext: true,
   };
-  const pollTokenSecret = process.env.SELO_POLL_TOKEN_SECRET?.trim()
+  const hasExplicitPollSecret = Boolean(process.env.SELO_POLL_TOKEN_SECRET?.trim());
+  const hasExplicitVapidKeys = Boolean(
+    process.env.VAPID_PUBLIC_KEY?.trim() && process.env.VAPID_PRIVATE_KEY?.trim()
+  );
+  let pollTokenSecret = hasExplicitPollSecret
     ? crypto
         .createHash('sha256')
-        .update(process.env.SELO_POLL_TOKEN_SECRET.trim())
+        .update(process.env.SELO_POLL_TOKEN_SECRET!.trim())
         .digest()
     : crypto
         .createHmac('sha256', vapidConfig.privateKey)
@@ -253,42 +258,114 @@ async function startServer() {
     privateKeyPem: string;
   }
 
-  function loadFcmServiceAccount(): FcmServiceAccountConfig | null {
+  type FcmConfigStatus = 'ok' | 'missing' | 'parse_error' | 'invalid_fields' | 'invalid_key';
+
+  function loadFcmServiceAccount(): { config: FcmServiceAccountConfig | null; status: FcmConfigStatus } {
     const rawJsonEnv = process.env.FCM_SERVICE_ACCOUNT_JSON?.trim() || '';
     const rawB64Env = process.env.FCM_SERVICE_ACCOUNT_BASE64?.trim() || '';
     let jsonStr = rawJsonEnv;
     if (!jsonStr && rawB64Env) {
       try {
-        jsonStr = Buffer.from(rawB64Env, 'base64').toString('utf8');
+        jsonStr = Buffer.from(rawB64Env.replace(/\s+/g, ''), 'base64').toString('utf8');
       } catch {
-        return null;
+        return { config: null, status: 'parse_error' };
       }
     }
-    if (!jsonStr) return null;
+    if (!jsonStr) return { config: null, status: 'missing' };
+
+    // Strip BOM, zero-width chars, and optional outer matching quotes added by env serializers.
+    jsonStr = jsonStr.replace(/^\uFEFF/, '').trim();
+    if (
+      (jsonStr.startsWith('"') && jsonStr.endsWith('"')) ||
+      (jsonStr.startsWith("'") && jsonStr.endsWith("'"))
+    ) {
+      jsonStr = jsonStr.slice(1, -1).trim();
+    }
+
+    const candidates = [
+      jsonStr,
+      jsonStr.replace(/\\"/g, '"').replace(/\\\\n/g, '\\n'),
+      jsonStr.replace(/\r\n/g, '\\n').replace(/\n/g, '\\n').replace(/\r/g, '\\n'),
+      jsonStr.replace(/\u00a0/g, ' ').replace(/\r\n/g, '\\n').replace(/\n/g, '\\n').replace(/\r/g, '\\n'),
+    ];
+
+    let parsed: { project_id?: unknown; client_email?: unknown; private_key?: unknown } | null = null;
+    for (const candidate of candidates) {
+      try {
+        const obj = JSON.parse(candidate);
+        if (obj && typeof obj === 'object') {
+          parsed = obj as { project_id?: unknown; client_email?: unknown; private_key?: unknown };
+          break;
+        }
+      } catch {
+        // Try next normalized candidate
+      }
+    }
+
+    // Fallback safe extraction if Cloud Run collapsed/corrupted JSON escaping around private_key
+    if (!parsed) {
+      const normalized = jsonStr.replace(/\u00a0/g, ' ').replace(/\\"/g, '"');
+      const projectMatch = normalized.match(/"project_id"\s*:\s*"([^"]+)"/);
+      const emailMatch = normalized.match(/"client_email"\s*:\s*"([^"]+)"/);
+      const keyMatch = normalized.match(/"private_key"\s*:\s*"([\s\S]*?)"\s*,?\s*"(?:client_email|client_id|auth_uri|token_uri|project_id)"/);
+      const keyMatchEnd = normalized.match(/(-----BEGIN PRIVATE KEY-----[\s\S]*?-----END PRIVATE KEY-----)/);
+      const rawKey = keyMatch?.[1] || keyMatchEnd?.[1] || '';
+      if (projectMatch && emailMatch && rawKey) {
+        parsed = {
+          project_id: projectMatch[1],
+          client_email: emailMatch[1],
+          private_key: rawKey,
+        };
+      }
+    }
+
+    if (!parsed) return { config: null, status: 'parse_error' };
+
+    const envProjectId = process.env.FCM_PROJECT_ID?.trim() || '';
+    const projectId = (typeof parsed.project_id === 'string' ? parsed.project_id.trim() : '') || envProjectId;
+    const clientEmail = typeof parsed.client_email === 'string' ? parsed.client_email.trim() : '';
+    let privateKeyPem =
+      typeof parsed.private_key === 'string'
+        ? parsed.private_key
+            .replace(/\\\\n/g, '\n')
+            .replace(/\\n/g, '\n')
+            .replace(/\\r/g, '')
+            .replace(/\r/g, '')
+            .trim() + '\n'
+        : '';
+
+    const pemMatch = privateKeyPem.match(
+      /-----BEGIN PRIVATE KEY-----([\s\S]*?)-----END PRIVATE KEY-----/
+    );
+    if (pemMatch) {
+      const b64Body = pemMatch[1].replace(/\s+/g, '');
+      const wrapped = b64Body.match(/.{1,64}/g)?.join('\n') || '';
+      if (wrapped) {
+        privateKeyPem = `-----BEGIN PRIVATE KEY-----\n${wrapped}\n-----END PRIVATE KEY-----\n`;
+      }
+    }
+
+    if (
+      !/^[a-z0-9-]{4,64}$/.test(projectId) ||
+      !/^[^@\s]+@[^@\s]+\.iam\.gserviceaccount\.com$/.test(clientEmail) ||
+      !privateKeyPem.includes('BEGIN PRIVATE KEY') ||
+      !privateKeyPem.includes('END PRIVATE KEY')
+    ) {
+      return { config: null, status: 'invalid_fields' };
+    }
+
     try {
-      const parsed = JSON.parse(jsonStr) as {
-        project_id?: unknown;
-        client_email?: unknown;
-        private_key?: unknown;
-      };
-      const envProjectId = process.env.FCM_PROJECT_ID?.trim() || '';
-      const projectId = (typeof parsed.project_id === 'string' ? parsed.project_id.trim() : '') || envProjectId;
-      const clientEmail = typeof parsed.client_email === 'string' ? parsed.client_email.trim() : '';
-      const privateKeyPem = typeof parsed.private_key === 'string' ? parsed.private_key.replace(/\\n/g, '\n') : '';
-      if (
-        !/^[a-z0-9-]{4,64}$/.test(projectId) ||
-        !/^[^@\s]+@[^@\s]+\.iam\.gserviceaccount\.com$/.test(clientEmail) ||
-        !privateKeyPem.includes('BEGIN PRIVATE KEY')
-      ) {
-        return null;
-      }
-      return { projectId, clientEmail, privateKeyPem };
+      crypto.createPrivateKey(privateKeyPem);
     } catch {
-      return null;
+      return { config: null, status: 'invalid_key' };
     }
+
+    return { config: { projectId, clientEmail, privateKeyPem }, status: 'ok' };
   }
 
-  const fcmConfig = loadFcmServiceAccount();
+  const fcmLoadResult = loadFcmServiceAccount();
+  const fcmConfig = fcmLoadResult.config;
+  const fcmStatus = fcmLoadResult.status;
   let cachedFcmAccessToken: { token: string; expiresAt: number } | null = null;
   let fcmTokenPromise: Promise<string | null> | null = null;
 
@@ -351,6 +428,127 @@ async function startServer() {
     })();
 
     return fcmTokenPromise;
+  }
+
+  type FirestoreStatus = 'ok' | 'pending_setup' | 'permission_denied' | 'disabled' | 'error';
+  const FIRESTORE_COLLECTION = 'selo_relay_v1';
+  const FIRESTORE_CHUNK_CHARS = 700_000;
+  const PUSH_TTL_SECONDS = 7 * 24 * 60 * 60; // 7 days (matches QUEUE_TTL_MS)
+  const stateEncryptionKey = process.env.SELO_STATE_ENCRYPTION_KEY?.trim()
+    ? crypto.createHash('sha256').update(process.env.SELO_STATE_ENCRYPTION_KEY.trim()).digest()
+    : fcmConfig
+    ? crypto.createHmac('sha256', fcmConfig.privateKeyPem).update('selo-firestore-state-v1').digest()
+    : null;
+  let firestoreStatus: FirestoreStatus = fcmConfig && stateEncryptionKey ? 'pending_setup' : 'disabled';
+  let cachedFirestoreAccessToken: { token: string; expiresAt: number } | null = null;
+  let firestoreTokenPromise: Promise<string | null> | null = null;
+  let lastWrittenFirestoreChunkCount = 0;
+  let firestoreMetaWritten = false;
+
+  async function getFirestoreAccessToken(): Promise<string | null> {
+    if (!fcmConfig) return null;
+    const now = Date.now();
+    if (cachedFirestoreAccessToken && cachedFirestoreAccessToken.expiresAt > now + 60_000) {
+      return cachedFirestoreAccessToken.token;
+    }
+    if (firestoreTokenPromise) return firestoreTokenPromise;
+
+    firestoreTokenPromise = (async () => {
+      try {
+        const iat = Math.floor(Date.now() / 1000);
+        const exp = iat + 3600;
+        const header = Buffer.from(JSON.stringify({ alg: 'RS256', typ: 'JWT' }), 'utf8').toString('base64url');
+        const payload = Buffer.from(
+          JSON.stringify({
+            iss: fcmConfig.clientEmail,
+            scope: 'https://www.googleapis.com/auth/datastore',
+            aud: 'https://oauth2.googleapis.com/token',
+            iat,
+            exp,
+          }),
+          'utf8'
+        ).toString('base64url');
+        const unsigned = `${header}.${payload}`;
+        const signer = crypto.createSign('RSA-SHA256');
+        signer.update(unsigned);
+        signer.end();
+        const sig = signer.sign(fcmConfig.privateKeyPem, 'base64url');
+        const assertion = `${unsigned}.${sig}`;
+
+        const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams({
+            grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+            assertion,
+          }).toString(),
+          signal: AbortSignal.timeout(8_000),
+        });
+        if (!tokenRes.ok) return null;
+        const data = (await tokenRes.json().catch(() => ({}))) as {
+          access_token?: unknown;
+          expires_in?: unknown;
+        };
+        if (typeof data.access_token !== 'string' || !data.access_token) return null;
+        const expiresInSec = typeof data.expires_in === 'number' && data.expires_in > 120 ? data.expires_in : 3600;
+        cachedFirestoreAccessToken = {
+          token: data.access_token,
+          expiresAt: Date.now() + expiresInSec * 1000,
+        };
+        return cachedFirestoreAccessToken.token;
+      } catch {
+        return null;
+      } finally {
+        firestoreTokenPromise = null;
+      }
+    })();
+
+    return firestoreTokenPromise;
+  }
+
+  function encryptStateForFirestore(plaintext: string): string | null {
+    if (!stateEncryptionKey) return null;
+    const compressed = zlib.gzipSync(Buffer.from(plaintext, 'utf8'));
+    const iv = crypto.randomBytes(12);
+    const cipher = crypto.createCipheriv('aes-256-gcm', stateEncryptionKey, iv);
+    const encrypted = Buffer.concat([cipher.update(compressed), cipher.final()]);
+    const tag = cipher.getAuthTag();
+    return Buffer.concat([iv, tag, encrypted]).toString('base64');
+  }
+
+  function decryptStateFromFirestore(encoded: string): string | null {
+    if (!stateEncryptionKey) return null;
+    try {
+      const buf = Buffer.from(encoded, 'base64');
+      if (buf.length < 29) return null;
+      const iv = buf.subarray(0, 12);
+      const tag = buf.subarray(12, 28);
+      const ciphertext = buf.subarray(28);
+      const decipher = crypto.createDecipheriv('aes-256-gcm', stateEncryptionKey, iv);
+      decipher.setAuthTag(tag);
+      const compressed = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+      return zlib.gunzipSync(compressed).toString('utf8');
+    } catch {
+      return null;
+    }
+  }
+
+  function getFirestoreDocUrl(docId: string): string {
+    return `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(fcmConfig!.projectId)}/databases/(default)/documents/${FIRESTORE_COLLECTION}/${encodeURIComponent(docId)}`;
+  }
+
+  function classifyFirestoreError(status: number, bodyText: string): FirestoreStatus {
+    const lower = bodyText.toLowerCase();
+    if (status === 404 && lower.includes('database') && lower.includes('does not exist')) {
+      return 'pending_setup';
+    }
+    if (status === 403) {
+      if (lower.includes('not been used') || lower.includes('disabled')) {
+        return 'pending_setup';
+      }
+      return 'permission_denied';
+    }
+    return 'error';
   }
 
   function verifyRelayAuthProof(
@@ -868,7 +1066,15 @@ async function startServer() {
   });
 
   app.get('/api/push/capabilities', (_req, res) => {
-    res.json({ ok: true, webPush: true, fcm: Boolean(fcmConfig) });
+    res.json({
+      ok: true,
+      webPush: true,
+      fcm: Boolean(fcmConfig),
+      fcmStatus,
+      firestore: firestoreStatus === 'ok',
+      firestoreStatus,
+      pushTtlSeconds: PUSH_TTL_SECONDS,
+    });
   });
 
   app.get('/api/youtube/search', rateLimitMedia, async (req, res) => {
@@ -2088,6 +2294,8 @@ async function startServer() {
 
   let isAsyncPersistRunning = false;
   let pendingAsyncPersist = false;
+  let firestoreWritePromise: Promise<boolean> | null = null;
+  let lastFirestoreRetryAt = 0;
 
   function buildRelayStateJson(): string {
     const payload: PersistedRelayState = {
@@ -2130,25 +2338,136 @@ async function startServer() {
     }
   }
 
-  async function writeRelayStateAsync() {
+  async function writeRelayStateToFirestore(json: string): Promise<boolean> {
+    if (!fcmConfig || !stateEncryptionKey) return false;
+    // Avoid hammering Firestore if the database hasn't been created yet.
+    const now = Date.now();
+    if (firestoreStatus === 'pending_setup' && now - lastFirestoreRetryAt < 60_000) {
+      return false;
+    }
+    lastFirestoreRetryAt = now;
+
+    const accessToken = await getFirestoreAccessToken();
+    if (!accessToken) {
+      if (firestoreStatus !== 'pending_setup') firestoreStatus = 'permission_denied';
+      return false;
+    }
+
+    const encryptedState = encryptStateForFirestore(json);
+    if (!encryptedState) return false;
+
+    const chunks: string[] = [];
+    for (let i = 0; i < encryptedState.length; i += FIRESTORE_CHUNK_CHARS) {
+      chunks.push(encryptedState.slice(i, i + FIRESTORE_CHUNK_CHARS));
+    }
+    if (chunks.length === 0) chunks.push('');
+    // Safety cap: keep under ~10MB encrypted snapshot.
+    if (chunks.length > 16) return false;
+
+    try {
+      for (let i = 0; i < chunks.length; i++) {
+        const res = await fetch(getFirestoreDocUrl(`state_${i}`), {
+          method: 'PATCH',
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            fields: {
+              v: { integerValue: '1' },
+              updatedAt: { integerValue: String(now) },
+              enc: { stringValue: chunks[i] },
+            },
+          }),
+          signal: AbortSignal.timeout(8_000),
+        });
+        if (!res.ok) {
+          const errText = await res.text().catch(() => '');
+          firestoreStatus = classifyFirestoreError(res.status, errText);
+          return false;
+        }
+      }
+
+      // Delete any stale trailing chunks when state shrinks.
+      for (let i = chunks.length; i < lastWrittenFirestoreChunkCount; i++) {
+        await fetch(getFirestoreDocUrl(`state_${i}`), {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${accessToken}` },
+          signal: AbortSignal.timeout(5_000),
+        }).catch(() => {});
+      }
+
+      if (!firestoreMetaWritten || chunks.length !== lastWrittenFirestoreChunkCount) {
+        const metaPayload = JSON.stringify({
+          v: 1,
+          chunkCount: chunks.length,
+          vapidPublicKey: vapidConfig.publicKey,
+          vapidPrivateKey: vapidConfig.privateKey,
+          pollTokenSecretHex: pollTokenSecret.toString('hex'),
+        });
+        const encMeta = encryptStateForFirestore(metaPayload);
+        if (!encMeta) return false;
+        const metaRes = await fetch(getFirestoreDocUrl('meta'), {
+          method: 'PATCH',
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            fields: {
+              v: { integerValue: '1' },
+              updatedAt: { integerValue: String(now) },
+              enc: { stringValue: encMeta },
+            },
+          }),
+          signal: AbortSignal.timeout(8_000),
+        });
+        if (!metaRes.ok) {
+          const errText = await metaRes.text().catch(() => '');
+          firestoreStatus = classifyFirestoreError(metaRes.status, errText);
+          return false;
+        }
+        firestoreMetaWritten = true;
+      }
+
+      lastWrittenFirestoreChunkCount = chunks.length;
+      firestoreStatus = 'ok';
+      return true;
+    } catch {
+      if (firestoreStatus !== 'pending_setup') firestoreStatus = 'error';
+      return false;
+    }
+  }
+
+  async function writeRelayStateAsync(): Promise<void> {
     if (isAsyncPersistRunning) {
       pendingAsyncPersist = true;
+      if (firestoreWritePromise) await firestoreWritePromise.catch(() => {});
       return;
     }
     isAsyncPersistRunning = true;
     try {
       const json = buildRelayStateJson();
+      let wroteLocal = false;
       for (const candidate of [activeStateFile, STATE_FILE_FALLBACK]) {
         try {
           const tmpFile = `${candidate}.tmp`;
           await fs.promises.writeFile(tmpFile, json, { encoding: 'utf8', mode: 0o600 });
           await fs.promises.rename(tmpFile, candidate);
           activeStateFile = candidate;
-          return;
+          wroteLocal = true;
+          break;
         } catch {
           // Try fallback path
         }
       }
+      if (fcmConfig && stateEncryptionKey) {
+        const p = writeRelayStateToFirestore(json).then((ok) => ok);
+        firestoreWritePromise = p;
+        await p;
+        firestoreWritePromise = null;
+      }
+      void wroteLocal;
     } finally {
       isAsyncPersistRunning = false;
       if (pendingAsyncPersist) {
@@ -2158,13 +2477,171 @@ async function startServer() {
     }
   }
 
+  async function persistStateNow(): Promise<void> {
+    if (persistTimer) {
+      clearTimeout(persistTimer);
+      persistTimer = null;
+    }
+    await writeRelayStateAsync();
+    // If a write happened while the previous flush was finishing, flush the latest snapshot once more.
+    if (isAsyncPersistRunning || pendingAsyncPersist) {
+      await new Promise((r) => setTimeout(r, 25));
+      await writeRelayStateAsync();
+    }
+  }
+
   function schedulePersistState() {
     if (persistTimer) return;
     persistTimer = setTimeout(() => {
       persistTimer = null;
       void writeRelayStateAsync();
-    }, 500);
+    }, 250);
     persistTimer.unref();
+  }
+
+  function applyParsedRelayState(parsed: Partial<PersistedRelayState>) {
+    if (!parsed || (parsed.v !== 1 && parsed.v !== 2)) return;
+    const now = Date.now();
+    if (Array.isArray(parsed.directory)) {
+      for (const [k, v] of parsed.directory) {
+        if (isValidPeerId(k) && v && isValidPublicKeyJwk(v.publicKeyJwk)) {
+          directory.set(k, v);
+        }
+      }
+    }
+    if (Array.isArray(parsed.registeredNames)) {
+      for (const [nameKey, entry] of parsed.registeredNames) {
+        if (
+          typeof nameKey === 'string' &&
+          nameKey.length >= 2 &&
+          entry &&
+          isValidPeerId(entry.peerId) &&
+          isValidPublicKeyJwk(entry.publicKeyJwk)
+        ) {
+          registeredNames.set(nameKey, entry);
+          peerIdToNameKey.set(entry.peerId, nameKey);
+        }
+      }
+    } else {
+      for (const entry of directory.values()) {
+        const key = normalizeUniqueNameKey(entry.displayName);
+        if (key.length >= 2 && !registeredNames.has(key) && !peerIdToNameKey.has(entry.peerId)) {
+          registeredNames.set(key, {
+            peerId: entry.peerId,
+            displayName: sanitizeDisplayName(entry.displayName),
+            publicKeyJwk: entry.publicKeyJwk,
+            updatedAt: entry.lastSeenAt || now,
+          });
+          peerIdToNameKey.set(entry.peerId, key);
+        }
+      }
+    }
+    if (Array.isArray(parsed.pendingMessages)) {
+      for (const [k, list] of parsed.pendingMessages) {
+        if (isValidPeerId(k) && Array.isArray(list)) {
+          const valid = list.filter((m) => m && m.expiresAt > now);
+          if (valid.length > 0) {
+            pendingMessages.set(k, valid);
+            for (const m of valid) totalPendingBytes += m.byteSize || 0;
+          }
+        }
+      }
+    }
+    if (Array.isArray(parsed.pendingSealedMessages)) {
+      for (const [k, list] of parsed.pendingSealedMessages) {
+        if (isValidPeerId(k) && Array.isArray(list)) {
+          const valid = list.filter((m) => m && m.expiresAt > now);
+          if (valid.length > 0) {
+            pendingSealedMessages.set(k, valid);
+            for (const m of valid) totalPendingBytes += m.byteSize || 0;
+          }
+        }
+      }
+    }
+    if (Array.isArray(parsed.pendingHandshakes)) {
+      for (const [k, list] of parsed.pendingHandshakes) {
+        if (isValidPeerId(k) && Array.isArray(list)) {
+          const valid = list.filter((h) => h && h.expiresAt > now);
+          if (valid.length > 0) pendingHandshakes.set(k, valid);
+        }
+      }
+    }
+    if (Array.isArray(parsed.pendingAcks)) {
+      for (const [k, list] of parsed.pendingAcks) {
+        if (isValidPeerId(k) && Array.isArray(list)) {
+          const valid = list.filter((a) => a && a.expiresAt > now);
+          if (valid.length > 0) pendingAcks.set(k, valid);
+        }
+      }
+    }
+    if (Array.isArray(parsed.pushSubscriptions)) {
+      for (const [targetId, entries] of parsed.pushSubscriptions) {
+        if (!isValidPeerId(targetId) || !Array.isArray(entries)) continue;
+        const subMap = new Map<string, StoredPushSubscription>();
+        for (const [ep, stored] of entries) {
+          if (
+            typeof ep === 'string' &&
+            stored &&
+            stored.updatedAt + PUSH_SUB_TTL_MS > now &&
+            parseValidPushSubscription(stored.subscription)
+          ) {
+            subMap.set(ep, stored);
+          }
+        }
+        if (subMap.size > 0) pushSubscriptionsByTarget.set(targetId, subMap);
+      }
+    }
+    if (Array.isArray(parsed.fcmTokens)) {
+      for (const [targetId, entries] of parsed.fcmTokens) {
+        if (!isValidPeerId(targetId) || !Array.isArray(entries)) continue;
+        const tokMap = new Map<string, StoredFcmToken>();
+        for (const [tok, stored] of entries) {
+          if (
+            isValidFcmToken(tok) &&
+            stored &&
+            typeof stored.updatedAt === 'number' &&
+            stored.updatedAt + PUSH_SUB_TTL_MS > now
+          ) {
+            tokMap.set(tok, { token: tok, updatedAt: stored.updatedAt });
+          }
+        }
+        if (tokMap.size > 0) fcmTokensByTarget.set(targetId, tokMap);
+      }
+    }
+    if (Array.isArray(parsed.zkVaults)) {
+      for (const [k, v] of parsed.zkVaults) {
+        if (
+          ZK_VAULT_ID_RE.test(k) &&
+          v &&
+          typeof v.authHash === 'string' &&
+          ZK_AUTH_TOKEN_RE.test(v.authHash) &&
+          typeof v.blob === 'string' &&
+          v.blob.length >= 40 &&
+          v.blob.length <= MAX_ZK_VAULT_BLOB_CHARS
+        ) {
+          zkVaults.set(k, {
+            authHash: v.authHash,
+            blob: v.blob,
+            size: v.blob.length,
+            updatedAt: typeof v.updatedAt === 'number' ? v.updatedAt : now,
+          });
+        }
+      }
+    }
+  }
+
+  function clearRelayStateMapsForReload() {
+    directory.clear();
+    registeredNames.clear();
+    peerIdToNameKey.clear();
+    pendingMessages.clear();
+    pendingSealedMessages.clear();
+    pendingHandshakes.clear();
+    pendingAcks.clear();
+    pushSubscriptionsByTarget.clear();
+    fcmTokensByTarget.clear();
+    zkVaults.clear();
+    totalPendingBytes = 0;
   }
 
   function loadRelayStateSync() {
@@ -2176,134 +2653,7 @@ async function startServer() {
         const parsed = JSON.parse(raw) as Partial<PersistedRelayState>;
         if (!parsed || (parsed.v !== 1 && parsed.v !== 2)) continue;
         activeStateFile = candidate;
-        const now = Date.now();
-        if (Array.isArray(parsed.directory)) {
-          for (const [k, v] of parsed.directory) {
-            if (isValidPeerId(k) && v && isValidPublicKeyJwk(v.publicKeyJwk)) {
-              directory.set(k, v);
-            }
-          }
-        }
-        if (Array.isArray(parsed.registeredNames)) {
-          for (const [nameKey, entry] of parsed.registeredNames) {
-            if (
-              typeof nameKey === 'string' &&
-              nameKey.length >= 2 &&
-              entry &&
-              isValidPeerId(entry.peerId) &&
-              isValidPublicKeyJwk(entry.publicKeyJwk)
-            ) {
-              registeredNames.set(nameKey, entry);
-              peerIdToNameKey.set(entry.peerId, nameKey);
-            }
-          }
-        } else {
-          // Migrate legacy directory names preserving earliest entry
-          for (const entry of directory.values()) {
-            const key = normalizeUniqueNameKey(entry.displayName);
-            if (key.length >= 2 && !registeredNames.has(key) && !peerIdToNameKey.has(entry.peerId)) {
-              registeredNames.set(key, {
-                peerId: entry.peerId,
-                displayName: sanitizeDisplayName(entry.displayName),
-                publicKeyJwk: entry.publicKeyJwk,
-                updatedAt: entry.lastSeenAt || now,
-              });
-              peerIdToNameKey.set(entry.peerId, key);
-            }
-          }
-        }
-        if (Array.isArray(parsed.pendingMessages)) {
-          for (const [k, list] of parsed.pendingMessages) {
-            if (isValidPeerId(k) && Array.isArray(list)) {
-              const valid = list.filter((m) => m && m.expiresAt > now);
-              if (valid.length > 0) {
-                pendingMessages.set(k, valid);
-                for (const m of valid) totalPendingBytes += m.byteSize || 0;
-              }
-            }
-          }
-        }
-        if (Array.isArray(parsed.pendingSealedMessages)) {
-          for (const [k, list] of parsed.pendingSealedMessages) {
-            if (isValidPeerId(k) && Array.isArray(list)) {
-              const valid = list.filter((m) => m && m.expiresAt > now);
-              if (valid.length > 0) {
-                pendingSealedMessages.set(k, valid);
-                for (const m of valid) totalPendingBytes += m.byteSize || 0;
-              }
-            }
-          }
-        }
-        if (Array.isArray(parsed.pendingHandshakes)) {
-          for (const [k, list] of parsed.pendingHandshakes) {
-            if (isValidPeerId(k) && Array.isArray(list)) {
-              const valid = list.filter((h) => h && h.expiresAt > now);
-              if (valid.length > 0) pendingHandshakes.set(k, valid);
-            }
-          }
-        }
-        if (Array.isArray(parsed.pendingAcks)) {
-          for (const [k, list] of parsed.pendingAcks) {
-            if (isValidPeerId(k) && Array.isArray(list)) {
-              const valid = list.filter((a) => a && a.expiresAt > now);
-              if (valid.length > 0) pendingAcks.set(k, valid);
-            }
-          }
-        }
-        if (Array.isArray(parsed.pushSubscriptions)) {
-          for (const [targetId, entries] of parsed.pushSubscriptions) {
-            if (!isValidPeerId(targetId) || !Array.isArray(entries)) continue;
-            const subMap = new Map<string, StoredPushSubscription>();
-            for (const [ep, stored] of entries) {
-              if (
-                typeof ep === 'string' &&
-                stored &&
-                stored.updatedAt + PUSH_SUB_TTL_MS > now &&
-                parseValidPushSubscription(stored.subscription)
-              ) {
-                subMap.set(ep, stored);
-              }
-            }
-            if (subMap.size > 0) pushSubscriptionsByTarget.set(targetId, subMap);
-          }
-        }
-        if (Array.isArray(parsed.fcmTokens)) {
-          for (const [targetId, entries] of parsed.fcmTokens) {
-            if (!isValidPeerId(targetId) || !Array.isArray(entries)) continue;
-            const tokMap = new Map<string, StoredFcmToken>();
-            for (const [tok, stored] of entries) {
-              if (
-                isValidFcmToken(tok) &&
-                stored &&
-                typeof stored.updatedAt === 'number' &&
-                stored.updatedAt + PUSH_SUB_TTL_MS > now
-              ) {
-                tokMap.set(tok, { token: tok, updatedAt: stored.updatedAt });
-              }
-            }
-            if (tokMap.size > 0) fcmTokensByTarget.set(targetId, tokMap);
-          }
-        }
-        if (Array.isArray(parsed.zkVaults)) {
-          for (const [k, v] of parsed.zkVaults) {
-            if (
-              ZK_VAULT_ID_RE.test(k) &&
-              v &&
-              typeof v.authHash === 'string' &&
-              ZK_AUTH_TOKEN_RE.test(v.authHash) &&
-              typeof v.blob === 'string' &&
-              v.blob.length >= 40 &&
-              v.blob.length <= MAX_ZK_VAULT_BLOB_CHARS
-            ) {
-              zkVaults.set(k, {
-                authHash: v.authHash,
-                blob: v.blob,
-                size: v.blob.length,
-                updatedAt: typeof v.updatedAt === 'number' ? v.updatedAt : now,
-              });
-            }
-          }
-        }
+        applyParsedRelayState(parsed);
         break;
       } catch {
         // Ignore corrupt/unreadable state file
@@ -2311,9 +2661,111 @@ async function startServer() {
     }
   }
 
-  loadRelayStateSync();
+  async function loadRelayStateFromFirestore(): Promise<void> {
+    if (!fcmConfig || !stateEncryptionKey) {
+      firestoreStatus = 'disabled';
+      return;
+    }
+    const accessToken = await getFirestoreAccessToken();
+    if (!accessToken) {
+      firestoreStatus = 'permission_denied';
+      return;
+    }
 
-  function removePushEndpointEverywhere(endpoint: string) {
+    try {
+      const metaRes = await fetch(getFirestoreDocUrl('meta'), {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${accessToken}` },
+        signal: AbortSignal.timeout(6_000),
+      });
+
+      if (!metaRes.ok) {
+        const errText = await metaRes.text().catch(() => '');
+        if (metaRes.status === 404 && !(errText.toLowerCase().includes('database') && errText.toLowerCase().includes('does not exist'))) {
+          // Database exists, first boot — seed encrypted state + meta immediately!
+          firestoreStatus = 'ok';
+          await writeRelayStateToFirestore(buildRelayStateJson());
+          return;
+        }
+        firestoreStatus = classifyFirestoreError(metaRes.status, errText);
+        return;
+      }
+
+      firestoreStatus = 'ok';
+      const metaJson = (await metaRes.json().catch(() => null)) as {
+        fields?: { enc?: { stringValue?: string } };
+      } | null;
+      const encMeta = metaJson?.fields?.enc?.stringValue || '';
+      const decMeta = encMeta ? decryptStateFromFirestore(encMeta) : null;
+      if (!decMeta) {
+        await writeRelayStateToFirestore(buildRelayStateJson());
+        return;
+      }
+
+      const meta = JSON.parse(decMeta) as {
+        chunkCount?: number;
+        vapidPublicKey?: string;
+        vapidPrivateKey?: string;
+        pollTokenSecretHex?: string;
+      };
+      if (
+        !hasExplicitVapidKeys &&
+        typeof meta.vapidPublicKey === 'string' &&
+        meta.vapidPublicKey.length > 30 &&
+        typeof meta.vapidPrivateKey === 'string' &&
+        meta.vapidPrivateKey.length > 20
+      ) {
+        vapidConfig = {
+          publicKey: meta.vapidPublicKey,
+          privateKey: meta.vapidPrivateKey,
+          subject: vapidConfig.subject,
+        };
+        webpush.setVapidDetails(vapidConfig.subject, vapidConfig.publicKey, vapidConfig.privateKey);
+      }
+      if (
+        !hasExplicitPollSecret &&
+        typeof meta.pollTokenSecretHex === 'string' &&
+        /^[0-9a-f]{64}$/i.test(meta.pollTokenSecretHex)
+      ) {
+        pollTokenSecret = Buffer.from(meta.pollTokenSecretHex, 'hex');
+      }
+      firestoreMetaWritten = true;
+
+      const chunkCount = typeof meta.chunkCount === 'number' && meta.chunkCount > 0 && meta.chunkCount <= 16 ? meta.chunkCount : 0;
+      lastWrittenFirestoreChunkCount = chunkCount;
+      if (chunkCount === 0) return;
+
+      const parts: string[] = [];
+      for (let i = 0; i < chunkCount; i++) {
+        const chunkRes = await fetch(getFirestoreDocUrl(`state_${i}`), {
+          method: 'GET',
+          headers: { Authorization: `Bearer ${accessToken}` },
+          signal: AbortSignal.timeout(6_000),
+        });
+        if (!chunkRes.ok) return;
+        const chunkJson = (await chunkRes.json().catch(() => null)) as {
+          fields?: { enc?: { stringValue?: string } };
+        } | null;
+        const encPart = chunkJson?.fields?.enc?.stringValue || '';
+        if (!encPart) return;
+        parts.push(encPart);
+      }
+
+      const decrypted = decryptStateFromFirestore(parts.join(''));
+      if (!decrypted) return;
+      const parsed = JSON.parse(decrypted) as Partial<PersistedRelayState>;
+      if (!parsed || (parsed.v !== 1 && parsed.v !== 2)) return;
+      clearRelayStateMapsForReload();
+      applyParsedRelayState(parsed);
+    } catch {
+      if (firestoreStatus !== 'pending_setup') firestoreStatus = 'error';
+    }
+  }
+
+  loadRelayStateSync();
+  await loadRelayStateFromFirestore();
+
+  function removePushEndpointEverywhere(endpoint: string): boolean {
     let changed = false;
     for (const [targetId, subs] of pushSubscriptionsByTarget.entries()) {
       if (subs.delete(endpoint)) {
@@ -2325,9 +2777,10 @@ async function startServer() {
     }
     pushLastSentByEndpoint.delete(endpoint);
     if (changed) schedulePersistState();
+    return changed;
   }
 
-  function removeFcmTokenEverywhere(token: string) {
+  function removeFcmTokenEverywhere(token: string): boolean {
     let changed = false;
     for (const [targetId, tokens] of fcmTokensByTarget.entries()) {
       if (tokens.delete(token)) {
@@ -2339,9 +2792,10 @@ async function startServer() {
     }
     fcmLastSentByToken.delete(token);
     if (changed) schedulePersistState();
+    return changed;
   }
 
-  app.post('/api/push/subscribe', rateLimitPush, (req, res) => {
+  app.post('/api/push/subscribe', rateLimitPush, async (req, res) => {
     const body = req.body as {
       subscription?: unknown;
       targets?: unknown;
@@ -2433,11 +2887,11 @@ async function startServer() {
       subs.set(validSub.endpoint, { subscription: validSub, updatedAt: now });
     }
 
-    schedulePersistState();
-    res.json({ ok: true, count: targetSet.size });
+    await persistStateNow();
+    res.json({ ok: true, count: targetSet.size, persisted: firestoreStatus === 'ok' });
   });
 
-  app.post('/api/push/unsubscribe', rateLimitPush, (req, res) => {
+  app.post('/api/push/unsubscribe', rateLimitPush, async (req, res) => {
     const body = req.body as { endpoint?: unknown } | undefined;
     if (
       typeof body?.endpoint !== 'string' ||
@@ -2447,11 +2901,13 @@ async function startServer() {
       res.status(400).json({ error: 'Endpoint inválido.' });
       return;
     }
-    removePushEndpointEverywhere(body.endpoint);
+    if (removePushEndpointEverywhere(body.endpoint)) {
+      await persistStateNow();
+    }
     res.json({ ok: true });
   });
 
-  app.post('/api/push/fcm/register', rateLimitPush, (req, res) => {
+  app.post('/api/push/fcm/register', rateLimitPush, async (req, res) => {
     const body = req.body as {
       token?: unknown;
       targets?: unknown;
@@ -2518,17 +2974,24 @@ async function startServer() {
       }
       tokens.set(token, { token, updatedAt: now });
     }
-    schedulePersistState();
-    res.json({ ok: true, count: targetSet.size, fcmConfigured: Boolean(fcmConfig) });
+    await persistStateNow();
+    res.json({
+      ok: true,
+      count: targetSet.size,
+      fcmConfigured: Boolean(fcmConfig),
+      persisted: firestoreStatus === 'ok',
+    });
   });
 
-  app.post('/api/push/fcm/unregister', rateLimitPush, (req, res) => {
+  app.post('/api/push/fcm/unregister', rateLimitPush, async (req, res) => {
     const body = req.body as { token?: unknown } | undefined;
     if (!isValidFcmToken(body?.token)) {
       res.status(400).json({ error: 'Token FCM inválido.' });
       return;
     }
-    removeFcmTokenEverywhere(body.token);
+    if (removeFcmTokenEverywhere(body.token)) {
+      await persistStateNow();
+    }
     res.json({ ok: true });
   });
 
@@ -2798,10 +3261,12 @@ async function startServer() {
   }
 
   function pruneExpiredQueues(now = Date.now()) {
+    let dirty = false;
     for (const [peerId, entry] of directory.entries()) {
       const isOnline = Boolean(peers.get(peerId)?.ws.readyState === WebSocket.OPEN);
       if (!isOnline && entry.lastSeenAt + DIRECTORY_TTL_MS <= now) {
         directory.delete(peerId);
+        dirty = true;
       }
     }
     for (const [peerId, list] of pendingMessages.entries()) {
@@ -2811,6 +3276,7 @@ async function startServer() {
           kept.push(item);
         } else {
           totalPendingBytes = Math.max(0, totalPendingBytes - item.byteSize);
+          dirty = true;
         }
       }
       if (kept.length > 0) {
@@ -2827,6 +3293,7 @@ async function startServer() {
           kept.push(item);
         } else {
           totalPendingBytes = Math.max(0, totalPendingBytes - item.byteSize);
+          dirty = true;
         }
       }
       if (kept.length > 0) {
@@ -2838,6 +3305,7 @@ async function startServer() {
 
     for (const [peerId, list] of pendingHandshakes.entries()) {
       const kept = list.filter((item) => item.expiresAt > now);
+      if (kept.length !== list.length) dirty = true;
       if (kept.length > 0) {
         pendingHandshakes.set(peerId, kept);
       } else {
@@ -2847,6 +3315,7 @@ async function startServer() {
 
     for (const [peerId, list] of pendingAcks.entries()) {
       const kept = list.filter((item) => item.expiresAt > now);
+      if (kept.length !== list.length) dirty = true;
       if (kept.length > 0) {
         pendingAcks.set(peerId, kept);
       } else {
@@ -2858,6 +3327,7 @@ async function startServer() {
       for (const [endpoint, stored] of subs.entries()) {
         if (stored.updatedAt + PUSH_SUB_TTL_MS <= now) {
           subs.delete(endpoint);
+          dirty = true;
         }
       }
       if (subs.size === 0) {
@@ -2873,6 +3343,7 @@ async function startServer() {
       for (const [tok, stored] of tokens.entries()) {
         if (stored.updatedAt + PUSH_SUB_TTL_MS <= now) {
           tokens.delete(tok);
+          dirty = true;
         }
       }
       if (tokens.size === 0) {
@@ -2902,6 +3373,7 @@ async function startServer() {
         pendingLivePulses.delete(targetId);
       }
     }
+    if (dirty) schedulePersistState();
   }
 
   setInterval(() => pruneExpiredQueues(), 10 * 60 * 1000).unref();
@@ -2951,7 +3423,7 @@ async function startServer() {
               token,
               android: {
                 priority: 'HIGH',
-                ttl: '86400s',
+                ttl: `${PUSH_TTL_SECONDS}s`,
               },
               data: {
                 v: '1',
@@ -2988,7 +3460,7 @@ async function startServer() {
 
         void webpush
           .sendNotification(stored.subscription, BLIND_PUSH_PAYLOAD, {
-            TTL: 86400,
+            TTL: PUSH_TTL_SECONDS,
             urgency: 'high',
           })
           .catch((err: { statusCode?: number }) => {
@@ -4001,8 +4473,17 @@ async function startServer() {
     console.log(`Selo local relay listening on http://0.0.0.0:${PORT}`);
   });
 
+  let shuttingDown = false;
   const handleShutdown = () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
     writeRelayStateSync();
+    void Promise.race([
+      persistStateNow(),
+      new Promise((resolve) => setTimeout(resolve, 4000)),
+    ]).finally(() => {
+      process.exit(0);
+    });
   };
   process.once('SIGTERM', handleShutdown);
   process.once('SIGINT', handleShutdown);
