@@ -432,7 +432,9 @@ async function startServer() {
 
   type FirestoreStatus = 'ok' | 'pending_setup' | 'permission_denied' | 'disabled' | 'error';
   const FIRESTORE_COLLECTION = 'selo_relay_v1';
+  const FIRESTORE_VAULTS_COLLECTION = 'selo_zk_vaults_v1';
   const FIRESTORE_CHUNK_CHARS = 700_000;
+  const MAX_ZK_VAULT_FIRESTORE_CHUNKS = 12;
   const PUSH_TTL_SECONDS = 7 * 24 * 60 * 60; // 7 days (matches QUEUE_TTL_MS)
   const stateEncryptionKey = process.env.SELO_STATE_ENCRYPTION_KEY?.trim()
     ? crypto.createHash('sha256').update(process.env.SELO_STATE_ENCRYPTION_KEY.trim()).digest()
@@ -537,6 +539,10 @@ async function startServer() {
     return `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(fcmConfig!.projectId)}/databases/(default)/documents/${FIRESTORE_COLLECTION}/${encodeURIComponent(docId)}`;
   }
 
+  function getFirestoreVaultDocUrl(docId: string): string {
+    return `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(fcmConfig!.projectId)}/databases/(default)/documents/${FIRESTORE_VAULTS_COLLECTION}/${encodeURIComponent(docId)}`;
+  }
+
   function classifyFirestoreError(status: number, bodyText: string): FirestoreStatus {
     const lower = bodyText.toLowerCase();
     if (status === 404 && lower.includes('database') && lower.includes('does not exist')) {
@@ -549,6 +555,216 @@ async function startServer() {
       return 'permission_denied';
     }
     return 'error';
+  }
+
+  interface ZkVaultEntry {
+    authHash: string;
+    blob: string;
+    size: number;
+    updatedAt: number;
+    chunkCount?: number;
+  }
+
+  async function loadZkVaultFromFirestore(
+    vaultId: string
+  ): Promise<{ entry: ZkVaultEntry; chunkCount: number } | null> {
+    if (!fcmConfig || !stateEncryptionKey || firestoreStatus === 'disabled') return null;
+    const accessToken = await getFirestoreAccessToken();
+    if (!accessToken) return null;
+
+    try {
+      const rootRes = await fetch(getFirestoreVaultDocUrl(vaultId), {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${accessToken}` },
+        signal: AbortSignal.timeout(8_000),
+      });
+      if (!rootRes.ok) {
+        if (rootRes.status !== 404) {
+          const errText = await rootRes.text().catch(() => '');
+          firestoreStatus = classifyFirestoreError(rootRes.status, errText);
+        }
+        return null;
+      }
+
+      firestoreStatus = 'ok';
+      const rootJson = (await rootRes.json().catch(() => null)) as {
+        fields?: {
+          chunkCount?: { integerValue?: string };
+          enc?: { stringValue?: string };
+        };
+      } | null;
+      const rootEnc = rootJson?.fields?.enc?.stringValue || '';
+      const rawChunks = Number(rootJson?.fields?.chunkCount?.integerValue || '1');
+      const chunkCount =
+        Number.isFinite(rawChunks) && rawChunks >= 1 && rawChunks <= MAX_ZK_VAULT_FIRESTORE_CHUNKS
+          ? rawChunks
+          : 1;
+      if (!rootEnc) return null;
+
+      const parts: string[] = [rootEnc];
+      if (chunkCount > 1) {
+        const restParts = await Promise.all(
+          Array.from({ length: chunkCount - 1 }, async (_unused, idx) => {
+            const cRes = await fetch(getFirestoreVaultDocUrl(`${vaultId}_c${idx + 1}`), {
+              method: 'GET',
+              headers: { Authorization: `Bearer ${accessToken}` },
+              signal: AbortSignal.timeout(8_000),
+            });
+            if (!cRes.ok) return null;
+            const cJson = (await cRes.json().catch(() => null)) as {
+              fields?: { enc?: { stringValue?: string } };
+            } | null;
+            return cJson?.fields?.enc?.stringValue || null;
+          })
+        );
+        if (restParts.some((p) => !p)) return null;
+        for (const p of restParts) parts.push(p!);
+      }
+
+      const decrypted = decryptStateFromFirestore(parts.join(''));
+      if (!decrypted) return null;
+      const parsed = JSON.parse(decrypted) as Partial<ZkVaultEntry>;
+      if (
+        !parsed ||
+        typeof parsed.authHash !== 'string' ||
+        !/^[a-f0-9]{64}$/.test(parsed.authHash) ||
+        typeof parsed.blob !== 'string' ||
+        parsed.blob.length < 40
+      ) {
+        return null;
+      }
+      return {
+        chunkCount,
+        entry: {
+          authHash: parsed.authHash,
+          blob: parsed.blob,
+          size: parsed.blob.length,
+          updatedAt: typeof parsed.updatedAt === 'number' ? parsed.updatedAt : Date.now(),
+          chunkCount,
+        },
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  async function saveZkVaultToFirestore(
+    vaultId: string,
+    entry: ZkVaultEntry,
+    prevChunkCount = 0
+  ): Promise<'ok' | 'unavailable' | 'error'> {
+    if (!fcmConfig || !stateEncryptionKey || firestoreStatus === 'disabled') return 'unavailable';
+    if (firestoreStatus === 'pending_setup' && Date.now() - lastFirestoreRetryAt < 60_000) {
+      return 'unavailable';
+    }
+    const accessToken = await getFirestoreAccessToken();
+    if (!accessToken) return 'error';
+
+    const serialized = JSON.stringify({
+      v: 1,
+      authHash: entry.authHash,
+      size: entry.size,
+      updatedAt: entry.updatedAt,
+      blob: entry.blob,
+    });
+    const encrypted = encryptStateForFirestore(serialized);
+    if (!encrypted) return 'error';
+
+    const chunks: string[] = [];
+    for (let i = 0; i < encrypted.length; i += FIRESTORE_CHUNK_CHARS) {
+      chunks.push(encrypted.slice(i, i + FIRESTORE_CHUNK_CHARS));
+    }
+    if (chunks.length === 0) chunks.push('');
+    if (chunks.length > MAX_ZK_VAULT_FIRESTORE_CHUNKS) return 'error';
+
+    try {
+      // Write trailing chunks first so root document commits atomically last.
+      for (let i = 1; i < chunks.length; i++) {
+        const cRes = await fetch(getFirestoreVaultDocUrl(`${vaultId}_c${i}`), {
+          method: 'PATCH',
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            fields: {
+              v: { integerValue: '1' },
+              enc: { stringValue: chunks[i] },
+            },
+          }),
+          signal: AbortSignal.timeout(10_000),
+        });
+        if (!cRes.ok) {
+          const errText = await cRes.text().catch(() => '');
+          firestoreStatus = classifyFirestoreError(cRes.status, errText);
+          return firestoreStatus === 'pending_setup' ? 'unavailable' : 'error';
+        }
+      }
+
+      const rootRes = await fetch(getFirestoreVaultDocUrl(vaultId), {
+        method: 'PATCH',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          fields: {
+            v: { integerValue: '1' },
+            chunkCount: { integerValue: String(chunks.length) },
+            updatedAt: { integerValue: String(entry.updatedAt) },
+            enc: { stringValue: chunks[0] },
+          },
+        }),
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (!rootRes.ok) {
+        const errText = await rootRes.text().catch(() => '');
+        firestoreStatus = classifyFirestoreError(rootRes.status, errText);
+        return firestoreStatus === 'pending_setup' ? 'unavailable' : 'error';
+      }
+
+      for (let i = chunks.length; i < prevChunkCount; i++) {
+        await fetch(getFirestoreVaultDocUrl(`${vaultId}_c${i}`), {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${accessToken}` },
+          signal: AbortSignal.timeout(5_000),
+        }).catch(() => {});
+      }
+
+      firestoreStatus = 'ok';
+      entry.chunkCount = chunks.length;
+      return 'ok';
+    } catch {
+      return 'error';
+    }
+  }
+
+  async function deleteZkVaultFromFirestore(vaultId: string, chunkCountHint = 1): Promise<boolean> {
+    if (!fcmConfig || !stateEncryptionKey || firestoreStatus === 'disabled') return true;
+    const accessToken = await getFirestoreAccessToken();
+    if (!accessToken) return false;
+
+    try {
+      const rootRes = await fetch(getFirestoreVaultDocUrl(vaultId), {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${accessToken}` },
+        signal: AbortSignal.timeout(8_000),
+      });
+      if (!rootRes.ok && rootRes.status !== 404) {
+        return false;
+      }
+      const total = Math.max(1, Math.min(MAX_ZK_VAULT_FIRESTORE_CHUNKS, chunkCountHint));
+      for (let i = 1; i < total; i++) {
+        await fetch(getFirestoreVaultDocUrl(`${vaultId}_c${i}`), {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${accessToken}` },
+          signal: AbortSignal.timeout(5_000),
+        }).catch(() => {});
+      }
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   function verifyRelayAuthProof(
@@ -1203,20 +1419,41 @@ async function startServer() {
     }
   });
 
-  interface ZkVaultEntry {
-    authHash: string;
-    blob: string;
-    size: number;
-    updatedAt: number;
-  }
-
   const zkVaults = new Map<string, ZkVaultEntry>();
   const ZK_VAULT_ID_RE = /^[a-f0-9]{64}$/;
   const ZK_AUTH_TOKEN_RE = /^[a-f0-9]{64}$/;
   const MAX_ZK_VAULT_BLOB_CHARS = 5 * 1024 * 1024;
-  const MAX_ZK_VAULTS_TOTAL = 200;
+  const MAX_ZK_VAULTS_MEMORY_CACHE = 400;
   const rateLimitZkVaultWrite = createRateLimiter(8, 60_000);
   const rateLimitZkVaultRead = createRateLimiter(6, 60_000);
+
+  function cacheZkVault(vaultId: string, entry: ZkVaultEntry) {
+    zkVaults.delete(vaultId);
+    zkVaults.set(vaultId, entry);
+    if (firestoreStatus === 'ok') {
+      while (zkVaults.size > MAX_ZK_VAULTS_MEMORY_CACHE) {
+        const oldestKey = zkVaults.keys().next().value;
+        if (!oldestKey) break;
+        zkVaults.delete(oldestKey);
+      }
+    }
+  }
+
+  async function resolveZkVault(
+    vaultId: string
+  ): Promise<{ entry: ZkVaultEntry; chunkCount: number } | null> {
+    const cached = zkVaults.get(vaultId);
+    if (cached) {
+      cacheZkVault(vaultId, cached);
+      return { entry: cached, chunkCount: cached.chunkCount || 1 };
+    }
+    const remote = await loadZkVaultFromFirestore(vaultId);
+    if (remote) {
+      cacheZkVault(vaultId, remote.entry);
+      return remote;
+    }
+    return null;
+  }
 
   function hashZkAuthToken(token: string): Buffer {
     return crypto.createHash('sha256').update(token, 'utf8').digest();
@@ -1230,7 +1467,7 @@ async function startServer() {
     return crypto.timingSafeEqual(a, b);
   }
 
-  app.put('/api/vault/zk', rateLimitZkVaultWrite, (req, res) => {
+  app.put('/api/vault/zk', rateLimitZkVaultWrite, async (req, res) => {
     const body = req.body as { vaultId?: unknown; authToken?: unknown; blob?: unknown } | undefined;
     const vaultId = typeof body?.vaultId === 'string' ? body.vaultId : '';
     const authToken = typeof body?.authToken === 'string' ? body.authToken : '';
@@ -1249,44 +1486,67 @@ async function startServer() {
       return;
     }
 
-    const existing = zkVaults.get(vaultId);
-    if (existing && !verifyZkAuthToken(authToken, existing.authHash)) {
+    const existingFound = await resolveZkVault(vaultId);
+    if (existingFound && !verifyZkAuthToken(authToken, existingFound.entry.authHash)) {
       res.status(403).json({ ok: false, error: 'Não autorizado a atualizar este cofre.' });
-      return;
-    }
-    if (!existing && zkVaults.size >= MAX_ZK_VAULTS_TOTAL) {
-      res.status(507).json({ ok: false, error: 'Capacidade de cofres no servidor atingida.' });
       return;
     }
 
     const now = Date.now();
     const authHash = hashZkAuthToken(authToken).toString('hex');
-    zkVaults.set(vaultId, {
+    const newEntry: ZkVaultEntry = {
       authHash,
       blob,
       size: blob.length,
       updatedAt: now,
+    };
+
+    const saveStatus = await saveZkVaultToFirestore(
+      vaultId,
+      newEntry,
+      existingFound?.chunkCount || 0
+    );
+    if (saveStatus === 'error') {
+      res.status(503).json({
+        ok: false,
+        error: 'Não foi possível confirmar o salvamento seguro no banco. Tente novamente.',
+      });
+      return;
+    }
+
+    cacheZkVault(vaultId, newEntry);
+    if (saveStatus === 'unavailable') {
+      schedulePersistState();
+    }
+    res.json({
+      ok: true,
+      updatedAt: now,
+      size: blob.length,
+      persisted: saveStatus === 'ok',
     });
-    schedulePersistState();
-    res.json({ ok: true, updatedAt: now, size: blob.length });
   });
 
-  app.post('/api/vault/zk/get', rateLimitZkVaultRead, (req, res) => {
+  app.post('/api/vault/zk/get', rateLimitZkVaultRead, async (req, res) => {
     const body = req.body as { vaultId?: unknown } | undefined;
     const vaultId = typeof body?.vaultId === 'string' ? body.vaultId : '';
     if (!ZK_VAULT_ID_RE.test(vaultId)) {
       res.status(404).json({ ok: false, error: 'Cofre não encontrado.' });
       return;
     }
-    const entry = zkVaults.get(vaultId);
-    if (!entry) {
+    const found = await resolveZkVault(vaultId);
+    if (!found) {
       res.status(404).json({ ok: false, error: 'Cofre não encontrado.' });
       return;
     }
-    res.json({ ok: true, blob: entry.blob, size: entry.size, updatedAt: entry.updatedAt });
+    res.json({
+      ok: true,
+      blob: found.entry.blob,
+      size: found.entry.size,
+      updatedAt: found.entry.updatedAt,
+    });
   });
 
-  app.delete('/api/vault/zk', rateLimitZkVaultRead, (req, res) => {
+  app.delete('/api/vault/zk', rateLimitZkVaultRead, async (req, res) => {
     const body = req.body as { vaultId?: unknown; authToken?: unknown } | undefined;
     const vaultId = typeof body?.vaultId === 'string' ? body.vaultId : '';
     const authToken = typeof body?.authToken === 'string' ? body.authToken : '';
@@ -1294,13 +1554,21 @@ async function startServer() {
       res.status(404).json({ ok: false, error: 'Cofre não encontrado.' });
       return;
     }
-    const entry = zkVaults.get(vaultId);
-    if (!entry || !verifyZkAuthToken(authToken, entry.authHash)) {
+    const found = await resolveZkVault(vaultId);
+    if (!found || !verifyZkAuthToken(authToken, found.entry.authHash)) {
       res.status(404).json({ ok: false, error: 'Cofre não encontrado ou credenciais inválidas.' });
       return;
     }
-    zkVaults.delete(vaultId);
-    schedulePersistState();
+
+    const remoteDeleted = await deleteZkVaultFromFirestore(vaultId, found.chunkCount || 1);
+    if (!remoteDeleted) {
+      res.status(503).json({ ok: false, error: 'Falha ao apagar o cofre no banco seguro.' });
+      return;
+    }
+    const existedInRelayMap = zkVaults.delete(vaultId);
+    if (existedInRelayMap && firestoreStatus !== 'ok') {
+      schedulePersistState();
+    }
     res.json({ ok: true });
   });
 
@@ -2314,7 +2582,7 @@ async function startServer() {
         k,
         Array.from(map.entries()),
       ]),
-      zkVaults: Array.from(zkVaults.entries()),
+      zkVaults: firestoreStatus === 'ok' ? [] : Array.from(zkVaults.entries()),
     };
     return JSON.stringify(payload);
   }
@@ -2757,6 +3025,30 @@ async function startServer() {
       if (!parsed || (parsed.v !== 1 && parsed.v !== 2)) return;
       clearRelayStateMapsForReload();
       applyParsedRelayState(parsed);
+      // Migrate any legacy vaults from shared state snapshot into dedicated individual Firestore vault docs
+      if (Array.isArray(parsed.zkVaults) && parsed.zkVaults.length > 0) {
+        let migratedAny = false;
+        for (const [k, v] of parsed.zkVaults) {
+          if (
+            ZK_VAULT_ID_RE.test(k) &&
+            v &&
+            typeof v.authHash === 'string' &&
+            ZK_AUTH_TOKEN_RE.test(v.authHash) &&
+            typeof v.blob === 'string'
+          ) {
+            const res = await saveZkVaultToFirestore(k, {
+              authHash: v.authHash,
+              blob: v.blob,
+              size: v.blob.length,
+              updatedAt: typeof v.updatedAt === 'number' ? v.updatedAt : Date.now(),
+            });
+            if (res === 'ok') migratedAny = true;
+          }
+        }
+        if (migratedAny) {
+          schedulePersistState();
+        }
+      }
     } catch {
       if (firestoreStatus !== 'pending_setup') firestoreStatus = 'error';
     }

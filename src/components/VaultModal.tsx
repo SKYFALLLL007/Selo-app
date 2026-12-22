@@ -404,13 +404,13 @@ export const VaultModal: React.FC<VaultModalProps> = ({
 
                   <div>
                     <label className="block text-xs font-semibold text-slate-800 dark:text-slate-200 mb-1">
-                      Senha forte do cofre (mínimo {ZK_MIN_PASSWORD_LENGTH} caracteres)
+                      Crie uma senha
                     </label>
                     <input
                       type="password"
                       value={zkSavePass}
                       onChange={(e) => setZkSavePass(e.target.value)}
-                      placeholder="Crie uma senha longa e exclusiva..."
+                      placeholder="Crie uma senha"
                       autoComplete="new-password"
                       required
                       className="w-full h-11 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3.5 text-base text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:bg-white dark:focus:bg-slate-950"
@@ -438,13 +438,13 @@ export const VaultModal: React.FC<VaultModalProps> = ({
 
                   <div>
                     <label className="block text-xs font-semibold text-slate-800 dark:text-slate-200 mb-1">
-                      Confirme a senha
+                      Repita a senha
                     </label>
                     <input
                       type="password"
                       value={zkSaveConfirmPass}
                       onChange={(e) => setZkSaveConfirmPass(e.target.value)}
-                      placeholder="Repita a senha do cofre..."
+                      placeholder="Repita a senha"
                       autoComplete="new-password"
                       required
                       className="w-full h-11 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3.5 text-base text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:bg-white dark:focus:bg-slate-950"
@@ -560,7 +560,7 @@ export const VaultModal: React.FC<VaultModalProps> = ({
                       type="password"
                       value={exportPass}
                       onChange={(e) => setExportPass(e.target.value)}
-                      placeholder="Crie uma senha..."
+                      placeholder="Crie uma senha"
                       autoComplete="new-password"
                       required
                       className="w-full h-11 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3.5 text-base text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:bg-white dark:focus:bg-slate-950"
@@ -574,7 +574,7 @@ export const VaultModal: React.FC<VaultModalProps> = ({
                       type="password"
                       value={exportConfirmPass}
                       onChange={(e) => setExportConfirmPass(e.target.value)}
-                      placeholder="Repita a senha..."
+                      placeholder="Repita a senha"
                       autoComplete="new-password"
                       required
                       className="w-full h-11 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3.5 text-base text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:bg-white dark:focus:bg-slate-950"
@@ -682,7 +682,7 @@ export const VaultModal: React.FC<VaultModalProps> = ({
                           type="password"
                           value={zkRestorePass}
                           onChange={(e) => setZkRestorePass(e.target.value)}
-                          placeholder="Digite a senha do cofre..."
+                          placeholder="Digite a senha do cofre"
                           autoComplete="off"
                           required
                           className="w-full h-11 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3.5 text-base text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:bg-white dark:focus:bg-slate-950"
@@ -757,7 +757,7 @@ export const VaultModal: React.FC<VaultModalProps> = ({
                           type="password"
                           value={importPass}
                           onChange={(e) => setImportPass(e.target.value)}
-                          placeholder="Digite a senha criada na exportação..."
+                          placeholder="Digite a senha criada na exportação"
                           autoComplete="off"
                           required
                           className="w-full h-11 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3.5 text-base text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:bg-white dark:focus:bg-slate-950"
