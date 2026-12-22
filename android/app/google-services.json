@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "797265871221",
+    "project_id": "selochat-7df81",
+    "storage_bucket": "selochat-7df81.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:797265871221:android:e0f35a250013371d9c133c",
+        "android_client_info": {
+          "package_name": "com.selo.messenger"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCHFjppn1mpWWqGG7Wcs6O5Vpoeo4yiDUg"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
