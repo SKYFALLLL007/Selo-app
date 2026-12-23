@@ -293,7 +293,7 @@ public class MainActivity extends BridgeActivity {
     }
 
     @Override
-    protected void onDestroy() {
+    public void onDestroy() {
         SeloNativeBridge.isForegroundActive = false;
         super.onDestroy();
     }
