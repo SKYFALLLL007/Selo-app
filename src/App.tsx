@@ -6074,25 +6074,25 @@ export default function App() {
                 {onboardingBackupEnabled ? (
                   <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/70 p-4 space-y-3.5">
                     <div className="space-y-1.5">
-                      <div className="flex items-center justify-between gap-2">
-                        <p className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                          Cofre automático na nuvem{' '}
-                          <span className="font-normal text-xs text-teal-700 dark:text-teal-400">
-                            (recomendado)
-                          </span>
+                      <div>
+                        <p className="text-sm font-bold text-slate-900 dark:text-slate-100 leading-snug">
+                          Cofre automático na nuvem
                         </p>
+                        <p className="text-xs font-semibold text-teal-700 dark:text-teal-400">
+                          (Recomendado)
+                        </p>
+                      </div>
+                      <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
                         <button
                           type="button"
                           onClick={() => {
                             setOnboardingBackupEnabled(false);
                             setOnboardingError('');
                           }}
-                          className="text-xs sm:text-sm font-semibold text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 hover:underline shrink-0 cursor-pointer"
+                          className="inline font-semibold text-slate-700 dark:text-slate-200 underline underline-offset-2 decoration-slate-400 hover:text-teal-700 dark:hover:text-teal-400 mr-1.5 cursor-pointer"
                         >
                           Só neste aparelho
                         </button>
-                      </div>
-                      <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
                         Mantém seus contatos aceitos conectados mesmo se você desinstalar e reinstalar o app.
                       </p>
                     </div>
