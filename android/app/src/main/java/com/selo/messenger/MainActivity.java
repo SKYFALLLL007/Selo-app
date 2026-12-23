@@ -183,6 +183,9 @@ public class MainActivity extends BridgeActivity {
         SeloNotificationHelper.resetPendingBadge(getApplicationContext());
         SeloNativeBridge.ensureBackgroundWorkersIfEnabled(getApplicationContext());
         SeloApkUpdater.resumePendingInstallIfPermitted(this);
+        if (SeloNotificationHelper.hasNotificationPermission(getApplicationContext())) {
+            dispatchNotificationPermissionResult("granted");
+        }
     }
 
     @Override

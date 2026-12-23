@@ -155,6 +155,11 @@ export type ControlSyncEvent =
       action: 'profile-avatar';
       avatarDataUrl: string;
       sentAt: number;
+    }
+  | {
+      action: 'ratchet-resync';
+      epochTs: number;
+      sentAt: number;
     };
 
 export type CallSignalKind =

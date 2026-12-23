@@ -14,11 +14,14 @@ import {
   X,
 } from 'lucide-react';
 import {
+  clearAutoVaultCredentials,
   createEncryptedVault,
   decryptEncryptedVault,
   deleteZkVaultFromCloud,
   downloadVaultFile,
   fetchAndDecryptZkVault,
+  loadAutoVaultCredentials,
+  saveAutoVaultCredentials,
   saveZkVaultToCloud,
   shareVaultFile,
   ZK_MIN_PASSWORD_LENGTH,
@@ -75,7 +78,8 @@ export const VaultModal: React.FC<VaultModalProps> = ({
   const [restoreSource, setRestoreSource] = useState<'cloud' | 'file'>('cloud');
 
   // Cloud ZK Save states
-  const [zkSaveName, setZkSaveName] = useState(identity?.displayName || '');
+  const [autoCreds, setAutoCreds] = useState(() => loadAutoVaultCredentials());
+  const [zkSaveName, setZkSaveName] = useState(() => loadAutoVaultCredentials()?.profileName || identity?.displayName || '');
   const [zkSavePass, setZkSavePass] = useState('');
   const [zkSaveConfirmPass, setZkSaveConfirmPass] = useState('');
   const [zkSaving, setZkSaving] = useState(false);
@@ -157,9 +161,18 @@ export const VaultModal: React.FC<VaultModalProps> = ({
     setZkSaving(true);
     try {
       const res = await saveZkVaultToCloud(payload, zkSaveName, zkSavePass);
+      const nextCreds = {
+        profileName: zkSaveName.trim(),
+        passphrase: zkSavePass,
+        enabled: true,
+        updatedAt: res.updatedAt,
+        pendingSync: false,
+      };
+      saveAutoVaultCredentials(nextCreds);
+      setAutoCreds(nextCreds);
       const kb = Math.max(1, Math.round(res.size / 1024));
       setZkSaveSuccess(
-        `Cofre salvo e cifrado no seu aparelho (${kb} KB). O servidor não conhece seu nome nem sua senha.`
+        `Cofre salvo (${kb} KB) e backup automático ativado. Contatos aceitos serão preservados se você reinstalar o app.`
       );
       setZkSavePass('');
       setZkSaveConfirmPass('');
@@ -181,6 +194,8 @@ export const VaultModal: React.FC<VaultModalProps> = ({
     setZkDeleting(true);
     try {
       await deleteZkVaultFromCloud(zkDelName, zkDelPass);
+      clearAutoVaultCredentials();
+      setAutoCreds(null);
       setZkDelSuccess('Cofre apagado definitivamente da nuvem.');
       setZkDelPass('');
     } catch (err) {
@@ -281,6 +296,17 @@ export const VaultModal: React.FC<VaultModalProps> = ({
 
   const handleConfirmRestore = () => {
     if (!unlockedPayload) return;
+    if (unlockedFrom === 'cloud' && zkRestoreName.trim().length >= 2 && zkRestorePass.length >= ZK_MIN_PASSWORD_LENGTH) {
+      const nextCreds = {
+        profileName: zkRestoreName.trim(),
+        passphrase: zkRestorePass,
+        enabled: true,
+        updatedAt: Date.now(),
+        pendingSync: false,
+      };
+      saveAutoVaultCredentials(nextCreds);
+      setAutoCreds(nextCreds);
+    }
     onRestoreVault(unlockedPayload);
     onClose();
   };
@@ -379,12 +405,36 @@ export const VaultModal: React.FC<VaultModalProps> = ({
                   </div>
                 </div>
 
-                <div className="rounded-xl border border-amber-200 dark:border-amber-900/60 bg-amber-50/70 dark:bg-amber-950/30 p-3 text-xs text-amber-800 dark:text-amber-300 flex items-start gap-2">
-                  <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
-                  <p>
-                    Se você esquecer a senha ou o nome exato do perfil, ninguém consegue recuperar este cofre. Use uma senha longa e única.
-                  </p>
-                </div>
+                {autoCreds ? (
+                  <div className="rounded-xl border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/70 dark:bg-emerald-950/30 p-3 text-xs text-emerald-800 dark:text-emerald-300 flex items-start justify-between gap-2.5">
+                    <div className="flex items-start gap-2 min-w-0">
+                      <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-600" />
+                      <div className="min-w-0">
+                        <p className="font-semibold">Backup automático ativo ({autoCreds.profileName})</p>
+                        <p className="opacity-90 mt-0.5">
+                          Seus contatos aceitos e bloqueios são sincronizados automaticamente na nuvem cifrada.
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        clearAutoVaultCredentials();
+                        setAutoCreds(null);
+                      }}
+                      className="shrink-0 text-[11px] font-semibold underline hover:opacity-80 cursor-pointer"
+                    >
+                      Desativar
+                    </button>
+                  </div>
+                ) : (
+                  <div className="rounded-xl border border-amber-200 dark:border-amber-900/60 bg-amber-50/70 dark:bg-amber-950/30 p-3 text-xs text-amber-800 dark:text-amber-300 flex items-start gap-2">
+                    <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
+                    <p>
+                      Se você esquecer a senha ou o nome exato do perfil, ninguém consegue recuperar este cofre. Use uma senha longa e única.
+                    </p>
+                  </div>
+                )}
 
                 <form onSubmit={handleSaveZkCloud} className="space-y-3">
                   <div>

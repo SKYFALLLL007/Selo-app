@@ -242,7 +242,17 @@ import {
   registerUniqueNameOnServer,
   type NameCheckResult,
 } from './lib/uniqueName';
-import type { SeloVaultPayload } from './lib/vault';
+import {
+  AUTO_VAULT_CHANGED_EVENT,
+  clearAutoVaultCredentials,
+  fetchAndDecryptZkVault,
+  loadAutoVaultCredentials,
+  saveAutoVaultCredentials,
+  saveZkVaultToCloud,
+  ZK_MIN_PASSWORD_LENGTH,
+  type AutoVaultCredentials,
+  type SeloVaultPayload,
+} from './lib/vault';
 import { seloSentinelAI } from './lib/seloSentinelAI';
 import { seloThreatDefense } from './lib/seloThreatDefense';
 
@@ -326,11 +336,22 @@ export default function App() {
   );
   const [showSettingsModal, setShowSettingsModal] = useState(false);
 
+  const [onboardingMode, setOnboardingMode] = useState<'create' | 'restore'>('create');
   const [onboardingName, setOnboardingName] = useState('');
+  const [onboardingBackupEnabled, setOnboardingBackupEnabled] = useState(true);
+  const [onboardingPass, setOnboardingPass] = useState('');
+  const [onboardingConfirmPass, setOnboardingConfirmPass] = useState('');
   const [onboardingError, setOnboardingError] = useState('');
   const [onboardingNameCheck, setOnboardingNameCheck] = useState<NameCheckResult | null>(null);
   const [checkingOnboardingName, setCheckingOnboardingName] = useState(false);
   const [creatingIdentity, setCreatingIdentity] = useState(false);
+  const [restoreName, setRestoreName] = useState('');
+  const [restorePass, setRestorePass] = useState('');
+  const [restoreBusy, setRestoreBusy] = useState(false);
+  const [restoreError, setRestoreError] = useState('');
+  const [autoVaultCreds, setAutoVaultCreds] = useState<AutoVaultCredentials | null>(() =>
+    loadAutoVaultCredentials()
+  );
 
   const [activeView, setActiveView] = useState<WorkspaceView>('chats');
   const [selectedPeerId, setSelectedPeerId] = useState<string | null>(null);
@@ -732,6 +753,12 @@ export default function App() {
   const connectionStateRef = useRef<'disconnected' | 'connecting' | 'connected'>('disconnected');
   const lastResumeAtRef = useRef<number>(Date.now());
   const sentReadIdsRef = useRef<Set<string>>(new Set());
+  const lastResyncSentAtRef = useRef<Record<string, number>>({});
+  const autoResentOnResyncRef = useRef<Set<string>>(new Set());
+  const lastCloudVaultSyncSigRef = useRef<string>('');
+  const lastCloudVaultSyncAtRef = useRef<number>(0);
+  const cloudVaultSyncInFlightRef = useRef<boolean>(false);
+  const sendSilentRatchetResyncRef = useRef<(peerId: string) => Promise<void>>(async () => {});
   const sendRelayHandshakeRef = useRef<
     (type: 'relay:request' | 'relay:accept', toPeerId: string) => boolean
   >(() => false);
@@ -1029,7 +1056,8 @@ export default function App() {
       rawPacket: string,
       envelopeId: string,
       timestamp: number,
-      ephemeral?: boolean
+      ephemeral?: boolean,
+      outboxKind: 'chat' | 'control' = 'chat'
     ): Promise<boolean> => {
       const myId = identityRef.current;
       if (!myId) return false;
@@ -1083,6 +1111,7 @@ export default function App() {
             ciphertext: rawPacket,
             iv: 'dr3',
             timestamp,
+            kind: outboxKind,
           });
         }
         return sent;
@@ -1107,12 +1136,54 @@ export default function App() {
           ciphertext: rawPacket,
           iv: 'dr3',
           timestamp,
+          kind: outboxKind,
         });
       }
       return sent;
     },
     [enqueueOutboxItem]
   );
+
+  const sendSilentRatchetResync = useCallback(
+    async (peerId: string) => {
+      const now = Date.now();
+      if (now - (lastResyncSentAtRef.current[peerId] || 0) < 5_000) return;
+      const myId = identityRef.current;
+      const currentContact = contactsRef.current.find((c) => c.peerId === peerId);
+      if (!myId || !currentContact || currentContact.keyChangeBlocked) return;
+      lastResyncSentAtRef.current[peerId] = now;
+
+      await withPeerLock(peerId, async () => {
+        try {
+          const latest = contactsRef.current.find((c) => c.peerId === peerId);
+          if (!latest || latest.keyChangeBlocked) return;
+          const resetContact: Contact = { ...latest, ratchet: undefined };
+          const effId = resetContact.myLocalIdentity || myId;
+          const wireBytes = padWirePayload(
+            encodeControlWirePayload({
+              action: 'ratchet-resync',
+              epochTs: now,
+              sentAt: now,
+            })
+          );
+          const res = await ratchetEncryptBytes(effId, resetContact, wireBytes);
+          updateContactRatchet(resetContact.peerId, res.nextRatchet);
+          await deliverRatchetPayload(
+            resetContact,
+            res.rawPacket,
+            res.envelope.id,
+            res.envelope.ts,
+            false,
+            'control'
+          );
+        } catch {
+          // Silent retry on next out-of-sync packet
+        }
+      });
+    },
+    [deliverRatchetPayload, updateContactRatchet, withPeerLock]
+  );
+  sendSilentRatchetResyncRef.current = sendSilentRatchetResync;
 
   const handleCycleVoiceMask = useCallback(() => {
     setAppearance((prev) => {
@@ -1169,7 +1240,9 @@ export default function App() {
           latest,
           res.rawPacket,
           res.envelope.id,
-          res.envelope.ts
+          res.envelope.ts,
+          false,
+          'control'
         );
       });
     },
@@ -1208,14 +1281,16 @@ export default function App() {
   }, []);
 
   const notifyIfNeeded = useCallback((_senderName: string, peerId: string, _body: string) => {
-    if (!blindPushEnabledRef.current) return;
     if (typeof document === 'undefined') return;
     const isHidden = document.visibilityState !== 'visible';
     if (hasNativeAndroidNotifications()) {
-      // On Android APK, never pop an OS notification when the user is already inside the app
-      // or opening the app from a notification. Background alerts are handled by SeloBackgroundService.
+      // On Android APK, never pop an OS notification when the user is already inside the app.
       if (!isHidden) return;
+      const explicitlyDisabled = localStorage.getItem('selo_blind_push_enabled_v1') === 'false';
+      const permGranted = getNotificationPermission() === 'granted';
+      if (!blindPushEnabledRef.current && (explicitlyDisabled || !permGranted)) return;
     } else {
+      if (!blindPushEnabledRef.current) return;
       const recentlyResumed = Date.now() - lastResumeAtRef.current < 3000;
       if (recentlyResumed) return;
       const isBackground = isHidden || !document.hasFocus();
@@ -1718,7 +1793,7 @@ export default function App() {
                       (Boolean(latestContact.theirAliasId) &&
                         item.toTargetId === latestContact.theirAliasId);
                     if (!samePeer) return true;
-                    return item.timestamp > ev.sentAt;
+                    return item.kind === 'control' || item.timestamp > ev.sentAt;
                   });
                   outboxRef.current = next;
                   return next;
@@ -1847,6 +1922,57 @@ export default function App() {
                     ? `Ativou mensagens temporárias (${formatDisappearLabel(nextMs)})`
                     : 'Desativou as mensagens temporárias'
                 );
+                return;
+              }
+
+              if (ev.action === 'ratchet-resync') {
+                const targetPeerId = latestContact.peerId;
+                const cutoff = Date.now() - 180_000;
+                const candidates = messagesRef.current
+                  .filter(
+                    (m) =>
+                      m.contactPeerId === targetPeerId &&
+                      m.direction === 'outgoing' &&
+                      m.transport === 'local-network' &&
+                      m.status !== 'read' &&
+                      !m.attachment &&
+                      !m.youtubeShare &&
+                      m.timestamp >= cutoff &&
+                      !autoResentOnResyncRef.current.has(m.id)
+                  )
+                  .slice(-3);
+
+                if (candidates.length > 0) {
+                  for (const item of candidates) {
+                    autoResentOnResyncRef.current.add(item.id);
+                  }
+                  window.setTimeout(() => {
+                    void withPeerLock(targetPeerId, async () => {
+                      const latest = contactsRef.current.find((c) => c.peerId === targetPeerId);
+                      const activeMyId = identityRef.current;
+                      if (!latest || !activeMyId || latest.keyChangeBlocked) return;
+                      const eff = latest.myLocalIdentity || activeMyId;
+                      for (const msgItem of candidates) {
+                        try {
+                          const wireBytes = padWirePayload(encodeTextWireBytes(msgItem.plaintext));
+                          const reEnc = await ratchetEncryptBytes(eff, latest, wireBytes);
+                          updateContactRatchet(latest.peerId, reEnc.nextRatchet);
+                          await deliverRatchetPayload(
+                            latest,
+                            reEnc.rawPacket,
+                            msgItem.id,
+                            reEnc.envelope.ts,
+                            false,
+                            'chat'
+                          );
+                        } catch {
+                          // Silent ignore
+                        }
+                      }
+                    });
+                  }, 40);
+                }
+                return;
               }
               return;
             }
@@ -2042,14 +2168,20 @@ export default function App() {
               err instanceof Error
                 ? `Falha na autenticação criptográfica E2EE: ${err.message}`
                 : 'Pacote com assinatura AES-GCM inválida ou repetido (possível replay).',
-            mitigationAction: 'Pacote rejeitado e descartado pelo Double Ratchet.',
+            mitigationAction: 'Ressincronização automática silenciosa disparada.',
             dedupeKey: `decrypt-err:${latestContact.peerId}`,
             dedupeMs: 10_000,
           });
+          if (!latestContact.keyChangeBlocked) {
+            const peerToResync = latestContact.peerId;
+            window.setTimeout(() => {
+              void sendSilentRatchetResyncRef.current(peerToResync);
+            }, 20);
+          }
         }
       });
     },
-    [appendMessageIdempotent, notifyIfNeeded, updateContactRatchet, withPeerLock]
+    [appendMessageIdempotent, deliverRatchetPayload, notifyIfNeeded, updateContactRatchet, withPeerLock]
   );
 
   const handleIncomingSealedMessage = useCallback(
@@ -2196,9 +2328,13 @@ export default function App() {
         safetyDigits: safety.digits,
         safetySymbols: safety.symbols,
         verified: existing?.verified ?? false,
-        source: 'local-network',
+        source: existing?.source || 'local-network',
         addedAt: existing?.addedAt ?? Date.now(),
+        ratchet: existing?.ratchet,
+        myLocalIdentity: existing?.myLocalIdentity,
         myAliasId: existing?.myAliasId || generateDisposableMailboxId(),
+        theirAliasId: existing?.theirAliasId,
+        disappearAfterMs: existing?.disappearAfterMs,
       };
       upsertContact(nextContact, !existing);
       if (myId.avatarDataUrl && isValidSafeAvatarDataUrl(myId.avatarDataUrl)) {
@@ -3084,12 +3220,32 @@ export default function App() {
 
   useEffect(() => {
     if (!hasNativeAndroidNotifications() || pushTargets.length === 0) return;
-    if (localStorage.getItem('selo_blind_push_enabled_v1') === null && getNotificationPermission() === 'granted') {
-      void enableAndSyncBlindPush(pushTargets, mailboxCredentials).then((res) => {
-        setNotifPermission(getNotificationPermission());
-        if (res.ok) setBlindPushEnabled(true);
-      });
-    }
+    const syncNativeNotifState = () => {
+      const perm = getNotificationPermission();
+      setNotifPermission(perm);
+      const explicitlyDisabled = localStorage.getItem('selo_blind_push_enabled_v1') === 'false';
+      if (!explicitlyDisabled && perm === 'granted' && !blindPushEnabledRef.current) {
+        void enableAndSyncBlindPush(pushTargets, mailboxCredentials).then((res) => {
+          setNotifPermission(getNotificationPermission());
+          if (res.ok) setBlindPushEnabled(true);
+        });
+      }
+    };
+    syncNativeNotifState();
+    const onNativePerm = () => syncNativeNotifState();
+    const onFocusOrVis = () => {
+      if (document.visibilityState === 'visible') {
+        syncNativeNotifState();
+      }
+    };
+    window.addEventListener('selo:native-notif-perm', onNativePerm);
+    window.addEventListener('focus', onFocusOrVis);
+    document.addEventListener('visibilitychange', onFocusOrVis);
+    return () => {
+      window.removeEventListener('selo:native-notif-perm', onNativePerm);
+      window.removeEventListener('focus', onFocusOrVis);
+      document.removeEventListener('visibilitychange', onFocusOrVis);
+    };
   }, [pushTargets, mailboxCredentials]);
 
   useEffect(() => {
@@ -3663,7 +3819,7 @@ export default function App() {
         );
         const res = await ratchetEncryptBytes(effId, latest, wireBytes);
         updateContactRatchet(latest.peerId, res.nextRatchet);
-        await deliverRatchetPayload(latest, res.rawPacket, res.envelope.id, res.envelope.ts, false);
+        await deliverRatchetPayload(latest, res.rawPacket, res.envelope.id, res.envelope.ts, false, 'control');
       } catch {
         networkUnreadIds.forEach((id) => sentReadIdsRef.current.delete(id));
       }
@@ -3895,6 +4051,18 @@ export default function App() {
       setOnboardingError('Digite um nome com pelo menos 2 caracteres.');
       return;
     }
+    if (onboardingBackupEnabled) {
+      if (onboardingPass.length < ZK_MIN_PASSWORD_LENGTH) {
+        setOnboardingError(
+          `Crie uma senha com pelo menos ${ZK_MIN_PASSWORD_LENGTH} caracteres para proteger seu backup.`
+        );
+        return;
+      }
+      if (onboardingPass !== onboardingConfirmPass) {
+        setOnboardingError('As senhas digitadas não conferem.');
+        return;
+      }
+    }
     setOnboardingError('');
     setCreatingIdentity(true);
     try {
@@ -3924,9 +4092,88 @@ export default function App() {
         });
         return;
       }
+      saveIdentity(created);
       setIdentity(created);
+
+      if (onboardingBackupEnabled && onboardingPass.length >= ZK_MIN_PASSWORD_LENGTH) {
+        const credsSnapshot: AutoVaultCredentials = {
+          profileName: cleanName,
+          passphrase: onboardingPass,
+          enabled: true,
+          updatedAt: Date.now(),
+          pendingSync: true,
+        };
+        saveAutoVaultCredentials(credsSnapshot);
+        setAutoVaultCreds(credsSnapshot);
+        const initialPayload: SeloVaultPayload = {
+          v: 1,
+          app: 'selo',
+          exportedAt: Date.now(),
+          identity: created,
+          contacts: [],
+          messages: [],
+          pinConfig: pinConfigRef.current,
+          appearance: appearanceRef.current,
+          searchable,
+          revokedPeers: [],
+        };
+        void saveZkVaultToCloud(initialPayload, cleanName, onboardingPass)
+          .then((res) => {
+            const synced: AutoVaultCredentials = {
+              profileName: cleanName,
+              passphrase: onboardingPass,
+              enabled: true,
+              updatedAt: res.updatedAt,
+              pendingSync: false,
+            };
+            saveAutoVaultCredentials(synced);
+            setAutoVaultCreds(synced);
+          })
+          .catch(() => {
+            // Auto-sync effect will upload as soon as network is ready
+          });
+      }
+
+      setOnboardingPass('');
+      setOnboardingConfirmPass('');
     } finally {
       setCreatingIdentity(false);
+    }
+  };
+
+  const handleRestoreFromOnboarding = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (restoreBusy) return;
+    const cleanName = restoreName.trim();
+    if (cleanName.length < 2) {
+      setRestoreError('Digite o nome do seu perfil.');
+      return;
+    }
+    if (!restorePass) {
+      setRestoreError('Digite a senha do cofre.');
+      return;
+    }
+    setRestoreError('');
+    setRestoreBusy(true);
+    try {
+      const payload = await fetchAndDecryptZkVault(cleanName, restorePass);
+      const nextCreds: AutoVaultCredentials = {
+        profileName: cleanName,
+        passphrase: restorePass,
+        enabled: true,
+        updatedAt: Date.now(),
+        pendingSync: false,
+      };
+      saveAutoVaultCredentials(nextCreds);
+      setAutoVaultCreds(nextCreds);
+      handleRestoreVault(payload);
+      setRestorePass('');
+    } catch (err) {
+      setRestoreError(
+        err instanceof Error ? err.message : 'Não foi possível restaurar o perfil na nuvem.'
+      );
+    } finally {
+      setRestoreBusy(false);
     }
   };
 
@@ -4233,6 +4480,85 @@ export default function App() {
     }
     setShowVaultModal(false);
   }, []);
+
+  useEffect(() => {
+    const syncAutoCreds = () => {
+      setAutoVaultCreds(loadAutoVaultCredentials());
+    };
+    window.addEventListener(AUTO_VAULT_CHANGED_EVENT, syncAutoCreds);
+    return () => {
+      window.removeEventListener(AUTO_VAULT_CHANGED_EVENT, syncAutoCreds);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!identity || !autoVaultCreds?.enabled || !isOnline) return;
+    const structuralSig = JSON.stringify([
+      identity.peerId,
+      identity.displayName,
+      Boolean(identity.avatarDataUrl),
+      contacts.map((c) => [
+        c.peerId,
+        c.displayName,
+        c.verified,
+        c.theirAliasId || '',
+        c.myAliasId || '',
+        c.disappearAfterMs || 0,
+        Boolean(c.ratchet),
+      ]),
+      revokedPeers,
+      searchable,
+      Boolean(pinConfig?.enabled),
+    ]);
+    const staleByTime = Date.now() - lastCloudVaultSyncAtRef.current > 300_000;
+    const needsSync =
+      Boolean(autoVaultCreds.pendingSync) ||
+      structuralSig !== lastCloudVaultSyncSigRef.current ||
+      staleByTime;
+    if (!needsSync || cloudVaultSyncInFlightRef.current) return;
+
+    const timer = window.setTimeout(() => {
+      const activeId = identityRef.current;
+      if (!activeId || cloudVaultSyncInFlightRef.current || !isOnlineRef.current) return;
+      cloudVaultSyncInFlightRef.current = true;
+      const payload: SeloVaultPayload = {
+        v: 1,
+        app: 'selo',
+        exportedAt: Date.now(),
+        identity: activeId,
+        contacts: contactsRef.current,
+        messages: messagesRef.current.filter(
+          (m) => m.expiresAt === undefined || m.expiresAt > Date.now()
+        ),
+        pinConfig: pinConfigRef.current,
+        appearance: appearanceRef.current,
+        searchable,
+        revokedPeers: revokedPeersRef.current,
+      };
+      void saveZkVaultToCloud(payload, autoVaultCreds.profileName, autoVaultCreds.passphrase)
+        .then((res) => {
+          lastCloudVaultSyncSigRef.current = structuralSig;
+          lastCloudVaultSyncAtRef.current = Date.now();
+          if (autoVaultCreds.pendingSync) {
+            const nextCreds: AutoVaultCredentials = {
+              ...autoVaultCreds,
+              pendingSync: false,
+              updatedAt: res.updatedAt,
+            };
+            saveAutoVaultCredentials(nextCreds);
+            setAutoVaultCreds(nextCreds);
+          }
+        })
+        .catch(() => {
+          // Will retry on next change or reconnect
+        })
+        .finally(() => {
+          cloudVaultSyncInFlightRef.current = false;
+        });
+    }, 1800);
+
+    return () => window.clearTimeout(timer);
+  }, [identity, contacts, revokedPeers, searchable, pinConfig, autoVaultCreds, isOnline]);
 
 
 
@@ -4893,7 +5219,9 @@ export default function App() {
             latestContact,
             res.rawPacket,
             res.envelope.id,
-            res.envelope.ts
+            res.envelope.ts,
+            false,
+            'control'
           );
           sentAvatarKeyByPeerRef.current[latestContact.peerId] = syncKey;
           persistSentAvatarMap();
@@ -5000,7 +5328,9 @@ export default function App() {
         latestContact,
         res.rawPacket,
         res.envelope.id,
-        res.envelope.ts
+        res.envelope.ts,
+        false,
+        'control'
       );
       appendMessageIdempotent(
         {
@@ -5416,12 +5746,14 @@ export default function App() {
       // so an offline clear-history order is never wiped out and the Double Ratchet stays synced.
       setMessages((prev) => prev.filter((m) => m.contactPeerId !== peerId));
       setOutbox((prev) => {
-        const next = prev.filter(
-          (item) =>
-            item.toPeerId !== peerId &&
-            item.toTargetId !== peerId &&
-            (!contact?.theirAliasId || item.toTargetId !== contact.theirAliasId)
-        );
+        const next = prev.filter((item) => {
+          const isTarget =
+            item.toPeerId === peerId ||
+            item.toTargetId === peerId ||
+            (Boolean(contact?.theirAliasId) && item.toTargetId === contact?.theirAliasId);
+          if (!isTarget) return true;
+          return item.kind === 'control';
+        });
         outboxRef.current = next;
         return next;
       });
@@ -5452,7 +5784,9 @@ export default function App() {
               latestContact,
               res.rawPacket,
               res.envelope.id,
-              res.envelope.ts
+              res.envelope.ts,
+              false,
+              'control'
             );
           } catch (err) {
             console.warn('Falha ao enviar ordem de limpar histórico para par:', err);
@@ -5567,6 +5901,9 @@ export default function App() {
     cleanupVoiceCall();
     cleanupAudioRecorder();
     void disableBlindPush();
+    clearAutoVaultCredentials();
+    setAutoVaultCreds(null);
+    lastCloudVaultSyncSigRef.current = '';
     wipeAllLocalData();
     outboxRef.current = [];
     outboxHandshakesRef.current = [];
@@ -5599,6 +5936,9 @@ export default function App() {
     cleanupVoiceCall();
     cleanupAudioRecorder();
     void disableBlindPush();
+    clearAutoVaultCredentials();
+    setAutoVaultCreds(null);
+    lastCloudVaultSyncSigRef.current = '';
     wipeAllLocalData();
     outboxRef.current = [];
     outboxHandshakesRef.current = [];
@@ -5741,102 +6081,290 @@ export default function App() {
             </div>
           </div>
 
-          <div className="space-y-2">
-            <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100 text-balance">
-              Crie sua identidade criptográfica neste aparelho
-            </h2>
-            <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-              Não pedimos número de telefone ou e-mail. Escolha um nome único que ainda não esteja registrado no servidor.
-            </p>
-          </div>
-
-          <form onSubmit={handleCreateIdentity} className="space-y-4">
-            <div className="space-y-1.5">
-              <label htmlFor="display-name-input" className="block text-sm font-medium text-slate-800 dark:text-slate-200">
-                Nome único no Selo
-              </label>
-              <input
-                id="display-name-input"
-                type="text"
-                required
-                minLength={2}
-                maxLength={32}
-                value={onboardingName}
-                onChange={(e) => {
-                  setOnboardingName(e.target.value);
-                  setOnboardingError('');
-                }}
-                placeholder="Ex: selo"
-                className={`w-full h-12 rounded-xl border bg-slate-50 dark:bg-slate-950 px-3.5 text-base text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:bg-white dark:focus:bg-slate-950 ${
-                  nameTakenOnServer || onboardingError
-                    ? 'border-red-400 dark:border-red-500 focus:ring-red-500'
-                    : 'border-slate-300 dark:border-slate-700 focus:ring-teal-600'
-                }`}
-              />
-
-              {checkingOnboardingName && onboardingName.trim().length >= 2 && (
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Verificando disponibilidade no servidor...
-                </p>
-              )}
-
-              {!checkingOnboardingName && onboardingError && (
-                <p className="text-xs font-medium text-red-600 dark:text-red-400">
-                  {onboardingError}
-                </p>
-              )}
-
-              {!checkingOnboardingName &&
-                !onboardingError &&
-                onboardingNameCheck &&
-                onboardingName.trim().length >= 2 && (
-                  onboardingNameCheck.available ? (
-                    !onboardingNameCheck.offline && (
-                      <p className="text-xs font-medium text-emerald-700 dark:text-emerald-400">
-                        Nome único disponível no servidor.
-                      </p>
-                    )
-                  ) : (
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-red-600 dark:text-red-400">
-                      <span className="font-medium">
-                        {onboardingNameCheck.reason || 'Esse nome já está registrado no servidor.'}
-                      </span>
-                      {onboardingNameCheck.suggestion && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setOnboardingName(onboardingNameCheck.suggestion || '');
-                            setOnboardingError('');
-                          }}
-                          className="font-semibold text-teal-700 dark:text-teal-300 underline cursor-pointer"
-                        >
-                          Usar {onboardingNameCheck.suggestion}
-                        </button>
-                      )}
-                    </div>
-                  )
-                )}
-            </div>
-
-            <button
-              type="submit"
-              disabled={creatingIdentity || onboardingName.trim().length < 2 || nameTakenOnServer}
-              className="w-full min-h-[48px] rounded-xl bg-teal-700 px-4 py-3 text-sm font-semibold text-white hover:bg-teal-800 disabled:opacity-50 transition-colors cursor-pointer"
-            >
-              {creatingIdentity ? 'Registrando nome único...' : 'Criar Identidade Privada'}
-            </button>
-          </form>
-
-          <div className="flex items-center justify-center pt-1">
+          <div className="grid grid-cols-2 gap-1 rounded-xl bg-slate-100 dark:bg-slate-800 p-1">
             <button
               type="button"
-              onClick={() => setShowVaultModal(true)}
-              className="min-h-[38px] px-3.5 rounded-xl border border-teal-500/30 bg-teal-50/70 dark:bg-teal-950/40 text-teal-800 dark:text-teal-300 hover:bg-teal-100 dark:hover:bg-teal-900/50 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+              onClick={() => {
+                setOnboardingMode('create');
+                setRestoreError('');
+              }}
+              className={`min-h-[40px] rounded-lg text-xs sm:text-sm font-semibold transition-colors cursor-pointer ${
+                onboardingMode === 'create'
+                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100'
+              }`}
             >
-              <VaultSafeIcon className="w-3.5 h-3.5" />
-              <span>Já tem um cofre? Restaurar Backup</span>
+              Criar perfil
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setOnboardingMode('restore');
+                setOnboardingError('');
+              }}
+              className={`min-h-[40px] rounded-lg text-xs sm:text-sm font-semibold transition-colors cursor-pointer ${
+                onboardingMode === 'restore'
+                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100'
+              }`}
+            >
+              Já tenho conta
             </button>
           </div>
+
+          {onboardingMode === 'create' ? (
+            <>
+              <div className="space-y-2">
+                <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100 text-balance">
+                  Crie sua identidade criptográfica neste aparelho
+                </h2>
+                <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+                  Não pedimos número de telefone ou e-mail. Escolha um nome único e proteja seus contatos com uma senha cifrada.
+                </p>
+              </div>
+
+              <form onSubmit={handleCreateIdentity} className="space-y-4">
+                <div className="space-y-1.5">
+                  <label htmlFor="display-name-input" className="block text-sm font-medium text-slate-800 dark:text-slate-200">
+                    Nome único no Selo
+                  </label>
+                  <input
+                    id="display-name-input"
+                    type="text"
+                    required
+                    minLength={2}
+                    maxLength={32}
+                    value={onboardingName}
+                    onChange={(e) => {
+                      setOnboardingName(e.target.value);
+                      setOnboardingError('');
+                    }}
+                    placeholder="Ex: selo"
+                    className={`w-full h-12 rounded-xl border bg-slate-50 dark:bg-slate-950 px-3.5 text-base text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:bg-white dark:focus:bg-slate-950 ${
+                      nameTakenOnServer || onboardingError
+                        ? 'border-red-400 dark:border-red-500 focus:ring-red-500'
+                        : 'border-slate-300 dark:border-slate-700 focus:ring-teal-600'
+                    }`}
+                  />
+
+                  {checkingOnboardingName && onboardingName.trim().length >= 2 && (
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      Verificando disponibilidade no servidor...
+                    </p>
+                  )}
+
+                  {!checkingOnboardingName && onboardingError && (
+                    <p className="text-xs font-medium text-red-600 dark:text-red-400">
+                      {onboardingError}
+                    </p>
+                  )}
+
+                  {!checkingOnboardingName &&
+                    !onboardingError &&
+                    onboardingNameCheck &&
+                    onboardingName.trim().length >= 2 && (
+                      onboardingNameCheck.available ? (
+                        !onboardingNameCheck.offline && (
+                          <p className="text-xs font-medium text-emerald-700 dark:text-emerald-400">
+                            Nome único disponível no servidor.
+                          </p>
+                        )
+                      ) : (
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-red-600 dark:text-red-400">
+                          <span className="font-medium">
+                            {onboardingNameCheck.reason || 'Esse nome já está registrado no servidor.'}
+                          </span>
+                          {onboardingNameCheck.suggestion && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setOnboardingName(onboardingNameCheck.suggestion || '');
+                                setOnboardingError('');
+                              }}
+                              className="font-semibold text-teal-700 dark:text-teal-300 underline cursor-pointer"
+                            >
+                              Usar {onboardingNameCheck.suggestion}
+                            </button>
+                          )}
+                        </div>
+                      )
+                    )}
+                </div>
+
+                {onboardingBackupEnabled ? (
+                  <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-3.5 space-y-3">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="space-y-0.5">
+                        <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                          Cofre automático na nuvem (recomendado)
+                        </p>
+                        <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
+                          Mantém seus contatos aceitos conectados mesmo se você desinstalar e reinstalar o app.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setOnboardingBackupEnabled(false);
+                          setOnboardingError('');
+                        }}
+                        className="text-[11px] font-medium text-slate-500 dark:text-slate-400 hover:underline shrink-0 cursor-pointer"
+                      >
+                        Só neste aparelho
+                      </button>
+                    </div>
+
+                    <div className="space-y-1">
+                      <label htmlFor="onboarding-pass-input" className="block text-xs font-semibold text-slate-800 dark:text-slate-200">
+                        Crie uma senha
+                      </label>
+                      <input
+                        id="onboarding-pass-input"
+                        type="password"
+                        value={onboardingPass}
+                        onChange={(e) => {
+                          setOnboardingPass(e.target.value);
+                          setOnboardingError('');
+                        }}
+                        placeholder="Crie uma senha"
+                        autoComplete="new-password"
+                        required
+                        minLength={ZK_MIN_PASSWORD_LENGTH}
+                        className="w-full h-11 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3.5 text-base text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-teal-600"
+                      />
+                    </div>
+
+                    <div className="space-y-1">
+                      <label htmlFor="onboarding-confirm-pass-input" className="block text-xs font-semibold text-slate-800 dark:text-slate-200">
+                        Repita a senha
+                      </label>
+                      <input
+                        id="onboarding-confirm-pass-input"
+                        type="password"
+                        value={onboardingConfirmPass}
+                        onChange={(e) => {
+                          setOnboardingConfirmPass(e.target.value);
+                          setOnboardingError('');
+                        }}
+                        placeholder="Repita a senha"
+                        autoComplete="new-password"
+                        required
+                        minLength={ZK_MIN_PASSWORD_LENGTH}
+                        className="w-full h-11 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3.5 text-base text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-teal-600"
+                      />
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        Mínimo de {ZK_MIN_PASSWORD_LENGTH} caracteres. Só você conhece essa senha.
+                      </p>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="flex items-center justify-between rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 px-3.5 py-2.5 text-xs">
+                    <span className="text-slate-600 dark:text-slate-300">
+                      Identidade salva apenas neste aparelho.
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setOnboardingBackupEnabled(true)}
+                      className="font-semibold text-teal-700 dark:text-teal-400 hover:underline shrink-0 ml-2 cursor-pointer"
+                    >
+                      Ativar cofre
+                    </button>
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={
+                    creatingIdentity ||
+                    onboardingName.trim().length < 2 ||
+                    nameTakenOnServer ||
+                    (onboardingBackupEnabled &&
+                      (onboardingPass.length < ZK_MIN_PASSWORD_LENGTH ||
+                        onboardingPass !== onboardingConfirmPass))
+                  }
+                  className="w-full min-h-[48px] rounded-xl bg-teal-700 px-4 py-3 text-sm font-semibold text-white hover:bg-teal-800 disabled:opacity-50 transition-colors cursor-pointer"
+                >
+                  {creatingIdentity ? 'Registrando nome único...' : 'Criar Identidade Privada'}
+                </button>
+              </form>
+            </>
+          ) : (
+            <>
+              <div className="space-y-2">
+                <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100 text-balance">
+                  Recupere seu perfil e seus contatos
+                </h2>
+                <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+                  Reinstalou o SeloChat? Digite o nome do seu perfil e a senha do seu cofre para reconectar seus contatos na hora.
+                </p>
+              </div>
+
+              <form onSubmit={handleRestoreFromOnboarding} className="space-y-4">
+                <div className="space-y-1.5">
+                  <label htmlFor="restore-name-input" className="block text-sm font-medium text-slate-800 dark:text-slate-200">
+                    Nome do perfil
+                  </label>
+                  <input
+                    id="restore-name-input"
+                    type="text"
+                    required
+                    value={restoreName}
+                    onChange={(e) => {
+                      setRestoreName(e.target.value);
+                      setRestoreError('');
+                    }}
+                    placeholder="Digite o nome usado no perfil"
+                    autoComplete="off"
+                    className="w-full h-12 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3.5 text-base text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:bg-white dark:focus:bg-slate-950"
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <label htmlFor="restore-pass-input" className="block text-sm font-medium text-slate-800 dark:text-slate-200">
+                    Senha do cofre
+                  </label>
+                  <input
+                    id="restore-pass-input"
+                    type="password"
+                    required
+                    value={restorePass}
+                    onChange={(e) => {
+                      setRestorePass(e.target.value);
+                      setRestoreError('');
+                    }}
+                    placeholder="Digite a senha do cofre"
+                    autoComplete="current-password"
+                    className="w-full h-12 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3.5 text-base text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:bg-white dark:focus:bg-slate-950"
+                  />
+                </div>
+
+                {restoreError && (
+                  <p className="text-xs font-medium text-red-600 dark:text-red-400" role="alert">
+                    {restoreError}
+                  </p>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={restoreBusy || restoreName.trim().length < 2 || !restorePass}
+                  className="w-full min-h-[48px] rounded-xl bg-teal-700 px-4 py-3 text-sm font-semibold text-white hover:bg-teal-800 disabled:opacity-50 transition-colors cursor-pointer"
+                >
+                  {restoreBusy ? 'Abrindo cofre cifrado...' : 'Entrar e Restaurar Contatos'}
+                </button>
+              </form>
+
+              <div className="flex items-center justify-center pt-1">
+                <button
+                  type="button"
+                  onClick={() => setShowVaultModal(true)}
+                  className="min-h-[38px] px-3.5 rounded-xl border border-teal-500/30 bg-teal-50/70 dark:bg-teal-950/40 text-teal-800 dark:text-teal-300 hover:bg-teal-100 dark:hover:bg-teal-900/50 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                >
+                  <VaultSafeIcon className="w-3.5 h-3.5" />
+                  <span>Ou restaurar arquivo .selo</span>
+                </button>
+              </div>
+            </>
+          )}
 
           <div className="pt-4 border-t border-slate-100 dark:border-slate-800 space-y-2 text-xs text-slate-500 dark:text-slate-400">
             <p>· Adicione contatos pelo apelido ou pela rede local.</p>

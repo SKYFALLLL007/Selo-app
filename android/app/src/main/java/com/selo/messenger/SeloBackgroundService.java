@@ -10,12 +10,17 @@ import android.net.ConnectivityManager;
 import android.net.Network;
 import android.os.Build;
 import android.os.IBinder;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 public class SeloBackgroundService extends Service {
     private ScheduledExecutorService scheduler;
+    private ExecutorService checkExecutor;
+    private final AtomicBoolean checkInFlight = new AtomicBoolean(false);
+    private final AtomicBoolean recheckRequested = new AtomicBoolean(false);
     private ConnectivityManager connectivityManager;
     private ConnectivityManager.NetworkCallback networkCallback;
 
@@ -26,18 +31,48 @@ public class SeloBackgroundService extends Service {
             stopSelf();
             return;
         }
+        checkExecutor = Executors.newSingleThreadExecutor();
         scheduler = Executors.newSingleThreadScheduledExecutor();
         scheduler.scheduleWithFixedDelay(
             () -> {
                 if (!SeloNativeBridge.isForegroundActive) {
-                    SeloNotificationHelper.checkPendingFromServer(getApplicationContext());
+                    dispatchPendingCheck(false);
                 }
             },
             1000L,
-            1500L,
+            2000L,
             TimeUnit.MILLISECONDS
         );
         registerReconnectCallback();
+    }
+
+    private void dispatchPendingCheck(boolean urgent) {
+        ExecutorService exec = checkExecutor;
+        if (exec == null || exec.isShutdown() || SeloNativeBridge.isForegroundActive) {
+            return;
+        }
+        if (!checkInFlight.compareAndSet(false, true)) {
+            if (urgent) {
+                recheckRequested.set(true);
+            }
+            return;
+        }
+        try {
+            exec.execute(() -> {
+                try {
+                    if (!SeloNativeBridge.isForegroundActive) {
+                        SeloNotificationHelper.checkPendingFromServer(getApplicationContext());
+                    }
+                } finally {
+                    checkInFlight.set(false);
+                    if (recheckRequested.compareAndSet(true, false) && !SeloNativeBridge.isForegroundActive) {
+                        dispatchPendingCheck(false);
+                    }
+                }
+            });
+        } catch (Throwable ignored) {
+            checkInFlight.set(false);
+        }
     }
 
     private void registerReconnectCallback() {
@@ -61,15 +96,8 @@ public class SeloBackgroundService extends Service {
         try {
             ScheduledExecutorService exec = scheduler;
             if (exec != null && !exec.isShutdown() && !SeloNativeBridge.isForegroundActive) {
-                exec.schedule(
-                    () -> {
-                        if (!SeloNativeBridge.isForegroundActive) {
-                            SeloNotificationHelper.checkPendingFromServer(getApplicationContext());
-                        }
-                    },
-                    600L,
-                    TimeUnit.MILLISECONDS
-                );
+                exec.schedule(() -> dispatchPendingCheck(true), 350L, TimeUnit.MILLISECONDS);
+                exec.schedule(() -> dispatchPendingCheck(true), 2200L, TimeUnit.MILLISECONDS);
             }
         } catch (Throwable ignored) {
         }
@@ -138,6 +166,10 @@ public class SeloBackgroundService extends Service {
         if (scheduler != null) {
             scheduler.shutdownNow();
             scheduler = null;
+        }
+        if (checkExecutor != null) {
+            checkExecutor.shutdownNow();
+            checkExecutor = null;
         }
         super.onDestroy();
     }

@@ -2436,8 +2436,8 @@ async function startServer() {
   const mailboxToSockets = new Map<string, Set<WebSocket>>();
   const socketPongAlive = new WeakMap<WebSocket, boolean>();
   const socketLastAlive = new WeakMap<WebSocket, number>();
-  const WS_HEARTBEAT_INTERVAL_MS = 10_000;
-  const WS_STALE_TIMEOUT_MS = 25_000;
+  const WS_HEARTBEAT_INTERVAL_MS = 5_000;
+  const WS_STALE_TIMEOUT_MS = 12_000;
   const directory = new Map<string, DirectoryEntry>();
   const registeredNames = new Map<string, RegisteredNameEntry>();
   const peerIdToNameKey = new Map<string, string>();
@@ -3454,6 +3454,7 @@ async function startServer() {
     }
     const now = Date.now();
     let totalPending = 0;
+    let latestPendingTs = 0;
     let incomingCall: { callId: string; fromName: string; timestamp: number } | null = null;
     const cleanTargets: string[] = [];
     const cleanSet = new Set<string>();
@@ -3465,7 +3466,7 @@ async function startServer() {
       }
     }
     if (cleanTargets.length === 0) {
-      res.json({ ok: true, count: 0, hasPending: false, incomingCall: null, livePulses: [] });
+      res.json({ ok: true, count: 0, latestPendingTs: 0, hasPending: false, incomingCall: null, livePulses: [] });
       return;
     }
 
@@ -3486,9 +3487,24 @@ async function startServer() {
       const sealed = pendingSealedMessages.get(targetId);
       const direct = pendingMessages.get(targetId);
       const handshakes = pendingHandshakes.get(targetId);
-      if (sealed && sealed.length > 0) totalPending += sealed.length;
-      if (direct && direct.length > 0) totalPending += direct.length;
-      if (handshakes && handshakes.length > 0) totalPending += handshakes.length;
+      if (sealed && sealed.length > 0) {
+        totalPending += sealed.length;
+        for (const item of sealed) {
+          if (item.timestamp > latestPendingTs) latestPendingTs = item.timestamp;
+        }
+      }
+      if (direct && direct.length > 0) {
+        totalPending += direct.length;
+        for (const item of direct) {
+          if (item.timestamp > latestPendingTs) latestPendingTs = item.timestamp;
+        }
+      }
+      if (handshakes && handshakes.length > 0) {
+        totalPending += handshakes.length;
+        for (const item of handshakes) {
+          if (item.timestamp > latestPendingTs) latestPendingTs = item.timestamp;
+        }
+      }
 
       const queuedPulses = pendingLivePulses.get(targetId);
       if (queuedPulses && queuedPulses.length > 0) {
@@ -3525,6 +3541,7 @@ async function startServer() {
     res.json({
       ok: true,
       count: totalPending,
+      latestPendingTs,
       hasPending: totalPending > 0 || incomingCall !== null || livePulses.length > 0,
       incomingCall,
       livePulses,
@@ -3694,6 +3711,85 @@ async function startServer() {
         }
       }
     }
+  }
+
+  const unackedDeliveries = new Map<
+    string,
+    {
+      ws: WebSocket;
+      sentAt: number;
+      probeTimer: NodeJS.Timeout;
+      fallbackTimer: NodeJS.Timeout;
+      onTimeout: () => void;
+      onSuccess?: () => void;
+    }
+  >();
+
+  function clearUnackedDelivery(msgId: string, isAck = false) {
+    const entry = unackedDeliveries.get(msgId);
+    if (!entry) return;
+    clearTimeout(entry.probeTimer);
+    clearTimeout(entry.fallbackTimer);
+    unackedDeliveries.delete(msgId);
+    if (isAck && entry.onSuccess) {
+      try {
+        entry.onSuccess();
+      } catch {
+        // Ignore callback error
+      }
+    }
+  }
+
+  function trackPendingDeliveryAck(
+    ws: WebSocket,
+    msgId: string,
+    onTimeout: () => void,
+    onSuccess?: () => void
+  ) {
+    clearUnackedDelivery(msgId);
+    const sentAt = Date.now();
+    const probeTimer = setTimeout(() => {
+      const entry = unackedDeliveries.get(msgId);
+      if (!entry) return;
+      const lastAlive = socketLastAlive.get(ws) ?? 0;
+      if (lastAlive > sentAt) {
+        // Peer already sent pong or app frame after delivery
+        return;
+      }
+      if (ws.readyState !== WebSocket.OPEN) {
+        clearUnackedDelivery(msgId);
+        onTimeout();
+        return;
+      }
+      try {
+        ws.ping();
+      } catch {
+        clearUnackedDelivery(msgId);
+        onTimeout();
+      }
+    }, 1_100);
+    probeTimer.unref();
+
+    const fallbackTimer = setTimeout(() => {
+      const entry = unackedDeliveries.get(msgId);
+      if (!entry) return;
+      unackedDeliveries.delete(msgId);
+      clearTimeout(entry.probeTimer);
+      const lastAlive = socketLastAlive.get(ws) ?? 0;
+      if (lastAlive > sentAt && ws.readyState === WebSocket.OPEN) {
+        // Socket proved alive via pong/frame after send
+        return;
+      }
+      try {
+        ws.terminate();
+      } catch {
+        // Ignore
+      }
+      onTimeout();
+    }, 3_000);
+    fallbackTimer.unref();
+
+    unackedDeliveries.set(msgId, { ws, sentAt, probeTimer, fallbackTimer, onTimeout, onSuccess });
   }
 
   function sendJsonWithFallback(
@@ -4109,6 +4205,11 @@ async function startServer() {
         return;
       }
 
+      if (type === 'relay:recv-ack' && typeof msg.id === 'string') {
+        clearUnackedDelivery(msg.id, true);
+        return;
+      }
+
       // Sealed Sender: processed without requiring or inspecting sender identity
       if (type === 'relay:sealed') {
         if (
@@ -4202,8 +4303,24 @@ async function startServer() {
             sendJson(ws, {
               type: 'relay:ack',
               messageId: msgId,
-              status: 'delivered',
+              status: 'queued',
             });
+            if (msg.ephemeral !== true) {
+              trackPendingDeliveryAck(
+                targetWs,
+                msgId,
+                () => {
+                  queueSealedAndNotify();
+                },
+                () => {
+                  sendJson(ws, {
+                    type: 'relay:ack',
+                    messageId: msgId,
+                    status: 'delivered',
+                  });
+                }
+              );
+            }
           },
           () => {
             queueSealedAndNotify();
@@ -4695,8 +4812,24 @@ async function startServer() {
             sendJson(ws, {
               type: 'relay:ack',
               messageId: msgId,
-              status: 'delivered',
+              status: 'queued',
             });
+            if (msg.ephemeral !== true) {
+              trackPendingDeliveryAck(
+                target.ws,
+                msgId,
+                () => {
+                  queueDirectAndNotify();
+                },
+                () => {
+                  sendJson(ws, {
+                    type: 'relay:ack',
+                    messageId: msgId,
+                    status: 'delivered',
+                  });
+                }
+              );
+            }
           },
           () => {
             queueDirectAndNotify();
@@ -4847,6 +4980,16 @@ async function startServer() {
     });
 
     ws.on('close', () => {
+      for (const [msgId, entry] of unackedDeliveries.entries()) {
+        if (entry.ws === ws) {
+          clearUnackedDelivery(msgId);
+          try {
+            entry.onTimeout();
+          } catch {
+            // Ignore fallback errors on close
+          }
+        }
+      }
       socketChallenges.delete(ws);
       socketWatchList.delete(ws);
       const boxes = socketMailboxes.get(ws);

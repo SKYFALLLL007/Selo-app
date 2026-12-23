@@ -50,6 +50,7 @@ public final class SeloNotificationHelper {
     public static final String KEY_FCM_TOKEN = "fcm_push_token";
     public static final String KEY_ENABLED = "blind_alerts_enabled";
     public static final String KEY_LAST_ALERT_COUNT = "last_alert_count";
+    public static final String KEY_LAST_ALERT_LATEST_TS = "last_alert_latest_ts";
     public static final String KEY_HAS_UNREAD_ALERT = "has_unread_alert";
     public static final String KEY_LAST_WOKEN_CALL_ID = "last_woken_call_id";
     public static final String KEY_LIVE_KEYS_JSON = "live_keys_json";
@@ -351,6 +352,7 @@ public final class SeloNotificationHelper {
             wasUnread = prefs.getBoolean(KEY_HAS_UNREAD_ALERT, false);
             prefs.edit()
                 .putInt(KEY_LAST_ALERT_COUNT, 0)
+                .putLong(KEY_LAST_ALERT_LATEST_TS, 0L)
                 .putBoolean(KEY_HAS_UNREAD_ALERT, false)
                 .apply();
         } catch (Throwable ignored) {
@@ -439,8 +441,9 @@ public final class SeloNotificationHelper {
             URL url = new URL(baseUrl + "/api/relay/pending-check");
             conn = (HttpURLConnection) url.openConnection();
             conn.setRequestMethod("POST");
-            conn.setConnectTimeout(10000);
-            conn.setReadTimeout(10000);
+            int timeoutMs = forceAlertIfPending ? 8500 : 4500;
+            conn.setConnectTimeout(timeoutMs);
+            conn.setReadTimeout(timeoutMs);
             conn.setDoOutput(true);
             conn.setRequestProperty("Content-Type", "application/json");
             conn.setRequestProperty("Accept", "application/json");
@@ -486,20 +489,26 @@ public final class SeloNotificationHelper {
             }
 
             int count = resp.optInt("count", 0);
+            long latestPendingTs = resp.optLong("latestPendingTs", 0L);
             int lastCount = prefs.getInt(KEY_LAST_ALERT_COUNT, 0);
+            long lastLatestTs = prefs.getLong(KEY_LAST_ALERT_LATEST_TS, 0L);
             boolean hasUnread = prefs.getBoolean(KEY_HAS_UNREAD_ALERT, false);
 
-            if (count > 0 && (forceAlertIfPending || count > lastCount || !hasUnread)) {
+            if (count > 0 && (forceAlertIfPending || latestPendingTs > lastLatestTs || count > lastCount || !hasUnread)) {
                 prefs.edit()
                     .putInt(KEY_LAST_ALERT_COUNT, count)
+                    .putLong(KEY_LAST_ALERT_LATEST_TS, Math.max(latestPendingTs, lastLatestTs))
                     .putBoolean(KEY_HAS_UNREAD_ALERT, true)
                     .apply();
                 String msg = count == 1
                     ? "Nova mensagem criptografada aguardando no Selo."
                     : count + " novas atividades criptografadas aguardando no Selo.";
                 showBlindAlert(ctx, "Selo", msg);
-            } else if (count == 0 && lastCount != 0) {
-                prefs.edit().putInt(KEY_LAST_ALERT_COUNT, 0).apply();
+            } else if (count == 0 && (lastCount != 0 || lastLatestTs != 0L)) {
+                prefs.edit()
+                    .putInt(KEY_LAST_ALERT_COUNT, 0)
+                    .putLong(KEY_LAST_ALERT_LATEST_TS, 0L)
+                    .apply();
             }
             return count;
         } catch (Exception ignored) {

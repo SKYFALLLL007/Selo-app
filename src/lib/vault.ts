@@ -3,6 +3,7 @@ import type { PinLockConfig } from './pinLock';
 import type { AppearancePreferences } from './preferences';
 import { seloMotorTelemetry } from './seloMotorTelemetry';
 import { buildApiUrl } from './serverEndpoint';
+import { getSecureItem, removeSecureItem, setSecureItem } from './secureLocalStore';
 
 export interface SeloVaultPayload {
   v: 1;
@@ -345,6 +346,102 @@ export async function shareVaultFile(blob: Blob, alias: string): Promise<boolean
 const ZK_VAULT_DOMAIN = 'selo-zk-vault-v1';
 const ZK_PBKDF2_ITERATIONS = 310_000;
 export const ZK_MIN_PASSWORD_LENGTH = 10;
+export const AUTO_VAULT_CREDS_KEY = 'selo_auto_vault_creds_v1';
+export const AUTO_VAULT_CHANGED_EVENT = 'selo:auto-vault-changed';
+const CLOUD_VAULT_SAFE_JSON_BYTES = 3_400_000;
+
+export interface AutoVaultCredentials {
+  profileName: string;
+  passphrase: string;
+  enabled: boolean;
+  updatedAt?: number;
+  pendingSync?: boolean;
+}
+
+export function loadAutoVaultCredentials(): AutoVaultCredentials | null {
+  try {
+    const raw = getSecureItem(AUTO_VAULT_CREDS_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<AutoVaultCredentials>;
+    if (
+      parsed &&
+      parsed.enabled === true &&
+      typeof parsed.profileName === 'string' &&
+      normalizeZkProfileName(parsed.profileName).length >= 2 &&
+      typeof parsed.passphrase === 'string' &&
+      parsed.passphrase.length >= ZK_MIN_PASSWORD_LENGTH
+    ) {
+      return {
+        profileName: parsed.profileName.trim(),
+        passphrase: parsed.passphrase,
+        enabled: true,
+        updatedAt: typeof parsed.updatedAt === 'number' ? parsed.updatedAt : undefined,
+        pendingSync: Boolean(parsed.pendingSync),
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveAutoVaultCredentials(creds: AutoVaultCredentials): void {
+  try {
+    setSecureItem(AUTO_VAULT_CREDS_KEY, JSON.stringify(creds));
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent(AUTO_VAULT_CHANGED_EVENT));
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function clearAutoVaultCredentials(): void {
+  try {
+    removeSecureItem(AUTO_VAULT_CREDS_KEY);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent(AUTO_VAULT_CHANGED_EVENT));
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function compactVaultPayloadForCloud(payload: SeloVaultPayload): SeloVaultPayload {
+  const safeMessages = payload.messages.filter(
+    (m) => m.expiresAt === undefined || m.expiresAt > Date.now()
+  );
+  let candidate: SeloVaultPayload = {
+    ...payload,
+    messages: safeMessages,
+  };
+  let serialized = JSON.stringify(candidate);
+  if (serialized.length <= CLOUD_VAULT_SAFE_JSON_BYTES) {
+    return candidate;
+  }
+
+  // Strip rawPacket blobs first while keeping identity, contacts, revokedPeers, and readable history
+  candidate = {
+    ...candidate,
+    messages: candidate.messages.map((m) =>
+      m.rawPacket ? { ...m, rawPacket: undefined } : m
+    ),
+  };
+  serialized = JSON.stringify(candidate);
+  if (serialized.length <= CLOUD_VAULT_SAFE_JSON_BYTES) {
+    return candidate;
+  }
+
+  // Trim oldest messages gradually until comfortably under the 5 MB encrypted envelope ceiling
+  let trimmed = candidate.messages.slice(-500);
+  while (trimmed.length > 0 && JSON.stringify({ ...candidate, messages: trimmed }).length > CLOUD_VAULT_SAFE_JSON_BYTES) {
+    trimmed = trimmed.slice(Math.max(1, Math.floor(trimmed.length * 0.25)));
+  }
+  return {
+    ...candidate,
+    messages: trimmed,
+  };
+}
 
 export function normalizeZkProfileName(name: string): string {
   return name
@@ -457,9 +554,10 @@ export async function saveZkVaultToCloud(
     );
   }
   const { vaultId, authToken, encKey } = await deriveZkVaultKeys(profileName, passphrase);
+  const compactedPayload = compactVaultPayloadForCloud(payload);
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const aad = encoder.encode(`${ZK_VAULT_DOMAIN}:${vaultId}`);
-  const plaintext = encoder.encode(JSON.stringify(payload));
+  const plaintext = encoder.encode(JSON.stringify(compactedPayload));
 
   const ctBuffer = await crypto.subtle.encrypt(
     {

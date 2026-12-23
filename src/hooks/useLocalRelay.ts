@@ -380,6 +380,13 @@ export function useLocalRelay({
             [String(data.peerId)]: Boolean(data.online),
           }));
         } else if (data.type === 'relay:sealed') {
+          if (typeof data.id === 'string' && socket.readyState === WebSocket.OPEN) {
+            try {
+              socket.send(JSON.stringify({ type: 'relay:recv-ack', id: data.id }));
+            } catch {
+              // Ignore ack send error
+            }
+          }
           seloMotorTelemetry.emit({
             module: 'relay',
             trace: 'sealed-relay',
@@ -412,6 +419,13 @@ export function useLocalRelay({
             timestamp: Number(data.timestamp) || Date.now(),
           });
         } else if (data.type === 'relay:message') {
+          if (typeof data.id === 'string' && socket.readyState === WebSocket.OPEN) {
+            try {
+              socket.send(JSON.stringify({ type: 'relay:recv-ack', id: data.id }));
+            } catch {
+              // Ignore ack send error
+            }
+          }
           seloMotorTelemetry.emit({
             module: 'relay',
             trace: 'sealed-relay',
@@ -532,6 +546,7 @@ export function useLocalRelay({
     connect();
 
     const verifyOrReconnect = () => {
+      if (isNativeHiddenWithoutCall()) return;
       if (bgCloseTimerRef.current) {
         window.clearTimeout(bgCloseTimerRef.current);
         bgCloseTimerRef.current = null;

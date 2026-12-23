@@ -519,18 +519,20 @@ function pruneSkippedKeys(skipped: Record<string, string>): Record<string, strin
   return next;
 }
 
-export async function ratchetDecryptBytes(
+async function decryptWithRatchetState(
   identity: UserIdentity,
   contact: Contact,
-  envelope: RatchetEnvelope
+  envelope: RatchetEnvelope,
+  baseState: RatchetState
 ): Promise<{
   data: Uint8Array;
   nextRatchet: RatchetState;
   stepNumber: number;
 }> {
-  const state: RatchetState = contact.ratchet
-    ? { ...contact.ratchet, skippedKeys: { ...contact.ratchet.skippedKeys } }
-    : await createInitialRatchetState(identity, contact.publicKeyJwk);
+  const state: RatchetState = {
+    ...baseState,
+    skippedKeys: { ...baseState.skippedKeys },
+  };
 
   const aad = buildAad(envelope);
 
@@ -655,6 +657,36 @@ export async function ratchetDecryptBytes(
     nextRatchet: state,
     stepNumber: state.totalRatchetSteps,
   };
+}
+
+export async function ratchetDecryptBytes(
+  identity: UserIdentity,
+  contact: Contact,
+  envelope: RatchetEnvelope
+): Promise<{
+  data: Uint8Array;
+  nextRatchet: RatchetState;
+  stepNumber: number;
+}> {
+  const initialBase = contact.ratchet
+    ? contact.ratchet
+    : await createInitialRatchetState(identity, contact.publicKeyJwk);
+
+  try {
+    return await decryptWithRatchetState(identity, contact, envelope, initialBase);
+  } catch (primaryErr) {
+    // Auto-recover silently if the verified peer reinitialized a fresh Double Ratchet session
+    // (e.g. after reinstalling from encrypted vault or session reset).
+    if (envelope.isInit && !contact.keyChangeBlocked && contact.ratchet) {
+      try {
+        const freshBase = await createInitialRatchetState(identity, contact.publicKeyJwk);
+        return await decryptWithRatchetState(identity, contact, envelope, freshBase);
+      } catch {
+        // Fall through to primary error if authentication fails under fresh state too
+      }
+    }
+    throw primaryErr;
+  }
 }
 
 export async function ratchetDecryptMessage(

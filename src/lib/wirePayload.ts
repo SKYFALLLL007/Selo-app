@@ -235,6 +235,12 @@ export function encodeControlWirePayload(event: ControlSyncEvent): Uint8Array {
       avatarDataUrl: rawAvatar,
       sentAt: Number.isFinite(event.sentAt) ? event.sentAt : Date.now(),
     };
+  } else if (event.action === 'ratchet-resync') {
+    clean = {
+      action: 'ratchet-resync',
+      epochTs: Number.isFinite(event.epochTs) ? event.epochTs : Date.now(),
+      sentAt: Number.isFinite(event.sentAt) ? event.sentAt : Date.now(),
+    };
   } else {
     clean = {
       action: 'media-viewed',
@@ -617,6 +623,17 @@ export function decodeWirePayload(bytes: Uint8Array): DecodedWirePayload {
       return {
         kind: 'control',
         event: { action: 'profile-avatar', avatarDataUrl: rawAvatar, sentAt },
+      };
+    }
+
+    if (action === 'ratchet-resync') {
+      const epochTs =
+        typeof rawJson.epochTs === 'number' && Number.isFinite(rawJson.epochTs)
+          ? rawJson.epochTs
+          : sentAt;
+      return {
+        kind: 'control',
+        event: { action: 'ratchet-resync', epochTs, sentAt },
       };
     }
 
