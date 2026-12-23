@@ -519,33 +519,69 @@ async function syncNativePollToken(
   }
 }
 
+let lastSyncedFcmSignature = '';
+let fcmSyncRunId = 0;
+
 async function syncNativeFcmToken(
   nativeBridge: SeloAndroidNativeBridge,
   targets: string[],
-  targetCredentials?: PushTargetCredentialMap
+  targetCredentials?: PushTargetCredentialMap,
+  force = false
 ): Promise<void> {
   if (typeof nativeBridge.getFcmToken !== 'function') return;
+  const runId = ++fcmSyncRunId;
+  const slicedTargets = targets.slice(0, 200);
+  const baseUrl = getConfiguredServerBaseUrl();
+
   try {
     nativeBridge.setFcmAutoInitEnabled?.(true);
-    let token = nativeBridge.getFcmToken().trim();
-    if (!token) {
-      // Allow FirebaseMessaging.getToken() async fetch a moment to populate SharedPreferences
-      await new Promise((resolve) => window.setTimeout(resolve, 1800));
-      token = nativeBridge.getFcmToken().trim();
+    const waitDelays = [0, 700, 1500, 3000, 5000];
+    let token = '';
+    for (const delay of waitDelays) {
+      if (runId !== fcmSyncRunId) return;
+      if (delay > 0) {
+        await new Promise((resolve) => window.setTimeout(resolve, delay));
+        if (runId !== fcmSyncRunId) return;
+      }
+      token = (nativeBridge.getFcmToken() || '').trim();
+      if (token.length >= 32 && token.length <= 4096) break;
+      token = '';
     }
-    if (token.length < 32 || token.length > 4096) return;
-    const proofPayload = await buildPushTargetProofs(targets, targetCredentials);
-    await fetch(buildApiUrl('/api/push/fcm/register'), {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        token,
-        targets: targets.slice(0, 200),
-        ...proofPayload,
-      }),
-    });
+    if (!token) return;
+
+    const sig = `${baseUrl}|${token}|${slicedTargets.join(',')}`;
+    if (!force && sig === lastSyncedFcmSignature) return;
+
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (runId !== fcmSyncRunId) return;
+      if (attempt > 0) {
+        await new Promise((resolve) => window.setTimeout(resolve, attempt * 1500));
+        if (runId !== fcmSyncRunId) return;
+      }
+      try {
+        const proofPayload = await buildPushTargetProofs(slicedTargets, targetCredentials);
+        const res = await fetch(buildApiUrl('/api/push/fcm/register'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            token,
+            targets: slicedTargets,
+            ...proofPayload,
+          }),
+        });
+        if (res.ok) {
+          lastSyncedFcmSignature = sig;
+          return;
+        }
+        if (res.status >= 400 && res.status < 500 && res.status !== 403 && res.status !== 429) {
+          return;
+        }
+      } catch {
+        // Retry on transient network failure
+      }
+    }
   } catch {
-    // Silent retry next sync
+    // Silent retry next sync or selo:fcm-token event
   }
 }
 
@@ -718,6 +754,8 @@ export async function syncBlindPushTargets(
 
 export async function disableBlindPush(): Promise<void> {
   saveBlindPushEnabled(false);
+  lastSyncedFcmSignature = '';
+  fcmSyncRunId += 1;
 
   const nativeBridge = getNativeAndroidBridge();
   if (nativeBridge) {

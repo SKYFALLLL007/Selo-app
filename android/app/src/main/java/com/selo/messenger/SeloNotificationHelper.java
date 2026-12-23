@@ -405,10 +405,14 @@ public final class SeloNotificationHelper {
     }
 
     public static void checkPendingFromServer(Context ctx) {
-        if (ctx == null || SeloNativeBridge.isForegroundActive) return;
+        checkPendingFromServerWithResult(ctx, false);
+    }
+
+    private static int checkPendingFromServerWithResult(Context ctx, boolean forceAlertIfPending) {
+        if (ctx == null || SeloNativeBridge.isForegroundActive) return -1;
         SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-        if (!prefs.getBoolean(KEY_ENABLED, false)) return;
-        if (!hasNotificationPermission(ctx)) return;
+        if (!prefs.getBoolean(KEY_ENABLED, false)) return -1;
+        if (!hasNotificationPermission(ctx)) return -1;
 
         String rawTargets = prefs.getString(KEY_TARGETS_JSON, "[]");
         String baseUrl = prefs.getString(KEY_SERVER_URL, DEFAULT_SERVER_URL);
@@ -422,7 +426,7 @@ public final class SeloNotificationHelper {
         HttpURLConnection conn = null;
         try {
             JSONArray targetsArr = new JSONArray(rawTargets);
-            if (targetsArr.length() == 0) return;
+            if (targetsArr.length() == 0) return -1;
 
             String pollToken = prefs.getString(KEY_POLL_TOKEN, "");
             JSONObject payload = new JSONObject();
@@ -435,8 +439,8 @@ public final class SeloNotificationHelper {
             URL url = new URL(baseUrl + "/api/relay/pending-check");
             conn = (HttpURLConnection) url.openConnection();
             conn.setRequestMethod("POST");
-            conn.setConnectTimeout(5000);
-            conn.setReadTimeout(5000);
+            conn.setConnectTimeout(10000);
+            conn.setReadTimeout(10000);
             conn.setDoOutput(true);
             conn.setRequestProperty("Content-Type", "application/json");
             conn.setRequestProperty("Accept", "application/json");
@@ -446,7 +450,7 @@ public final class SeloNotificationHelper {
             }
 
             int code = conn.getResponseCode();
-            if (code < 200 || code >= 300) return;
+            if (code < 200 || code >= 300) return -1;
 
             StringBuilder sb = new StringBuilder();
             try (BufferedReader reader = new BufferedReader(
@@ -458,7 +462,7 @@ public final class SeloNotificationHelper {
                 }
             }
 
-            if (SeloNativeBridge.isForegroundActive) return;
+            if (SeloNativeBridge.isForegroundActive) return -1;
 
             JSONObject resp = new JSONObject(sb.toString());
             boolean tokenInvalid = resp.optBoolean("tokenInvalid", false);
@@ -485,7 +489,7 @@ public final class SeloNotificationHelper {
             int lastCount = prefs.getInt(KEY_LAST_ALERT_COUNT, 0);
             boolean hasUnread = prefs.getBoolean(KEY_HAS_UNREAD_ALERT, false);
 
-            if (count > 0 && (count > lastCount || !hasUnread)) {
+            if (count > 0 && (forceAlertIfPending || count > lastCount || !hasUnread)) {
                 prefs.edit()
                     .putInt(KEY_LAST_ALERT_COUNT, count)
                     .putBoolean(KEY_HAS_UNREAD_ALERT, true)
@@ -497,8 +501,9 @@ public final class SeloNotificationHelper {
             } else if (count == 0 && lastCount != 0) {
                 prefs.edit().putInt(KEY_LAST_ALERT_COUNT, 0).apply();
             }
+            return count;
         } catch (Exception ignored) {
-            // Silent retry on next cycle
+            return -1;
         } finally {
             if (conn != null) {
                 conn.disconnect();
@@ -512,18 +517,12 @@ public final class SeloNotificationHelper {
         if (!prefs.getBoolean(KEY_ENABLED, false)) return;
         if (!hasNotificationPermission(ctx)) return;
 
-        int beforeCount = prefs.getInt(KEY_LAST_ALERT_COUNT, 0);
-        boolean beforeUnread = prefs.getBoolean(KEY_HAS_UNREAD_ALERT, false);
-        checkPendingFromServer(ctx);
-        int afterCount = prefs.getInt(KEY_LAST_ALERT_COUNT, 0);
-        boolean afterUnread = prefs.getBoolean(KEY_HAS_UNREAD_ALERT, false);
+        int checkedCount = checkPendingFromServerWithResult(ctx, true);
         boolean tokenInvalid = prefs.getBoolean(KEY_POLL_TOKEN_INVALID, false);
 
-        // Even if server poll token rotated after days offline or network hiccup, still wake user blindly.
-        if (
-            !SeloNativeBridge.isForegroundActive &&
-            (tokenInvalid || (afterCount == beforeCount && afterUnread == beforeUnread && !afterUnread))
-        ) {
+        // If server poll timed out, network is waking from Doze, or poll token rotated after days offline,
+        // still surface a blind wake-up alert because FCM was specifically triggered for this device.
+        if (!SeloNativeBridge.isForegroundActive && (checkedCount < 0 || tokenInvalid)) {
             prefs.edit().putBoolean(KEY_HAS_UNREAD_ALERT, true).apply();
             showBlindAlert(ctx, "Selo", "Nova atividade criptografada aguardando.");
         }

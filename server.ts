@@ -2434,6 +2434,10 @@ async function startServer() {
   const socketWatchList = new Map<WebSocket, Set<string>>();
   const socketMailboxes = new Map<WebSocket, Set<string>>();
   const mailboxToSockets = new Map<string, Set<WebSocket>>();
+  const socketPongAlive = new WeakMap<WebSocket, boolean>();
+  const socketLastAlive = new WeakMap<WebSocket, number>();
+  const WS_HEARTBEAT_INTERVAL_MS = 10_000;
+  const WS_STALE_TIMEOUT_MS = 25_000;
   const directory = new Map<string, DirectoryEntry>();
   const registeredNames = new Map<string, RegisteredNameEntry>();
   const peerIdToNameKey = new Map<string, string>();
@@ -3672,19 +3676,82 @@ async function startServer() {
 
   function sendJson(ws: WebSocket, payload: unknown) {
     if (ws.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify(payload));
+      try {
+        ws.send(JSON.stringify(payload), (err) => {
+          if (err) {
+            try {
+              ws.terminate();
+            } catch {
+              // Ignore
+            }
+          }
+        });
+      } catch {
+        try {
+          ws.terminate();
+        } catch {
+          // Ignore
+        }
+      }
     }
+  }
+
+  function sendJsonWithFallback(
+    ws: WebSocket,
+    payload: unknown,
+    onDelivered: () => void,
+    onBroken: () => void
+  ) {
+    if (ws.readyState !== WebSocket.OPEN) {
+      onBroken();
+      return;
+    }
+    try {
+      ws.send(JSON.stringify(payload), (err) => {
+        if (err) {
+          try {
+            ws.terminate();
+          } catch {
+            // Ignore
+          }
+          onBroken();
+        } else {
+          onDelivered();
+        }
+      });
+    } catch {
+      try {
+        ws.terminate();
+      } catch {
+        // Ignore
+      }
+      onBroken();
+    }
+  }
+
+  function isSocketFreshAndOpen(s: WebSocket): boolean {
+    if (s.readyState !== WebSocket.OPEN) return false;
+    const lastAlive = socketLastAlive.get(s);
+    if (lastAlive !== undefined && Date.now() - lastAlive > WS_STALE_TIMEOUT_MS) {
+      try {
+        s.terminate();
+      } catch {
+        // Ignore
+      }
+      return false;
+    }
+    return true;
   }
 
   function getTargetSocket(targetId: string): WebSocket | null {
     const direct = peers.get(targetId);
-    if (direct && direct.ws.readyState === WebSocket.OPEN) {
+    if (direct && isSocketFreshAndOpen(direct.ws)) {
       return direct.ws;
     }
     const sockets = mailboxToSockets.get(targetId);
     if (sockets) {
       for (const s of sockets) {
-        if (s.readyState === WebSocket.OPEN) {
+        if (isSocketFreshAndOpen(s)) {
           return s;
         }
       }
@@ -3912,6 +3979,8 @@ async function startServer() {
     for (const id of targetIds) {
       const subs = pushSubscriptionsByTarget.get(id);
       if (subs && subs.size > 0) return true;
+      const fcm = fcmTokensByTarget.get(id);
+      if (fcm && fcm.size > 0) return true;
       const lastPoll = recentBackgroundPollTargets.get(id);
       if (lastPoll && lastPoll + 180_000 > now) return true;
     }
@@ -3948,9 +4017,41 @@ async function startServer() {
   ]);
   const MAX_CALL_AUDIO_RELAY_BUFFERED_BYTES = 24_000;
 
+  setInterval(() => {
+    const now = Date.now();
+    for (const client of wss.clients) {
+      if (client.readyState !== WebSocket.OPEN) continue;
+      const lastAlive = socketLastAlive.get(client) ?? now;
+      if (socketPongAlive.get(client) === false || now - lastAlive > WS_STALE_TIMEOUT_MS) {
+        try {
+          client.terminate();
+        } catch {
+          // Ignore
+        }
+        continue;
+      }
+      socketPongAlive.set(client, false);
+      try {
+        client.ping();
+      } catch {
+        try {
+          client.terminate();
+        } catch {
+          // Ignore
+        }
+      }
+    }
+  }, WS_HEARTBEAT_INTERVAL_MS).unref();
+
   wss.on('connection', (ws, req) => {
     req.socket?.setNoDelay?.(true);
     req.socket?.setKeepAlive?.(true, 15_000);
+    socketPongAlive.set(ws, true);
+    socketLastAlive.set(ws, Date.now());
+    ws.on('pong', () => {
+      socketPongAlive.set(ws, true);
+      socketLastAlive.set(ws, Date.now());
+    });
     const challengeNonce = crypto.randomBytes(24).toString('base64url');
     socketChallenges.set(ws, challengeNonce);
     sendJson(ws, {
@@ -3967,6 +4068,8 @@ async function startServer() {
     });
     ws.on('message', (rawData) => {
       const rateNow = Date.now();
+      socketPongAlive.set(ws, true);
+      socketLastAlive.set(ws, rateNow);
       if (rateNow - wsRateWindowStart > 3000) {
         wsRateWindowStart = rateNow;
         wsRateCount = 1;
@@ -4020,29 +4123,32 @@ async function startServer() {
         }
 
         const msgTs = typeof msg.timestamp === 'number' ? msg.timestamp : Date.now();
-        const targetWs = getTargetSocket(msg.toTargetId);
-        if (!targetWs) {
+        const toTargetId = msg.toTargetId;
+        const msgId = msg.id;
+        const sealedEnvelope = msg.sealedEnvelope;
+
+        const queueSealedAndNotify = () => {
           if (msg.ephemeral === true) {
             sendJson(ws, {
               type: 'relay:ack',
-              messageId: msg.id,
+              messageId: msgId,
               status: 'peer_offline',
             });
             return;
           }
 
           pruneExpiredQueues();
-          const list = pendingSealedMessages.get(msg.toTargetId) || [];
-          if (list.some((item) => item.id === msg.id)) {
+          const list = pendingSealedMessages.get(toTargetId) || [];
+          if (list.some((item) => item.id === msgId)) {
             sendJson(ws, {
               type: 'relay:ack',
-              messageId: msg.id,
+              messageId: msgId,
               status: 'queued',
             });
             return;
           }
 
-          const byteSize = msg.sealedEnvelope.length + 128;
+          const byteSize = sealedEnvelope.length + 128;
           const peerBytes = list.reduce((sum, item) => sum + item.byteSize, 0);
           if (
             list.length >= MAX_PENDING_PER_PEER ||
@@ -4051,46 +4157,58 @@ async function startServer() {
           ) {
             sendJson(ws, {
               type: 'relay:ack',
-              messageId: msg.id,
+              messageId: msgId,
               status: 'peer_offline',
             });
             return;
           }
 
           list.push({
-            id: msg.id,
-            toTargetId: msg.toTargetId,
-            sealedEnvelope: msg.sealedEnvelope,
+            id: msgId,
+            toTargetId,
+            sealedEnvelope,
             timestamp: msgTs,
             expiresAt: Date.now() + QUEUE_TTL_MS,
             byteSize,
           });
-          pendingSealedMessages.set(msg.toTargetId, list);
+          pendingSealedMessages.set(toTargetId, list);
           totalPendingBytes += byteSize;
           schedulePersistState();
-          triggerBlindPush(msg.toTargetId);
+          triggerBlindPush(toTargetId);
 
           sendJson(ws, {
             type: 'relay:ack',
-            messageId: msg.id,
+            messageId: msgId,
             status: 'queued',
           });
+        };
+
+        const targetWs = getTargetSocket(toTargetId);
+        if (!targetWs) {
+          queueSealedAndNotify();
           return;
         }
 
-        sendJson(targetWs, {
-          type: 'relay:sealed',
-          id: msg.id,
-          toTargetId: msg.toTargetId,
-          sealedEnvelope: msg.sealedEnvelope,
-          timestamp: msgTs,
-        });
-
-        sendJson(ws, {
-          type: 'relay:ack',
-          messageId: msg.id,
-          status: 'delivered',
-        });
+        sendJsonWithFallback(
+          targetWs,
+          {
+            type: 'relay:sealed',
+            id: msgId,
+            toTargetId,
+            sealedEnvelope,
+            timestamp: msgTs,
+          },
+          () => {
+            sendJson(ws, {
+              type: 'relay:ack',
+              messageId: msgId,
+              status: 'delivered',
+            });
+          },
+          () => {
+            queueSealedAndNotify();
+          }
+        );
         return;
       }
 
@@ -4491,29 +4609,33 @@ async function startServer() {
         }
 
         const msgTs = typeof msg.timestamp === 'number' ? msg.timestamp : Date.now();
-        const target = peers.get(msg.toPeerId);
-        if (!target || target.ws.readyState !== WebSocket.OPEN) {
+        const toPeerId = msg.toPeerId;
+        const msgId = msg.id;
+        const ciphertext = msg.ciphertext;
+        const iv = msg.iv;
+
+        const queueDirectAndNotify = () => {
           if (msg.ephemeral === true) {
             sendJson(ws, {
               type: 'relay:ack',
-              messageId: msg.id,
+              messageId: msgId,
               status: 'peer_offline',
             });
             return;
           }
 
           pruneExpiredQueues();
-          const list = pendingMessages.get(msg.toPeerId) || [];
-          if (list.some((item) => item.id === msg.id)) {
+          const list = pendingMessages.get(toPeerId) || [];
+          if (list.some((item) => item.id === msgId)) {
             sendJson(ws, {
               type: 'relay:ack',
-              messageId: msg.id,
+              messageId: msgId,
               status: 'queued',
             });
             return;
           }
 
-          const byteSize = msg.ciphertext.length + msg.iv.length + 256;
+          const byteSize = ciphertext.length + iv.length + 256;
           const peerBytes = list.reduce((sum, item) => sum + item.byteSize, 0);
           if (
             list.length >= MAX_PENDING_PER_PEER ||
@@ -4522,52 +4644,64 @@ async function startServer() {
           ) {
             sendJson(ws, {
               type: 'relay:ack',
-              messageId: msg.id,
+              messageId: msgId,
               status: 'peer_offline',
             });
             return;
           }
 
           list.push({
-            id: msg.id,
+            id: msgId,
             fromPeerId: sender.peerId,
             fromName: sender.displayName,
             fromPublicKeyJwk: sender.publicKeyJwk,
-            ciphertext: msg.ciphertext,
-            iv: msg.iv,
+            ciphertext,
+            iv,
             timestamp: msgTs,
             expiresAt: Date.now() + QUEUE_TTL_MS,
             byteSize,
           });
-          pendingMessages.set(msg.toPeerId, list);
+          pendingMessages.set(toPeerId, list);
           totalPendingBytes += byteSize;
           schedulePersistState();
-          triggerBlindPush(msg.toPeerId);
+          triggerBlindPush(toPeerId);
 
           sendJson(ws, {
             type: 'relay:ack',
-            messageId: msg.id,
+            messageId: msgId,
             status: 'queued',
           });
+        };
+
+        const target = peers.get(toPeerId);
+        if (!target || !isSocketFreshAndOpen(target.ws)) {
+          queueDirectAndNotify();
           return;
         }
 
-        sendJson(target.ws, {
-          type: 'relay:message',
-          id: msg.id,
-          fromPeerId: sender.peerId,
-          fromName: sender.displayName,
-          fromPublicKeyJwk: sender.publicKeyJwk,
-          ciphertext: msg.ciphertext,
-          iv: msg.iv,
-          timestamp: msgTs,
-        });
-
-        sendJson(ws, {
-          type: 'relay:ack',
-          messageId: msg.id,
-          status: 'delivered',
-        });
+        sendJsonWithFallback(
+          target.ws,
+          {
+            type: 'relay:message',
+            id: msgId,
+            fromPeerId: sender.peerId,
+            fromName: sender.displayName,
+            fromPublicKeyJwk: sender.publicKeyJwk,
+            ciphertext,
+            iv,
+            timestamp: msgTs,
+          },
+          () => {
+            sendJson(ws, {
+              type: 'relay:ack',
+              messageId: msgId,
+              status: 'delivered',
+            });
+          },
+          () => {
+            queueDirectAndNotify();
+          }
+        );
         return;
       }
 

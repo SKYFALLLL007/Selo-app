@@ -22,6 +22,7 @@ import androidx.core.content.ContextCompat;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.OutputStream;
+import java.lang.ref.WeakReference;
 import java.util.List;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -30,6 +31,7 @@ public class SeloNativeBridge {
     public static final int REQ_POST_NOTIFICATIONS = 9042;
     public static final int REQ_RECORD_AUDIO = 9044;
     public static volatile boolean isForegroundActive = true;
+    private static volatile WeakReference<MainActivity> activeActivityRef = null;
 
     private final MainActivity activity;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
@@ -47,7 +49,19 @@ public class SeloNativeBridge {
 
     public SeloNativeBridge(MainActivity activity) {
         this.activity = activity;
+        activeActivityRef = new WeakReference<>(activity);
         this.nativeVoiceEngine = new SeloNativeVoiceEngine(activity, this);
+    }
+
+    public static void notifyJsFcmTokenUpdated() {
+        try {
+            WeakReference<MainActivity> ref = activeActivityRef;
+            MainActivity act = ref != null ? ref.get() : null;
+            if (act != null && !act.isFinishing()) {
+                act.dispatchCustomEvent("selo:fcm-token", "{}");
+            }
+        } catch (Throwable ignored) {
+        }
     }
 
     public static void ensureBackgroundWorkersIfEnabled(Context ctx) {
@@ -276,9 +290,13 @@ public class SeloNativeBridge {
                         if (fresh != null) {
                             String clean = fresh.trim();
                             if (clean.length() >= 32 && clean.length() <= 4096) {
+                                String prev = prefs.getString(SeloNotificationHelper.KEY_FCM_TOKEN, "");
                                 prefs.edit()
                                     .putString(SeloNotificationHelper.KEY_FCM_TOKEN, clean)
                                     .apply();
+                                if (!clean.equals(prev)) {
+                                    notifyJsFcmTokenUpdated();
+                                }
                             }
                         }
                     });

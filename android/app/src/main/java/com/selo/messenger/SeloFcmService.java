@@ -26,6 +26,7 @@ public class SeloFcmService extends FirebaseMessagingService {
             prefs.edit()
                 .putString(SeloNotificationHelper.KEY_FCM_TOKEN, clean)
                 .apply();
+            SeloNativeBridge.notifyJsFcmTokenUpdated();
         } catch (Throwable ignored) {
         }
     }

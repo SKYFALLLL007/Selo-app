@@ -3100,6 +3100,9 @@ export default function App() {
     const onEndpointChanged = () => {
       void syncBlindPushTargets(pushTargets, mailboxCredentials);
     };
+    const onFcmTokenReady = () => {
+      void syncBlindPushTargets(pushTargets, mailboxCredentials);
+    };
     const onVisible = () => {
       if (document.visibilityState === 'visible') {
         lastResumeAtRef.current = Date.now();
@@ -3111,11 +3114,13 @@ export default function App() {
       resetNativePendingBadge();
     };
     window.addEventListener(SERVER_ENDPOINT_CHANGED_EVENT, onEndpointChanged);
+    window.addEventListener('selo:fcm-token', onFcmTokenReady);
     window.addEventListener('focus', onFocus);
     document.addEventListener('visibilitychange', onVisible);
     return () => {
       window.clearTimeout(timer);
       window.removeEventListener(SERVER_ENDPOINT_CHANGED_EVENT, onEndpointChanged);
+      window.removeEventListener('selo:fcm-token', onFcmTokenReady);
       window.removeEventListener('focus', onFocus);
       document.removeEventListener('visibilitychange', onVisible);
     };
