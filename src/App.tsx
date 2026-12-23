@@ -1860,7 +1860,7 @@ export default function App() {
 
               if (ev.action === 'ratchet-resync') {
                 const targetPeerId = latestContact.peerId;
-                const cutoff = Date.now() - 180_000;
+                const cutoff = Date.now() - 3_600_000;
                 const candidates = messagesRef.current
                   .filter(
                     (m) =>
@@ -1873,7 +1873,7 @@ export default function App() {
                       m.timestamp >= cutoff &&
                       !autoResentOnResyncRef.current.has(m.id)
                   )
-                  .slice(-3);
+                  .slice(-15);
 
                 if (candidates.length > 0) {
                   for (const item of candidates) {
@@ -1885,13 +1885,15 @@ export default function App() {
                       const activeMyId = identityRef.current;
                       if (!latest || !activeMyId || latest.keyChangeBlocked) return;
                       const eff = latest.myLocalIdentity || activeMyId;
+                      let rollingContact = latest;
                       for (const msgItem of candidates) {
                         try {
                           const wireBytes = padWirePayload(encodeTextWireBytes(msgItem.plaintext));
-                          const reEnc = await ratchetEncryptBytes(eff, latest, wireBytes);
-                          updateContactRatchet(latest.peerId, reEnc.nextRatchet);
+                          const reEnc = await ratchetEncryptBytes(eff, rollingContact, wireBytes);
+                          rollingContact = { ...rollingContact, ratchet: reEnc.nextRatchet };
+                          updateContactRatchet(rollingContact.peerId, reEnc.nextRatchet);
                           await deliverRatchetPayload(
-                            latest,
+                            rollingContact,
                             reEnc.rawPacket,
                             msgItem.id,
                             reEnc.envelope.ts,
@@ -4425,6 +4427,7 @@ export default function App() {
 
   useEffect(() => {
     if (!identity || !autoVaultCreds?.enabled || !isOnline) return;
+    const lastMsg = messages[messages.length - 1];
     const structuralSig = JSON.stringify([
       identity.peerId,
       identity.displayName,
@@ -4435,9 +4438,13 @@ export default function App() {
         c.verified,
         c.theirAliasId || '',
         c.myAliasId || '',
-        c.disappearAfterMs || 0,
-        Boolean(c.ratchet),
+        c.ratchet?.totalRatchetSteps ?? 0,
+        c.ratchet?.sendN ?? 0,
+        c.ratchet?.recvN ?? 0,
+        c.ratchet?.dhPair?.publicRawB64?.slice(0, 12) ?? '',
       ]),
+      messages.length,
+      lastMsg?.id || '',
       revokedPeers,
       searchable,
       Boolean(pinConfig?.enabled),
@@ -4449,9 +4456,18 @@ export default function App() {
       staleByTime;
     if (!needsSync || cloudVaultSyncInFlightRef.current) return;
 
-    const timer = window.setTimeout(() => {
+    const flushCloudVaultNow = () => {
       const activeId = identityRef.current;
-      if (!activeId || cloudVaultSyncInFlightRef.current || !isOnlineRef.current) return;
+      if (
+        !activeId ||
+        cloudVaultSyncInFlightRef.current ||
+        !isOnlineRef.current ||
+        (!autoVaultCreds.pendingSync &&
+          lastCloudVaultSyncSigRef.current === structuralSig &&
+          Date.now() - lastCloudVaultSyncAtRef.current <= 300_000)
+      ) {
+        return;
+      }
       cloudVaultSyncInFlightRef.current = true;
       const payload: SeloVaultPayload = {
         v: 1,
@@ -4487,10 +4503,22 @@ export default function App() {
         .finally(() => {
           cloudVaultSyncInFlightRef.current = false;
         });
-    }, 1800);
+    };
 
-    return () => window.clearTimeout(timer);
-  }, [identity, contacts, revokedPeers, searchable, pinConfig, autoVaultCreds, isOnline]);
+    const timer = window.setTimeout(flushCloudVaultNow, 1800);
+    const handleVisibilityFlush = () => {
+      if (document.visibilityState === 'hidden') {
+        window.clearTimeout(timer);
+        flushCloudVaultNow();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityFlush);
+
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', handleVisibilityFlush);
+    };
+  }, [identity, contacts, messages, revokedPeers, searchable, pinConfig, autoVaultCreds, isOnline]);
 
 
 
