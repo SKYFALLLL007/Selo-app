@@ -47,7 +47,6 @@ public class MainActivity extends BridgeActivity {
         );
         handleIncomingCallWakeIntent(getIntent());
 
-        SeloNativeBridge.isForegroundActive = true;
         SeloNotificationHelper.ensureChannels(getApplicationContext());
         SeloNotificationHelper.resetPendingBadge(getApplicationContext());
         SeloApkUpdater.cleanupOldCachedApk(getApplicationContext());
@@ -285,6 +284,18 @@ public class MainActivity extends BridgeActivity {
     public void onPause() {
         SeloNativeBridge.isForegroundActive = false;
         super.onPause();
+    }
+
+    @Override
+    public void onStop() {
+        SeloNativeBridge.isForegroundActive = false;
+        super.onStop();
+    }
+
+    @Override
+    protected void onDestroy() {
+        SeloNativeBridge.isForegroundActive = false;
+        super.onDestroy();
     }
 
     public static final int REQ_SAVE_DOCUMENT = 9043;

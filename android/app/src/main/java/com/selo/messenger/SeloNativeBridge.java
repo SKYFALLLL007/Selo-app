@@ -30,7 +30,7 @@ import org.json.JSONObject;
 public class SeloNativeBridge {
     public static final int REQ_POST_NOTIFICATIONS = 9042;
     public static final int REQ_RECORD_AUDIO = 9044;
-    public static volatile boolean isForegroundActive = true;
+    public static volatile boolean isForegroundActive = false;
     private static volatile WeakReference<MainActivity> activeActivityRef = null;
 
     private final MainActivity activity;

@@ -78,6 +78,7 @@ import {
 import { sanitizeFileMetadata } from './lib/metadataSanitizer';
 import {
   addNativeVoiceCallIceCandidate,
+  consumeNativePollTokenInvalid,
   disableBlindPush,
   enableAndSyncBlindPush,
   endNativeVoiceCall,
@@ -3153,24 +3154,66 @@ export default function App() {
     (window as unknown as { __seloActiveVoiceCall?: boolean }).__seloActiveVoiceCall = Boolean(callState);
   }, [callState]);
 
+  const autoNotifAttemptedRef = useRef(false);
+  const autoNotifInFlightRef = useRef(false);
+  const lastBlindPushSyncAtRef = useRef(0);
+
   useEffect(() => {
-    if (!hasNativeAndroidNotifications() || pushTargets.length === 0) return;
-    const syncNativeNotifState = () => {
+    if (!identity) {
+      autoNotifAttemptedRef.current = false;
+      return;
+    }
+    if (isAppLocked || pushTargets.length === 0) return;
+
+    const syncNotifState = () => {
       const perm = getNotificationPermission();
       setNotifPermission(perm);
       const explicitlyDisabled = localStorage.getItem('selo_blind_push_enabled_v1') === 'false';
-      if (!explicitlyDisabled && perm === 'granted' && !blindPushEnabledRef.current) {
-        void enableAndSyncBlindPush(pushTargets, mailboxCredentials).then((res) => {
-          setNotifPermission(getNotificationPermission());
-          if (res.ok) setBlindPushEnabled(true);
-        });
+      if (explicitlyDisabled || blindPushEnabledRef.current || autoNotifInFlightRef.current) {
+        return;
+      }
+
+      if (hasNativeAndroidNotifications()) {
+        const canAutoRequestDefault = perm === 'default' && !autoNotifAttemptedRef.current;
+        if (perm === 'granted' || canAutoRequestDefault) {
+          autoNotifAttemptedRef.current = true;
+          autoNotifInFlightRef.current = true;
+          void enableAndSyncBlindPush(pushTargets, mailboxCredentials)
+            .then((res) => {
+              setNotifPermission(getNotificationPermission());
+              if (res.ok) {
+                lastBlindPushSyncAtRef.current = Date.now();
+                setBlindPushEnabled(true);
+              }
+            })
+            .finally(() => {
+              autoNotifInFlightRef.current = false;
+            });
+        }
+        return;
+      }
+
+      if (isBlindPushSupported() && perm === 'granted') {
+        autoNotifInFlightRef.current = true;
+        void enableAndSyncBlindPush(pushTargets, mailboxCredentials)
+          .then((res) => {
+            setNotifPermission(getNotificationPermission());
+            if (res.ok) {
+              lastBlindPushSyncAtRef.current = Date.now();
+              setBlindPushEnabled(true);
+            }
+          })
+          .finally(() => {
+            autoNotifInFlightRef.current = false;
+          });
       }
     };
-    syncNativeNotifState();
-    const onNativePerm = () => syncNativeNotifState();
+
+    syncNotifState();
+    const onNativePerm = () => syncNotifState();
     const onFocusOrVis = () => {
       if (document.visibilityState === 'visible') {
-        syncNativeNotifState();
+        syncNotifState();
       }
     };
     window.addEventListener('selo:native-notif-perm', onNativePerm);
@@ -3181,28 +3224,35 @@ export default function App() {
       window.removeEventListener('focus', onFocusOrVis);
       document.removeEventListener('visibilitychange', onFocusOrVis);
     };
-  }, [pushTargets, mailboxCredentials]);
+  }, [identity, isAppLocked, pushTargets, mailboxCredentials]);
 
   useEffect(() => {
     if (!blindPushEnabled || pushTargets.length === 0) return;
-    const timer = window.setTimeout(() => {
-      void syncBlindPushTargets(pushTargets, mailboxCredentials);
-    }, 350);
-    const onEndpointChanged = () => {
+    const triggerSync = () => {
+      lastBlindPushSyncAtRef.current = Date.now();
       void syncBlindPushTargets(pushTargets, mailboxCredentials);
     };
+    const timer = window.setTimeout(triggerSync, 350);
+    const onEndpointChanged = () => {
+      triggerSync();
+    };
     const onFcmTokenReady = () => {
-      void syncBlindPushTargets(pushTargets, mailboxCredentials);
+      triggerSync();
+    };
+    const syncOnResumeIfNeeded = () => {
+      lastResumeAtRef.current = Date.now();
+      resetNativePendingBadge();
+      if (consumeNativePollTokenInvalid() || Date.now() - lastBlindPushSyncAtRef.current > 30_000) {
+        triggerSync();
+      }
     };
     const onVisible = () => {
       if (document.visibilityState === 'visible') {
-        lastResumeAtRef.current = Date.now();
-        resetNativePendingBadge();
+        syncOnResumeIfNeeded();
       }
     };
     const onFocus = () => {
-      lastResumeAtRef.current = Date.now();
-      resetNativePendingBadge();
+      syncOnResumeIfNeeded();
     };
     window.addEventListener(SERVER_ENDPOINT_CHANGED_EVENT, onEndpointChanged);
     window.addEventListener('selo:fcm-token', onFcmTokenReady);

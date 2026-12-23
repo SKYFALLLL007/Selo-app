@@ -82,6 +82,14 @@ export function resetNativePendingBadge(): void {
   }
 }
 
+export function consumeNativePollTokenInvalid(): boolean {
+  try {
+    return Boolean(getNativeAndroidBridge()?.consumePollTokenInvalidFlag?.());
+  } catch {
+    return false;
+  }
+}
+
 export function setNativeVoiceCallAudioMode(active: boolean): void {
   try {
     getNativeAndroidBridge()?.setVoiceCallAudioMode?.(active);
@@ -499,27 +507,38 @@ async function syncNativePollToken(
   targetCredentials?: PushTargetCredentialMap
 ): Promise<void> {
   if (typeof nativeBridge.setBlindPollToken !== 'function') return;
-  try {
-    const proofPayload = await buildPushTargetProofs(targets, targetCredentials);
-    if (!proofPayload.nonce) return;
-    const res = await fetch(buildApiUrl('/api/relay/poll-token'), {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        targets: targets.slice(0, 200),
-        ...proofPayload,
-      }),
-    });
-    const data = (await res.json().catch(() => ({}))) as { ok?: boolean; pollToken?: string };
-    if (res.ok && data.ok && typeof data.pollToken === 'string') {
-      nativeBridge.setBlindPollToken(data.pollToken);
+  const slicedTargets = targets.slice(0, 200);
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (attempt > 0) {
+      await new Promise((resolve) => window.setTimeout(resolve, attempt * 1200));
     }
-  } catch {
-    // Silent retry next sync
+    try {
+      const proofPayload = await buildPushTargetProofs(slicedTargets, targetCredentials);
+      if (!proofPayload.nonce) return;
+      const res = await fetch(buildApiUrl('/api/relay/poll-token'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          targets: slicedTargets,
+          ...proofPayload,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as { ok?: boolean; pollToken?: string };
+      if (res.ok && data.ok && typeof data.pollToken === 'string') {
+        nativeBridge.setBlindPollToken(data.pollToken);
+        return;
+      }
+      if (res.status >= 400 && res.status < 500 && res.status !== 403 && res.status !== 429) {
+        return;
+      }
+    } catch {
+      // Retry on transient network failure
+    }
   }
 }
 
 let lastSyncedFcmSignature = '';
+let lastFcmRegisterAt = 0;
 let fcmSyncRunId = 0;
 
 async function syncNativeFcmToken(
@@ -550,7 +569,8 @@ async function syncNativeFcmToken(
     if (!token) return;
 
     const sig = `${baseUrl}|${token}|${slicedTargets.join(',')}`;
-    if (!force && sig === lastSyncedFcmSignature) return;
+    const staleRegistration = Date.now() - lastFcmRegisterAt > 5 * 60_000;
+    if (!force && !staleRegistration && sig === lastSyncedFcmSignature) return;
 
     for (let attempt = 0; attempt < 3; attempt++) {
       if (runId !== fcmSyncRunId) return;
@@ -571,6 +591,7 @@ async function syncNativeFcmToken(
         });
         if (res.ok) {
           lastSyncedFcmSignature = sig;
+          lastFcmRegisterAt = Date.now();
           return;
         }
         if (res.status >= 400 && res.status < 500 && res.status !== 403 && res.status !== 429) {
@@ -755,6 +776,7 @@ export async function syncBlindPushTargets(
 export async function disableBlindPush(): Promise<void> {
   saveBlindPushEnabled(false);
   lastSyncedFcmSignature = '';
+  lastFcmRegisterAt = 0;
   fcmSyncRunId += 1;
 
   const nativeBridge = getNativeAndroidBridge();
