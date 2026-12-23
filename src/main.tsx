@@ -90,7 +90,10 @@ if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
 
 async function bootstrap() {
   try {
-    await hydrateSecureLocalStore();
+    await Promise.race([
+      hydrateSecureLocalStore(),
+      new Promise<void>((resolve) => setTimeout(resolve, 1500)),
+    ]);
     seloSentinelAI.reloadFromSecureStore();
   } catch {
     // Safe fallback so UI always renders

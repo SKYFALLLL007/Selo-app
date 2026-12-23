@@ -8,6 +8,13 @@
 	},
 	"android": {
 		"allowMixedContent": false,
-		"captureInput": true
+		"captureInput": true,
+		"backgroundColor": "#F6F7F9"
+	},
+	"plugins": {
+		"SplashScreen": {
+			"launchShowDuration": 0,
+			"launchAutoHide": true
+		}
 	}
 }

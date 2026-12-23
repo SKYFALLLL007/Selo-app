@@ -6,7 +6,6 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
-import android.content.res.Configuration;
 import android.graphics.Color;
 import android.os.Build;
 import android.os.Bundle;
@@ -16,6 +15,7 @@ import android.view.WindowManager;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import androidx.core.graphics.Insets;
+import androidx.core.splashscreen.SplashScreen;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
@@ -25,6 +25,7 @@ import com.getcapacitor.BridgeActivity;
 public class MainActivity extends BridgeActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        SplashScreen.installSplashScreen(this);
         SeloOtaManager.validateSavedPathBeforeLaunch(getApplicationContext());
         super.onCreate(savedInstanceState);
         // Bloqueio nativo de capturas de tela e prévia na troca de aplicativos
@@ -57,6 +58,9 @@ public class MainActivity extends BridgeActivity {
                 (getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT) {
                 WebView.setWebContentsDebuggingEnabled(isDebuggable);
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                webView.setForceDarkAllowed(false);
             }
             WebSettings settings = webView.getSettings();
             if (settings != null) {
@@ -95,10 +99,7 @@ public class MainActivity extends BridgeActivity {
             }
 
             SharedPreferences prefs = getSharedPreferences(PREFS_UI, Context.MODE_PRIVATE);
-            boolean defaultDark =
-                (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
-                    == Configuration.UI_MODE_NIGHT_YES;
-            boolean isDark = prefs.getBoolean(KEY_IS_DARK, defaultDark);
+            boolean isDark = prefs.getBoolean(KEY_IS_DARK, false);
             applySystemBarsTheme(isDark);
         } catch (Throwable ignored) {
         }
@@ -112,7 +113,8 @@ public class MainActivity extends BridgeActivity {
                 .putBoolean(KEY_IS_DARK, isDark)
                 .apply();
 
-            int barColor = Color.parseColor(isDark ? "#0F172A" : "#FFFFFF");
+            int barColor = Color.parseColor(isDark ? "#0F172A" : "#F6F7F9");
+            int webBgColor = Color.parseColor(isDark ? "#020617" : "#F6F7F9");
             Window window = getWindow();
             View decorView = window.getDecorView();
             decorView.setBackgroundColor(barColor);
@@ -120,6 +122,10 @@ public class MainActivity extends BridgeActivity {
             View contentView = findViewById(android.R.id.content);
             if (contentView != null) {
                 contentView.setBackgroundColor(barColor);
+            }
+
+            if (this.bridge != null && this.bridge.getWebView() != null) {
+                this.bridge.getWebView().setBackgroundColor(webBgColor);
             }
 
             if (Build.VERSION.SDK_INT < 35) {

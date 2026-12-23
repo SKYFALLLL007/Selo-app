@@ -8,13 +8,13 @@
     --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
   }
 
-  body {
+  html, body {
     font-family: var(--font-sans);
     background-color: #f6f7f9;
     color: #0f172a;
   }
 
-  html.dark body {
+  html.dark, html.dark body {
     background-color: #020617;
     color: #f1f5f9;
   }
