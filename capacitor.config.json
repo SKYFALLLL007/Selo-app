@@ -9,5 +9,11 @@
   "android": {
     "allowMixedContent": false,
     "captureInput": true
+  },
+  "plugins": {
+    "SplashScreen": {
+      "launchShowDuration": 0,
+      "launchAutoHide": true
+    }
   }
 }

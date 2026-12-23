@@ -37,7 +37,6 @@ import {
   SlidersHorizontal,
   Smartphone,
   Square,
-  Timer,
   Trash2,
   Tv,
   Unlink,
@@ -288,37 +287,9 @@ function formatDuration(seconds: number): string {
   return `${mins}:${secs.toString().padStart(2, '0')}`;
 }
 
-const DISAPPEAR_OPTIONS = [
-  { ms: 0, label: 'Desligado', short: 'Off' },
-  { ms: 60_000, label: '1 minuto', short: '1m' },
-  { ms: 5 * 60_000, label: '5 minutos', short: '5m' },
-  { ms: 3600_000, label: '1 hora', short: '1h' },
-  { ms: 24 * 3600_000, label: '24 horas', short: '24h' },
-] as const;
 
-function formatDisappearLabel(durationMs?: number): string {
-  if (!durationMs || durationMs <= 0) return 'Desligado';
-  const found = DISAPPEAR_OPTIONS.find((opt) => opt.ms === durationMs);
-  if (found) return found.label;
-  if (durationMs < 60_000) return `${Math.ceil(durationMs / 1000)}s`;
-  if (durationMs < 3600_000) return `${Math.round(durationMs / 60_000)} min`;
-  return `${Math.round(durationMs / 3600_000)} h`;
-}
 
-function formatDisappearShort(durationMs?: number): string {
-  if (!durationMs || durationMs <= 0) return '';
-  const found = DISAPPEAR_OPTIONS.find((opt) => opt.ms === durationMs);
-  if (found) return found.short;
-  if (durationMs < 3600_000) return `${Math.max(1, Math.round(durationMs / 60_000))}m`;
-  return `${Math.max(1, Math.round(durationMs / 3600_000))}h`;
-}
 
-function formatRemainingExpiry(expiresAt: number, nowTs: number): string {
-  const diffSec = Math.max(0, Math.ceil((expiresAt - nowTs) / 1000));
-  if (diffSec < 60) return `${diffSec}s`;
-  if (diffSec < 3600) return `${Math.ceil(diffSec / 60)}m`;
-  return `${Math.ceil(diffSec / 3600)}h`;
-}
 
 export default function App() {
   const [identity, setIdentity] = useState<UserIdentity | null>(() => loadIdentity());
@@ -447,7 +418,6 @@ export default function App() {
   const [showMotorDigitalModal, setShowMotorDigitalModal] = useState(false);
   const [showDecryptModal, setShowDecryptModal] = useState(false);
   const [viewOnceDraft, setViewOnceDraft] = useState(false);
-  const [showDisappearMenu, setShowDisappearMenu] = useState(false);
   const [showChatManageMenu, setShowChatManageMenu] = useState(false);
   const [nowTick, setNowTick] = useState(() => Date.now());
   const [notifPermission, setNotifPermission] = useState<SeloNotificationPermission>(() =>
@@ -1249,13 +1219,8 @@ export default function App() {
     [deliverRatchetPayload, updateContactRatchet, withPeerLock]
   );
 
-  const appendMessageIdempotent = useCallback((msg: ChatMessage, skipExpiry = false) => {
-    const contact = contactsRef.current.find((c) => c.peerId === msg.contactPeerId);
-    const disappearMs = contact?.disappearAfterMs;
-    const baseMsg: ChatMessage =
-      !skipExpiry && disappearMs && disappearMs > 0 && msg.expiresAt === undefined
-        ? { ...msg, expiresAt: msg.timestamp + disappearMs }
-        : msg;
+  const appendMessageIdempotent = useCallback((msg: ChatMessage) => {
+    const baseMsg: ChatMessage = msg;
 
     setMessages((prev) => {
       if (prev.some((m) => m.id === baseMsg.id)) return prev;
@@ -1890,38 +1855,6 @@ export default function App() {
               }
 
               if (ev.action === 'disappear-timer') {
-                const nextMs = ev.durationMs;
-                contactsRef.current = contactsRef.current.map((c) =>
-                  c.peerId === latestContact.peerId ? { ...c, disappearAfterMs: nextMs } : c
-                );
-                setContacts((prev) =>
-                  prev.map((c) =>
-                    c.peerId === latestContact.peerId ? { ...c, disappearAfterMs: nextMs } : c
-                  )
-                );
-                appendMessageIdempotent(
-                  {
-                    id: incoming.id,
-                    contactPeerId: latestContact.peerId,
-                    direction: 'incoming',
-                    plaintext:
-                      nextMs > 0
-                        ? `Mensagens temporárias ativadas (${formatDisappearLabel(nextMs)})`
-                        : 'Mensagens temporárias desativadas nesta conversa',
-                    timestamp: incoming.timestamp,
-                    transport: 'local-network',
-                    status: 'received',
-                    ratchetStep: res.stepNumber,
-                  },
-                  true
-                );
-                notifyIfNeeded(
-                  latestContact.displayName,
-                  latestContact.peerId,
-                  nextMs > 0
-                    ? `Ativou mensagens temporárias (${formatDisappearLabel(nextMs)})`
-                    : 'Desativou as mensagens temporárias'
-                );
                 return;
               }
 
@@ -3592,7 +3525,6 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    setShowDisappearMenu(false);
     setShowChatManageMenu(false);
   }, [selectedPeerId]);
 
@@ -5295,58 +5227,7 @@ export default function App() {
     }
   };
 
-  const handleSetDisappearTimer = async (durationMs: number) => {
-    if (!identity || !activeContact) return;
-    setShowDisappearMenu(false);
-    setShowChatManageMenu(false);
-    const peerId = activeContact.peerId;
-    contactsRef.current = contactsRef.current.map((c) =>
-      c.peerId === peerId ? { ...c, disappearAfterMs: durationMs } : c
-    );
-    setContacts((prev) =>
-      prev.map((c) => (c.peerId === peerId ? { ...c, disappearAfterMs: durationMs } : c))
-    );
 
-    const noticeText =
-      durationMs > 0
-        ? `Você ativou mensagens temporárias (${formatDisappearLabel(durationMs)})`
-        : 'Você desativou as mensagens temporárias desta conversa';
-
-    const wireBytes = padWirePayload(
-      encodeControlWirePayload({
-        action: 'disappear-timer',
-        durationMs,
-        sentAt: Date.now(),
-      })
-    );
-    await withPeerLock(peerId, async () => {
-      const latestContact = contactsRef.current.find((c) => c.peerId === peerId) || activeContact;
-      const effId = latestContact.myLocalIdentity || identity;
-      const res = await ratchetEncryptBytes(effId, latestContact, wireBytes);
-      updateContactRatchet(latestContact.peerId, res.nextRatchet);
-      const sent = await deliverRatchetPayload(
-        latestContact,
-        res.rawPacket,
-        res.envelope.id,
-        res.envelope.ts,
-        false,
-        'control'
-      );
-      appendMessageIdempotent(
-        {
-          id: res.envelope.id,
-          contactPeerId: latestContact.peerId,
-          direction: 'outgoing',
-          plaintext: noticeText,
-          timestamp: res.envelope.ts,
-          transport: 'local-network',
-          status: sent ? 'sending' : 'queued',
-          ratchetStep: res.stepNumber,
-        },
-        true
-      );
-    });
-  };
 
   const optimizeAudioSdp = (sdp?: string): string => {
     if (!sdp) return '';
@@ -5878,7 +5759,6 @@ export default function App() {
         setSafetyModalPeerId(null);
       }
       setShowChatManageMenu(false);
-      setShowDisappearMenu(false);
     },
     [cleanupVoiceCall, safetyModalPeerId]
   );
@@ -6070,14 +5950,14 @@ export default function App() {
             <img
               src="/pwa-192x192.png"
               alt="SeloChat"
-              className="h-11 w-11 rounded-2xl border border-slate-200 dark:border-slate-700 shadow-xs shrink-0"
+              className="h-12 w-12 rounded-2xl border border-slate-200 dark:border-slate-700 shadow-xs shrink-0"
             />
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-2 flex-nowrap">
                 <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap shrink-0">SeloChat</h1>
                 <ProtectionSeal compact />
               </div>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Mensagens Privadas Anônimas</p>
+              <p className="text-sm font-medium text-slate-500 dark:text-slate-400 mt-0.5">Mensagens Privadas Anônimas</p>
             </div>
           </div>
 
@@ -6088,7 +5968,7 @@ export default function App() {
                 setOnboardingMode('create');
                 setRestoreError('');
               }}
-              className={`min-h-[40px] rounded-lg text-xs sm:text-sm font-semibold transition-colors cursor-pointer ${
+              className={`min-h-[44px] rounded-lg text-sm font-semibold transition-colors cursor-pointer ${
                 onboardingMode === 'create'
                   ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
                   : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100'
@@ -6100,9 +5980,9 @@ export default function App() {
               type="button"
               onClick={() => {
                 setOnboardingMode('restore');
-                setOnboardingError('');
+                setRestoreError('');
               }}
-              className={`min-h-[40px] rounded-lg text-xs sm:text-sm font-semibold transition-colors cursor-pointer ${
+              className={`min-h-[44px] rounded-lg text-sm font-semibold transition-colors cursor-pointer ${
                 onboardingMode === 'restore'
                   ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
                   : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100'
@@ -6115,7 +5995,7 @@ export default function App() {
           {onboardingMode === 'create' ? (
             <>
               <div className="space-y-2">
-                <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100 text-balance">
+                <h2 className="text-xl font-bold tracking-tight text-slate-900 dark:text-slate-100 text-balance">
                   Crie sua identidade criptográfica neste aparelho
                 </h2>
                 <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
@@ -6124,8 +6004,8 @@ export default function App() {
               </div>
 
               <form onSubmit={handleCreateIdentity} className="space-y-4">
-                <div className="space-y-1.5">
-                  <label htmlFor="display-name-input" className="block text-sm font-medium text-slate-800 dark:text-slate-200">
+                <div className="space-y-2">
+                  <label htmlFor="display-name-input" className="block text-sm font-semibold text-slate-800 dark:text-slate-200">
                     Nome único no Selo
                   </label>
                   <input
@@ -6148,13 +6028,13 @@ export default function App() {
                   />
 
                   {checkingOnboardingName && onboardingName.trim().length >= 2 && (
-                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                    <p className="text-sm text-slate-500 dark:text-slate-400">
                       Verificando disponibilidade no servidor...
                     </p>
                   )}
 
                   {!checkingOnboardingName && onboardingError && (
-                    <p className="text-xs font-medium text-red-600 dark:text-red-400">
+                    <p className="text-sm font-semibold text-red-600 dark:text-red-400">
                       {onboardingError}
                     </p>
                   )}
@@ -6165,13 +6045,13 @@ export default function App() {
                     onboardingName.trim().length >= 2 && (
                       onboardingNameCheck.available ? (
                         !onboardingNameCheck.offline && (
-                          <p className="text-xs font-medium text-emerald-700 dark:text-emerald-400">
+                          <p className="text-sm font-semibold text-emerald-700 dark:text-emerald-400">
                             Nome único disponível no servidor.
                           </p>
                         )
                       ) : (
-                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-red-600 dark:text-red-400">
-                          <span className="font-medium">
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-sm text-red-600 dark:text-red-400">
+                          <span className="font-semibold">
                             {onboardingNameCheck.reason || 'Esse nome já está registrado no servidor.'}
                           </span>
                           {onboardingNameCheck.suggestion && (
@@ -6181,7 +6061,7 @@ export default function App() {
                                 setOnboardingName(onboardingNameCheck.suggestion || '');
                                 setOnboardingError('');
                               }}
-                              className="font-semibold text-teal-700 dark:text-teal-300 underline cursor-pointer"
+                              className="font-bold text-teal-700 dark:text-teal-300 underline cursor-pointer"
                             >
                               Usar {onboardingNameCheck.suggestion}
                             </button>
@@ -6192,30 +6072,33 @@ export default function App() {
                 </div>
 
                 {onboardingBackupEnabled ? (
-                  <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-3.5 space-y-3">
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="space-y-0.5">
-                        <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">
-                          Cofre automático na nuvem (recomendado)
+                  <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/70 p-4 space-y-3.5">
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                          Cofre automático na nuvem{' '}
+                          <span className="font-normal text-xs text-teal-700 dark:text-teal-400">
+                            (recomendado)
+                          </span>
                         </p>
-                        <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
-                          Mantém seus contatos aceitos conectados mesmo se você desinstalar e reinstalar o app.
-                        </p>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setOnboardingBackupEnabled(false);
+                            setOnboardingError('');
+                          }}
+                          className="text-xs sm:text-sm font-semibold text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 hover:underline shrink-0 cursor-pointer"
+                        >
+                          Só neste aparelho
+                        </button>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setOnboardingBackupEnabled(false);
-                          setOnboardingError('');
-                        }}
-                        className="text-[11px] font-medium text-slate-500 dark:text-slate-400 hover:underline shrink-0 cursor-pointer"
-                      >
-                        Só neste aparelho
-                      </button>
+                      <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+                        Mantém seus contatos aceitos conectados mesmo se você desinstalar e reinstalar o app.
+                      </p>
                     </div>
 
-                    <div className="space-y-1">
-                      <label htmlFor="onboarding-pass-input" className="block text-xs font-semibold text-slate-800 dark:text-slate-200">
+                    <div className="space-y-1.5">
+                      <label htmlFor="onboarding-pass-input" className="block text-sm font-semibold text-slate-800 dark:text-slate-200">
                         Crie uma senha
                       </label>
                       <input
@@ -6234,8 +6117,8 @@ export default function App() {
                       />
                     </div>
 
-                    <div className="space-y-1">
-                      <label htmlFor="onboarding-confirm-pass-input" className="block text-xs font-semibold text-slate-800 dark:text-slate-200">
+                    <div className="space-y-1.5">
+                      <label htmlFor="onboarding-confirm-pass-input" className="block text-sm font-semibold text-slate-800 dark:text-slate-200">
                         Repita a senha
                       </label>
                       <input
@@ -6252,20 +6135,20 @@ export default function App() {
                         minLength={ZK_MIN_PASSWORD_LENGTH}
                         className="w-full h-11 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3.5 text-base text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-teal-600"
                       />
-                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400">
                         Mínimo de {ZK_MIN_PASSWORD_LENGTH} caracteres. Só você conhece essa senha.
                       </p>
                     </div>
                   </div>
                 ) : (
-                  <div className="flex items-center justify-between rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 px-3.5 py-2.5 text-xs">
+                  <div className="flex items-center justify-between rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/70 px-4 py-3 text-sm">
                     <span className="text-slate-600 dark:text-slate-300">
                       Identidade salva apenas neste aparelho.
                     </span>
                     <button
                       type="button"
                       onClick={() => setOnboardingBackupEnabled(true)}
-                      className="font-semibold text-teal-700 dark:text-teal-400 hover:underline shrink-0 ml-2 cursor-pointer"
+                      className="font-bold text-teal-700 dark:text-teal-400 hover:underline shrink-0 ml-2 cursor-pointer"
                     >
                       Ativar cofre
                     </button>
@@ -6291,7 +6174,7 @@ export default function App() {
           ) : (
             <>
               <div className="space-y-2">
-                <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100 text-balance">
+                <h2 className="text-xl font-bold tracking-tight text-slate-900 dark:text-slate-100 text-balance">
                   Recupere seu perfil e seus contatos
                 </h2>
                 <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
@@ -6301,7 +6184,7 @@ export default function App() {
 
               <form onSubmit={handleRestoreFromOnboarding} className="space-y-4">
                 <div className="space-y-1.5">
-                  <label htmlFor="restore-name-input" className="block text-sm font-medium text-slate-800 dark:text-slate-200">
+                  <label htmlFor="restore-name-input" className="block text-sm font-semibold text-slate-800 dark:text-slate-200">
                     Nome do perfil
                   </label>
                   <input
@@ -6320,7 +6203,7 @@ export default function App() {
                 </div>
 
                 <div className="space-y-1.5">
-                  <label htmlFor="restore-pass-input" className="block text-sm font-medium text-slate-800 dark:text-slate-200">
+                  <label htmlFor="restore-pass-input" className="block text-sm font-semibold text-slate-800 dark:text-slate-200">
                     Senha do cofre
                   </label>
                   <input
@@ -6339,7 +6222,7 @@ export default function App() {
                 </div>
 
                 {restoreError && (
-                  <p className="text-xs font-medium text-red-600 dark:text-red-400" role="alert">
+                  <p className="text-sm font-semibold text-red-600 dark:text-red-400" role="alert">
                     {restoreError}
                   </p>
                 )}
@@ -6357,16 +6240,16 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setShowVaultModal(true)}
-                  className="min-h-[38px] px-3.5 rounded-xl border border-teal-500/30 bg-teal-50/70 dark:bg-teal-950/40 text-teal-800 dark:text-teal-300 hover:bg-teal-100 dark:hover:bg-teal-900/50 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                  className="min-h-[40px] px-4 rounded-xl border border-teal-500/30 bg-teal-50/70 dark:bg-teal-950/40 text-teal-800 dark:text-teal-300 hover:bg-teal-100 dark:hover:bg-teal-900/50 text-sm font-semibold inline-flex items-center gap-2 cursor-pointer transition-colors"
                 >
-                  <VaultSafeIcon className="w-3.5 h-3.5" />
+                  <VaultSafeIcon className="w-4 h-4" />
                   <span>Ou restaurar arquivo .selo</span>
                 </button>
               </div>
             </>
           )}
 
-          <div className="pt-4 border-t border-slate-100 dark:border-slate-800 space-y-2 text-xs text-slate-500 dark:text-slate-400">
+          <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-2 text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
             <p>· Adicione contatos pelo apelido ou pela rede local.</p>
             <p>· Troque pacotes cifrados em texto offline ou converse e ligue com criptografia ponta a ponta.</p>
           </div>
@@ -6975,7 +6858,6 @@ export default function App() {
                       }
                       setSelectedPeerId(contact.peerId);
                       setShowChatManageMenu(false);
-                      setShowDisappearMenu(false);
                       setActiveView('chats');
                     }}
                     className={`w-full min-h-[68px] px-4 py-3 flex items-center gap-3 text-left transition-colors cursor-pointer ${
@@ -7220,7 +7102,6 @@ export default function App() {
 
           {activeView === 'chats' && activeContact && (() => {
             const isYoutubeOpen = Boolean(youtubeOpenByPeer[activeContact.peerId]);
-            const timerShort = formatDisappearShort(activeContact.disappearAfterMs);
             const isActiveOnline = Boolean(
               onlinePeers[activeContact.peerId] ||
                 (activeContact.theirAliasId && onlinePeers[activeContact.theirAliasId])
@@ -7375,13 +7256,8 @@ export default function App() {
                   <div className="relative">
                     <button
                       type="button"
-                      onClick={() => {
-                        setShowChatManageMenu((v) => {
-                          if (v) setShowDisappearMenu(false);
-                          return !v;
-                        });
-                      }}
-                      title="YouTube, mensagens temporárias e opções do contato"
+                      onClick={() => setShowChatManageMenu((v) => !v)}
+                      title="Opções do contato"
                       aria-label="Opções do contato"
                       className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-2 py-1.5 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors cursor-pointer"
                     >
@@ -7393,10 +7269,7 @@ export default function App() {
                         <div
                           className="fixed inset-0 z-30"
                           aria-hidden="true"
-                          onClick={() => {
-                            setShowChatManageMenu(false);
-                            setShowDisappearMenu(false);
-                          }}
+                          onClick={() => setShowChatManageMenu(false)}
                         />
                         <div className="absolute right-0 mt-1.5 w-68 max-h-[75dvh] overflow-y-auto rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl p-1.5 z-40 space-y-1">
                           <p className="px-3 pt-1 pb-0.5 text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
@@ -7407,7 +7280,6 @@ export default function App() {
                             onClick={() => {
                               setComposerMode('local-network');
                               setShowChatManageMenu(false);
-                              setShowDisappearMenu(false);
                             }}
                             className={`w-full min-h-[38px] flex items-center justify-between gap-2.5 rounded-xl px-3 py-2 text-xs sm:text-sm font-medium transition-colors cursor-pointer text-left ${
                               composerMode === 'local-network'
@@ -7429,7 +7301,6 @@ export default function App() {
                             onClick={() => {
                               setComposerMode('offline-packet');
                               setShowChatManageMenu(false);
-                              setShowDisappearMenu(false);
                             }}
                             className={`w-full min-h-[38px] flex items-center justify-between gap-2.5 rounded-xl px-3 py-2 text-xs sm:text-sm font-medium transition-colors cursor-pointer text-left ${
                               composerMode === 'offline-packet'
@@ -7445,7 +7316,6 @@ export default function App() {
                               <Check className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
                             )}
                           </button>
-
 
                           <div className="my-1 border-t border-slate-200 dark:border-slate-800" />
 
@@ -7507,7 +7377,6 @@ export default function App() {
                                 [activeContact.peerId]: !prev[activeContact.peerId],
                               }));
                               setShowChatManageMenu(false);
-                              setShowDisappearMenu(false);
                             }}
                             className={`w-full min-h-[38px] flex items-center justify-between gap-2.5 rounded-xl px-3 py-2 text-xs sm:text-sm font-medium transition-colors cursor-pointer text-left ${
                               isYoutubeOpen
@@ -7526,57 +7395,12 @@ export default function App() {
                             )}
                           </button>
 
-                          <button
-                            type="button"
-                            onClick={() => setShowDisappearMenu((v) => !v)}
-                            className={`w-full min-h-[38px] flex items-center justify-between gap-2.5 rounded-xl px-3 py-2 text-xs sm:text-sm font-medium transition-colors cursor-pointer text-left ${
-                              timerShort
-                                ? 'bg-teal-50 dark:bg-teal-950/60 text-teal-800 dark:text-teal-300'
-                                : 'text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
-                            }`}
-                          >
-                            <span className="flex items-center gap-2.5 min-w-0">
-                              <Timer className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
-                              <span className="truncate">Mensagens temporárias</span>
-                            </span>
-                            <span className="text-[11px] font-semibold tabular-nums text-slate-500 dark:text-slate-400 shrink-0">
-                              {timerShort || 'Off'}
-                            </span>
-                          </button>
-
-                          {showDisappearMenu && (
-                            <div className="mx-1 my-1 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950/70 p-1.5 space-y-1">
-                              <p className="px-2 py-0.5 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                                Apagar mensagens após:
-                              </p>
-                              {DISAPPEAR_OPTIONS.map((opt) => {
-                                const isSelectedTimer = (activeContact.disappearAfterMs ?? 0) === opt.ms;
-                                return (
-                                  <button
-                                    key={opt.ms}
-                                    type="button"
-                                    onClick={() => void handleSetDisappearTimer(opt.ms)}
-                                    className={`w-full min-h-[34px] flex items-center justify-between rounded-lg px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer ${
-                                      isSelectedTimer
-                                        ? 'bg-teal-700 text-white'
-                                        : 'text-slate-800 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-800'
-                                    }`}
-                                  >
-                                    <span>{opt.label}</span>
-                                    {isSelectedTimer && <span className="text-[11px]">Ativo</span>}
-                                  </button>
-                                );
-                              })}
-                            </div>
-                          )}
-
                           <div className="my-1 border-t border-slate-200 dark:border-slate-800" />
 
                           <button
                             type="button"
                             onClick={() => {
                               setShowChatManageMenu(false);
-                              setShowDisappearMenu(false);
                               setShowDecryptModal(true);
                             }}
                             className="w-full min-h-[38px] flex items-center gap-2.5 rounded-xl px-3 py-2 text-xs sm:text-sm font-medium text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer text-left"
@@ -7589,7 +7413,6 @@ export default function App() {
                             type="button"
                             onClick={() => {
                               setShowChatManageMenu(false);
-                              setShowDisappearMenu(false);
                               setManageModalState({ peerId: activeContact.peerId, action: 'clear' });
                             }}
                             className="w-full min-h-[38px] flex items-center gap-2.5 rounded-xl px-3 py-2 text-xs sm:text-sm font-medium text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer text-left"
@@ -7601,7 +7424,6 @@ export default function App() {
                             type="button"
                             onClick={() => {
                               setShowChatManageMenu(false);
-                              setShowDisappearMenu(false);
                               setManageModalState({ peerId: activeContact.peerId, action: 'delete' });
                             }}
                             className="w-full min-h-[38px] flex items-center gap-2.5 rounded-xl px-3 py-2 text-xs sm:text-sm font-medium text-amber-700 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/30 transition-colors cursor-pointer text-left"
@@ -7613,7 +7435,6 @@ export default function App() {
                             type="button"
                             onClick={() => {
                               setShowChatManageMenu(false);
-                              setShowDisappearMenu(false);
                               setManageModalState({ peerId: activeContact.peerId, action: 'unlink' });
                             }}
                             className="w-full min-h-[38px] flex items-center gap-2.5 rounded-xl px-3 py-2 text-xs sm:text-sm font-medium text-red-700 dark:text-red-300 hover:bg-red-50 dark:hover:bg-red-950/30 transition-colors cursor-pointer text-left"
@@ -7909,15 +7730,7 @@ export default function App() {
                                 <span>Chave #{msg.ratchetStep}</span>
                               </>
                             )}
-                            {msg.expiresAt !== undefined && (
-                              <>
-                                <span aria-hidden="true">·</span>
-                                <span className="inline-flex items-center gap-1 text-teal-700 dark:text-teal-400 font-medium">
-                                  <Timer className="w-3 h-3" />
-                                  <span>Apaga em {formatRemainingExpiry(msg.expiresAt, nowTick)}</span>
-                                </span>
-                              </>
-                            )}
+
                           </div>
                           {isPlainTextMessage && msg.plaintext.trim() && (
                             <button
