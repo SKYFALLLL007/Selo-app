@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   AudioWaveform,
@@ -6,6 +6,7 @@ import {
   Check,
   CheckCheck,
   CheckSquare,
+  ChevronDown,
   ChevronRight,
   Clock,
   Copy,
@@ -508,6 +509,11 @@ export default function App() {
   const threadScrollContainerRef = useRef<HTMLDivElement>(null);
   const threadContentRef = useRef<HTMLDivElement>(null);
   const shouldAutoScrollRef = useRef<boolean>(true);
+  const isUserInteractingScrollRef = useRef<boolean>(false);
+  const programmaticScrollLockUntilRef = useRef<number>(0);
+  const nextLocalSeqRef = useRef<number>(Date.now());
+  const [isThreadScrolledUp, setIsThreadScrolledUp] = useState(false);
+  const [newMessagesBelowCount, setNewMessagesBelowCount] = useState(0);
   const prevThreadMetaRef = useRef<{
     peerId: string | null;
     view: string;
@@ -1173,17 +1179,31 @@ export default function App() {
   const appendMessageIdempotent = useCallback((msg: ChatMessage, skipExpiry = false) => {
     const contact = contactsRef.current.find((c) => c.peerId === msg.contactPeerId);
     const disappearMs = contact?.disappearAfterMs;
-    const stampedMsg: ChatMessage =
+    const baseMsg: ChatMessage =
       !skipExpiry && disappearMs && disappearMs > 0 && msg.expiresAt === undefined
         ? { ...msg, expiresAt: msg.timestamp + disappearMs }
         : msg;
 
     setMessages((prev) => {
-      if (prev.some((m) => m.id === stampedMsg.id)) return prev;
-      return [...prev, stampedMsg];
+      if (prev.some((m) => m.id === baseMsg.id)) return prev;
+      let maxPeerSeq = nextLocalSeqRef.current;
+      for (let i = 0; i < prev.length; i += 1) {
+        const item = prev[i];
+        if (item.contactPeerId === baseMsg.contactPeerId) {
+          const seq = item.localSeq ?? item.timestamp;
+          if (seq > maxPeerSeq) maxPeerSeq = seq;
+        }
+      }
+      const nextSeq = baseMsg.localSeq ?? Math.max(Date.now(), maxPeerSeq + 1);
+      nextLocalSeqRef.current = nextSeq;
+      return [...prev, { ...baseMsg, localSeq: nextSeq }];
     });
     setContacts((prev) =>
-      prev.map((c) => (c.peerId === stampedMsg.contactPeerId ? { ...c, lastMessageAt: stampedMsg.timestamp } : c))
+      prev.map((c) =>
+        c.peerId === baseMsg.contactPeerId
+          ? { ...c, lastMessageAt: Math.max(c.lastMessageAt || 0, baseMsg.timestamp) }
+          : c
+      )
     );
   }, []);
 
@@ -3676,35 +3696,32 @@ export default function App() {
       selectedPeerId
         ? messages
             .filter((m) => m.contactPeerId === selectedPeerId)
-            .sort((a, b) => a.timestamp - b.timestamp)
+            .sort((a, b) => (a.localSeq ?? a.timestamp) - (b.localSeq ?? b.timestamp))
         : [],
     [messages, selectedPeerId]
   );
 
   const lastActiveMsgId = activeThread.length > 0 ? activeThread[activeThread.length - 1].id : null;
 
-  const scrollThreadToBottom = useCallback((behavior: ScrollBehavior = 'smooth') => {
-    window.requestAnimationFrame(() => {
-      window.requestAnimationFrame(() => {
-        const container = threadScrollContainerRef.current;
-        if (!container) return;
-        const targetTop = Math.max(0, container.scrollHeight - container.clientHeight);
-        if (behavior === 'smooth') {
-          container.scrollTo({ top: targetTop, behavior: 'smooth' });
-        } else {
-          container.scrollTop = targetTop;
-        }
-      });
-    });
+  const pinThreadToBottomNow = useCallback((smooth = false) => {
+    const container = threadScrollContainerRef.current;
+    if (!container) return;
+    const targetTop = Math.max(0, container.scrollHeight - container.clientHeight);
+    programmaticScrollLockUntilRef.current = Date.now() + (smooth ? 320 : 80);
+    if (smooth) {
+      container.scrollTo({ top: targetTop, behavior: 'smooth' });
+    } else {
+      container.scrollTop = targetTop;
+    }
   }, []);
 
   const handleThreadMediaLoaded = useCallback(() => {
-    if (shouldAutoScrollRef.current) {
-      scrollThreadToBottom('auto');
+    if (shouldAutoScrollRef.current && !isUserInteractingScrollRef.current) {
+      pinThreadToBottomNow(false);
     }
-  }, [scrollThreadToBottom]);
+  }, [pinThreadToBottomNow]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const isYoutubeCurrentlyOpen = selectedPeerId ? Boolean(youtubeOpenByPeer[selectedPeerId]) : false;
 
     if (activeView !== 'chats' || !selectedPeerId || isAppLocked) {
@@ -3724,8 +3741,9 @@ export default function App() {
       prev.peerId !== selectedPeerId ||
       prev.view !== 'chats' ||
       (prev.locked && !isAppLocked);
+    const addedCount = activeThread.length > prev.count ? activeThread.length - prev.count : 0;
     const hasNewMessage =
-      prev.lastId !== lastActiveMsgId || activeThread.length > prev.count;
+      prev.lastId !== lastActiveMsgId || addedCount > 0;
     const youtubeToggled = prev.youtubeOpen !== isYoutubeCurrentlyOpen;
 
     prevThreadMetaRef.current = {
@@ -3738,31 +3756,46 @@ export default function App() {
     };
 
     if (enteredChat) {
+      setNewMessagesBelowCount(0);
+      const container = threadScrollContainerRef.current;
+      const divider = unreadDividerRef.current;
+      if (container && divider) {
+        const dividerTop = Math.max(0, divider.offsetTop - 20);
+        const bottomTop = Math.max(0, container.scrollHeight - container.clientHeight);
+        if (bottomTop - dividerTop > 80) {
+          shouldAutoScrollRef.current = false;
+          setIsThreadScrolledUp(true);
+          programmaticScrollLockUntilRef.current = Date.now() + 80;
+          container.scrollTop = dividerTop;
+          return;
+        }
+      }
+      shouldAutoScrollRef.current = true;
+      setIsThreadScrolledUp(false);
+      pinThreadToBottomNow(false);
       window.requestAnimationFrame(() => {
-        window.requestAnimationFrame(() => {
-          const container = threadScrollContainerRef.current;
-          const divider = unreadDividerRef.current;
-          if (container && divider) {
-            const dividerTop = Math.max(0, divider.offsetTop - 20);
-            const bottomTop = Math.max(0, container.scrollHeight - container.clientHeight);
-            if (bottomTop - dividerTop > 80) {
-              shouldAutoScrollRef.current = false;
-              container.scrollTop = dividerTop;
-              return;
-            }
-          }
-          shouldAutoScrollRef.current = true;
-          scrollThreadToBottom('auto');
-        });
+        if (shouldAutoScrollRef.current && !isUserInteractingScrollRef.current) {
+          pinThreadToBottomNow(false);
+        }
       });
     } else if (hasNewMessage) {
       const lastMsg = activeThread[activeThread.length - 1];
-      if (lastMsg?.direction === 'outgoing' || shouldAutoScrollRef.current) {
+      if (lastMsg?.direction === 'outgoing' || (shouldAutoScrollRef.current && !isUserInteractingScrollRef.current)) {
         shouldAutoScrollRef.current = true;
-        scrollThreadToBottom('smooth');
+        setIsThreadScrolledUp(false);
+        setNewMessagesBelowCount(0);
+        pinThreadToBottomNow(false);
+        window.requestAnimationFrame(() => {
+          if (shouldAutoScrollRef.current && !isUserInteractingScrollRef.current) {
+            pinThreadToBottomNow(false);
+          }
+        });
+      } else {
+        setIsThreadScrolledUp(true);
+        setNewMessagesBelowCount((count) => count + Math.max(1, addedCount));
       }
-    } else if (youtubeToggled && shouldAutoScrollRef.current) {
-      scrollThreadToBottom('auto');
+    } else if (youtubeToggled && shouldAutoScrollRef.current && !isUserInteractingScrollRef.current) {
+      pinThreadToBottomNow(false);
     }
   }, [
     activeView,
@@ -3772,7 +3805,7 @@ export default function App() {
     activeThread.length,
     lastActiveMsgId,
     youtubeOpenByPeer,
-    scrollThreadToBottom,
+    pinThreadToBottomNow,
   ]);
 
   const hasActiveMessages = activeThread.length > 0;
@@ -3785,10 +3818,14 @@ export default function App() {
     if (!container && !content) return;
 
     const observer = new ResizeObserver(() => {
-      if (!shouldAutoScrollRef.current) return;
+      if (!shouldAutoScrollRef.current || isUserInteractingScrollRef.current) return;
       const el = threadScrollContainerRef.current;
       if (!el) return;
-      el.scrollTop = Math.max(0, el.scrollHeight - el.clientHeight);
+      const targetTop = Math.max(0, el.scrollHeight - el.clientHeight);
+      if (Math.abs(targetTop - el.scrollTop) > 2) {
+        programmaticScrollLockUntilRef.current = Date.now() + 80;
+        el.scrollTop = targetTop;
+      }
     });
     if (container) observer.observe(container);
     if (content) observer.observe(content);
@@ -7070,18 +7107,50 @@ export default function App() {
                 />
               )}
 
-              {/* Message Thread (Anchored at bottom like Telegram; older messages push upward) */}
+              {/* Message Thread (Anchored at bottom like WhatsApp/Telegram; older messages push upward) */}
+              <div className="relative flex-1 min-h-0 flex flex-col">
               <div
                 ref={threadScrollContainerRef}
+                onTouchStart={() => {
+                  isUserInteractingScrollRef.current = true;
+                  programmaticScrollLockUntilRef.current = 0;
+                }}
+                onTouchEnd={() => {
+                  isUserInteractingScrollRef.current = false;
+                }}
+                onTouchCancel={() => {
+                  isUserInteractingScrollRef.current = false;
+                }}
+                onPointerDown={() => {
+                  isUserInteractingScrollRef.current = true;
+                  programmaticScrollLockUntilRef.current = 0;
+                }}
+                onPointerUp={() => {
+                  isUserInteractingScrollRef.current = false;
+                }}
+                onPointerCancel={() => {
+                  isUserInteractingScrollRef.current = false;
+                }}
                 onScroll={(e) => {
+                  if (!isUserInteractingScrollRef.current && Date.now() < programmaticScrollLockUntilRef.current) {
+                    return;
+                  }
                   const el = e.currentTarget;
                   const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-                  shouldAutoScrollRef.current = distanceFromBottom < 180;
+                  const atBottom = distanceFromBottom <= 64;
+                  shouldAutoScrollRef.current = atBottom;
+                  if (atBottom) {
+                    setIsThreadScrolledUp(false);
+                    setNewMessagesBelowCount(0);
+                  } else if (distanceFromBottom > 120) {
+                    setIsThreadScrolledUp(true);
+                  }
                 }}
-                className="flex-1 min-h-0 overflow-y-auto flex flex-col px-2 py-2.5 sm:px-4 sm:py-4 overscroll-contain"
+                className="flex-1 min-h-0 selo-chat-scroll px-2 py-2.5 sm:px-4 sm:py-4"
               >
                 {activeThread.length === 0 ? (
-                  <div className="max-w-md mx-auto my-auto rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 text-center space-y-2">
+                  <div className="min-h-full w-full flex flex-col justify-center">
+                  <div className="max-w-md mx-auto rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 text-center space-y-2">
                     <Lock className="w-5 h-5 text-teal-700 dark:text-teal-400 mx-auto" />
                     <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                       Canal cifrado pronto com {activeContact.displayName}
@@ -7090,8 +7159,9 @@ export default function App() {
                       Escreva abaixo para enviar mensagens, arquivos ou fotos pela <strong>Rede Local</strong>, fazer chamadas de voz, assistir <strong>YouTube</strong> juntos ou gerar pacotes cifrados offline.
                     </p>
                   </div>
+                  </div>
                 ) : (
-                  <div ref={threadContentRef} className="mt-auto w-full flex flex-col gap-2.5">
+                  <div ref={threadContentRef} className="min-h-full w-full flex flex-col justify-end gap-2.5">
                   {activeThread.map((msg) => {
                     const isOutgoing = msg.direction === 'outgoing';
                     const attMime = (msg.attachment?.mimeType || '').split(';')[0].trim().toLowerCase();
@@ -7347,6 +7417,32 @@ export default function App() {
                   <div ref={threadEndRef} className="h-px shrink-0" aria-hidden="true" />
                   </div>
                 )}
+              </div>
+
+              {isThreadScrolledUp && activeThread.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    shouldAutoScrollRef.current = true;
+                    setIsThreadScrolledUp(false);
+                    setNewMessagesBelowCount(0);
+                    pinThreadToBottomNow(true);
+                  }}
+                  aria-label={
+                    newMessagesBelowCount > 0
+                      ? `Ir para ${newMessagesBelowCount} nova(s) mensagem(ns)`
+                      : 'Ir para o fim da conversa'
+                  }
+                  className="absolute right-3 bottom-3 sm:right-5 sm:bottom-4 z-20 inline-flex items-center gap-1.5 rounded-full border border-slate-200 dark:border-slate-700 bg-white/95 dark:bg-slate-800/95 backdrop-blur-xs shadow-lg px-2.5 py-2 text-slate-700 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-700 active:scale-95 transition-all cursor-pointer"
+                >
+                  {newMessagesBelowCount > 0 && (
+                    <span className="min-w-[20px] h-5 px-1.5 rounded-full bg-teal-700 text-white text-[11px] font-bold tabular-nums inline-flex items-center justify-center">
+                      {newMessagesBelowCount > 99 ? '99+' : newMessagesBelowCount}
+                    </span>
+                  )}
+                  <ChevronDown className="w-5 h-5" />
+                </button>
+              )}
               </div>
 
               {/* Message & Audio Composer (Always pinned at bottom below thread) */}

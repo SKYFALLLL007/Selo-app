@@ -45,4 +45,14 @@ html.selo-anti-screenshot .selo-protected-chat:focus-within {
   filter: blur(0px);
 }
 
+/* Native WhatsApp-like chat scroll: block layout avoids Chromium flex-col + mt-auto scroll freeze */
+.selo-chat-scroll {
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior-y: contain;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-y;
+  overflow-anchor: auto;
+}
+
 

@@ -109,6 +109,7 @@ export interface ChatMessage {
   direction: 'outgoing' | 'incoming';
   plaintext: string;
   timestamp: number;
+  localSeq?: number;
   transport: MessageTransport;
   status: MessageDeliveryStatus;
   rawPacket?: string;
