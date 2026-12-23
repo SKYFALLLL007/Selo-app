@@ -100,6 +100,16 @@ public class SeloNativeBridge {
     }
 
     @JavascriptInterface
+    public void notifyAppReady() {
+        try {
+            if (activity != null && !activity.isFinishing()) {
+                activity.dismissLaunchOverlay();
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    @JavascriptInterface
     public String getNotificationPermission() {
         try {
             if (Build.VERSION.SDK_INT >= 33) {

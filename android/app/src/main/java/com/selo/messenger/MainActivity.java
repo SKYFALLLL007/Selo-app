@@ -9,11 +9,18 @@ import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.util.TypedValue;
+import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowManager;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
 import androidx.core.graphics.Insets;
 import androidx.core.splashscreen.SplashScreen;
 import androidx.core.view.ViewCompat;
@@ -23,6 +30,11 @@ import androidx.core.view.WindowInsetsControllerCompat;
 import com.getcapacitor.BridgeActivity;
 
 public class MainActivity extends BridgeActivity {
+    private View launchOverlayView = null;
+    private volatile boolean launchOverlayDismissed = false;
+    private final Handler launchOverlayHandler = new Handler(Looper.getMainLooper());
+    private final Runnable launchOverlayFailsafe = this::dismissLaunchOverlay;
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         SplashScreen.installSplashScreen(this);
@@ -49,6 +61,81 @@ public class MainActivity extends BridgeActivity {
         }
 
         configureSystemBarInsets();
+        attachLaunchOverlay();
+    }
+
+    private void attachLaunchOverlay() {
+        try {
+            View content = findViewById(android.R.id.content);
+            if (!(content instanceof ViewGroup)) return;
+            ViewGroup contentGroup = (ViewGroup) content;
+
+            FrameLayout overlay = new FrameLayout(this);
+            overlay.setBackgroundColor(Color.parseColor("#F6F7F9"));
+            overlay.setClickable(true);
+            overlay.setFocusable(true);
+
+            int sizePx = Math.round(
+                TypedValue.applyDimension(
+                    TypedValue.COMPLEX_UNIT_DIP,
+                    288f,
+                    getResources().getDisplayMetrics()
+                )
+            );
+            ImageView logo = new ImageView(this);
+            logo.setImageResource(R.drawable.selo_splash_v31);
+            logo.setScaleType(ImageView.ScaleType.FIT_CENTER);
+
+            FrameLayout.LayoutParams logoParams = new FrameLayout.LayoutParams(
+                sizePx,
+                sizePx,
+                Gravity.CENTER
+            );
+            overlay.addView(logo, logoParams);
+
+            FrameLayout.LayoutParams overlayParams = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            );
+            contentGroup.addView(overlay, overlayParams);
+            this.launchOverlayView = overlay;
+            this.launchOverlayDismissed = false;
+            this.launchOverlayHandler.postDelayed(this.launchOverlayFailsafe, 2400L);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    public void dismissLaunchOverlay() {
+        if (this.launchOverlayDismissed) return;
+        this.launchOverlayDismissed = true;
+        this.launchOverlayHandler.removeCallbacks(this.launchOverlayFailsafe);
+        runOnUiThread(() -> {
+            View overlay = this.launchOverlayView;
+            if (overlay == null) return;
+            this.launchOverlayView = null;
+            try {
+                overlay
+                    .animate()
+                    .alpha(0f)
+                    .setDuration(150L)
+                    .withEndAction(() -> {
+                        try {
+                            if (overlay.getParent() instanceof ViewGroup) {
+                                ((ViewGroup) overlay.getParent()).removeView(overlay);
+                            }
+                        } catch (Throwable ignored) {
+                        }
+                    })
+                    .start();
+            } catch (Throwable ignored) {
+                try {
+                    if (overlay.getParent() instanceof ViewGroup) {
+                        ((ViewGroup) overlay.getParent()).removeView(overlay);
+                    }
+                } catch (Throwable ignored2) {
+                }
+            }
+        });
     }
 
     @SuppressWarnings("deprecation")

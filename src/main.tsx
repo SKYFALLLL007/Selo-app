@@ -99,6 +99,23 @@ async function bootstrap() {
     // Safe fallback so UI always renders
   }
   createRoot(document.getElementById('root')!).render(<App />);
+  try {
+    const bridge = (window as unknown as { SeloAndroid?: { notifyAppReady?: () => void } })
+      .SeloAndroid;
+    if (bridge && typeof bridge.notifyAppReady === 'function') {
+      requestAnimationFrame(() => {
+        setTimeout(() => {
+          try {
+            bridge.notifyAppReady?.();
+          } catch {
+            // Ignore bridge errors
+          }
+        }, 40);
+      });
+    }
+  } catch {
+    // Ignore outside Android APK
+  }
 }
 
 void bootstrap();
