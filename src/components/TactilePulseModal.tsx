@@ -2,6 +2,9 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   Eye,
+  EyeOff,
+  FolderOpen,
+  Image as ImageIcon,
   Mic,
   Play,
   RotateCcw,
@@ -15,11 +18,9 @@ import {
 import {
   compressImageForLiveFlash,
   hasTactileVibrationSupport,
-  loadRecipientSecretPhoto,
   normalizeTactilePattern,
   playBase64AudioClip,
   playTactilePulse,
-  saveRecipientSecretPhoto,
   summarizeTactilePattern,
   TACTILE_PRESETS,
   triggerSingleShortHaptic,
@@ -39,6 +40,8 @@ interface TactilePulseModalProps {
   contactName: string;
   relayConnected: boolean;
   sending: boolean;
+  receivePhotoBlocked?: boolean;
+  onToggleReceivePhotoBlocked?: () => void;
   onSendPulse: (payload: TactilePulseSendPayload) => Promise<boolean>;
   onRecipientPhotoChanged?: (photoB64: string) => void;
   onClose: () => void;
@@ -63,8 +66,9 @@ export const TactilePulseModal: React.FC<TactilePulseModalProps> = ({
   contactName,
   relayConnected,
   sending,
+  receivePhotoBlocked = false,
+  onToggleReceivePhotoBlocked,
   onSendPulse,
-  onRecipientPhotoChanged,
   onClose,
 }) => {
   const [patternMs, setPatternMs] = useState<number[]>([]);
@@ -78,16 +82,13 @@ export const TactilePulseModal: React.FC<TactilePulseModalProps> = ({
   const [clipSeconds, setClipSeconds] = useState(0);
   const [audioClip, setAudioClip] = useState<{ base64: string; mimeType: string; seconds: number } | null>(null);
 
-  // Live screen photo mode
-  const [photoMode, setPhotoMode] = useState<'none' | 'send-photo' | 'recipient-choice'>('none');
+  // Live screen photo send state
+  const [showSendPhotoPanel, setShowSendPhotoPanel] = useState(false);
   const [attachedPhoto, setAttachedPhoto] = useState<{
     base64: string;
     mimeType: string;
     dataUrl: string;
   } | null>(null);
-  const [, setRecipientSecretPhoto] = useState<string>(() =>
-    loadRecipientSecretPhoto()
-  );
 
   const pressStartAtRef = useRef<number | null>(null);
   const lastReleaseAtRef = useRef<number | null>(null);
@@ -98,7 +99,6 @@ export const TactilePulseModal: React.FC<TactilePulseModalProps> = ({
   const recordingStreamRef = useRef<MediaStream | null>(null);
   const clipTimerRef = useRef<number | null>(null);
   const sendPhotoInputRef = useRef<HTMLInputElement>(null);
-  const mySecretPhotoInputRef = useRef<HTMLInputElement>(null);
 
   const supportInfo = useMemo(() => hasTactileVibrationSupport(), []);
   const summary = useMemo(() => summarizeTactilePattern(patternMs), [patternMs]);
@@ -211,7 +211,7 @@ export const TactilePulseModal: React.FC<TactilePulseModalProps> = ({
     lastReleaseAtRef.current = null;
     setPatternMs([]);
     setAudioClip(null);
-    setPhotoMode('none');
+    setShowSendPhotoPanel(false);
     setAttachedPhoto(null);
   };
 
@@ -304,28 +304,17 @@ export const TactilePulseModal: React.FC<TactilePulseModalProps> = ({
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
+    if (file.type && !file.type.startsWith('image/')) {
+      setStatusFeedback('Selecione um arquivo de imagem válido.');
+      return;
+    }
     setStatusFeedback('');
     try {
       const compressed = await compressImageForLiveFlash(file);
       setAttachedPhoto(compressed);
-      setPhotoMode('send-photo');
+      setShowSendPhotoPanel(true);
     } catch (err) {
       setStatusFeedback(err instanceof Error ? err.message : 'Não foi possível preparar a foto.');
-    }
-  };
-
-  const handlePickMySecretPhoto = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-    setStatusFeedback('');
-    try {
-      const compressed = await compressImageForLiveFlash(file);
-      saveRecipientSecretPhoto(compressed.base64);
-      setRecipientSecretPhoto(compressed.base64);
-      onRecipientPhotoChanged?.(compressed.base64);
-    } catch (err) {
-      setStatusFeedback(err instanceof Error ? err.message : 'Não foi possível salvar a foto secreta.');
     }
   };
 
@@ -355,8 +344,7 @@ export const TactilePulseModal: React.FC<TactilePulseModalProps> = ({
   const hasContentToSend =
     patternMs.length > 0 ||
     audioClip !== null ||
-    (photoMode === 'send-photo' && attachedPhoto !== null) ||
-    photoMode === 'recipient-choice';
+    attachedPhoto !== null;
 
   const handleSubmit = async () => {
     if (!hasContentToSend || !relayConnected || sending) return;
@@ -365,10 +353,9 @@ export const TactilePulseModal: React.FC<TactilePulseModalProps> = ({
     const ok = await onSendPulse({
       patternMs: effectivePattern,
       ...(audioClip ? { audioB64: audioClip.base64, audioMime: audioClip.mimeType } : {}),
-      ...(photoMode === 'send-photo' && attachedPhoto
+      ...(attachedPhoto
         ? { photoB64: attachedPhoto.base64, photoMime: attachedPhoto.mimeType }
         : {}),
-      ...(photoMode === 'recipient-choice' ? { useRecipientPhoto: true } : {}),
     });
     if (ok) {
       onClose();
@@ -381,19 +368,19 @@ export const TactilePulseModal: React.FC<TactilePulseModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-3 sm:p-4"
+      className="fixed inset-0 z-50 h-dvh w-full flex flex-col bg-white dark:bg-slate-900 pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] overflow-hidden"
       role="dialog"
       aria-modal="true"
       aria-labelledby="tactile-pulse-title"
     >
-      <div className="w-full max-w-md max-h-[92dvh] overflow-y-auto rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-xl space-y-4">
-        <div className="flex items-start justify-between gap-3">
+      <div className="shrink-0 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 sm:px-6 py-3.5">
+        <div className="w-full max-w-2xl mx-auto flex items-start justify-between gap-3">
           <div className="min-w-0">
             <div className="flex items-center gap-2">
               <Waves className="w-5 h-5 text-teal-700 dark:text-teal-400 shrink-0" />
               <h3
                 id="tactile-pulse-title"
-                className="text-base font-semibold text-slate-900 dark:text-slate-100 truncate"
+                className="text-base sm:text-lg font-semibold text-slate-900 dark:text-slate-100 truncate"
               >
                 Pulso Tátil para {contactName}
               </h3>
@@ -405,12 +392,16 @@ export const TactilePulseModal: React.FC<TactilePulseModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="min-h-[44px] min-w-[44px] -mr-2 -mt-2 flex items-center justify-center rounded-xl text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
+            className="min-h-[44px] min-w-[44px] -mr-2 -mt-1 flex items-center justify-center rounded-xl text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
             aria-label="Fechar"
           >
-            <X className="w-4 h-4" />
+            <X className="w-5 h-5" />
           </button>
         </div>
+      </div>
+
+      <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-4">
+        <div className="w-full max-w-2xl mx-auto space-y-4">
 
         {/* Interactive Touch Pad */}
         <div className="space-y-2">
@@ -585,49 +576,108 @@ export const TactilePulseModal: React.FC<TactilePulseModalProps> = ({
             className="hidden"
             onChange={(e) => void handlePickSendPhoto(e)}
           />
-          <input
-            ref={mySecretPhotoInputRef}
-            type="file"
-            accept="image/*"
-            className="hidden"
-            onChange={(e) => void handlePickMySecretPhoto(e)}
-          />
-          <div className="grid grid-cols-2 gap-1.5">
+          <div className="grid grid-cols-2 gap-2">
             <button
               type="button"
               onClick={() => {
-                setPhotoMode('none');
-                setAttachedPhoto(null);
+                setShowSendPhotoPanel(true);
+                if (!attachedPhoto) {
+                  sendPhotoInputRef.current?.click();
+                }
               }}
-              className={`min-h-[38px] rounded-xl border px-2 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
-                photoMode === 'none'
+              className={`min-h-[40px] inline-flex items-center justify-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                showSendPhotoPanel || attachedPhoto !== null
                   ? 'border-teal-700 bg-teal-700 text-white'
-                  : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200'
+                  : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700'
               }`}
             >
-              Sem foto
+              <ImageIcon className="w-3.5 h-3.5 shrink-0" />
+              <span>Enviar Foto</span>
             </button>
             <button
               type="button"
-              onClick={() => {
-                setPhotoMode('recipient-choice');
-                setAttachedPhoto(null);
-              }}
-              className={`min-h-[38px] rounded-xl border px-2 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
-                photoMode === 'recipient-choice'
-                  ? 'border-teal-700 bg-teal-700 text-white'
-                  : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200'
+              aria-pressed={receivePhotoBlocked}
+              onClick={() => onToggleReceivePhotoBlocked?.()}
+              className={`min-h-[40px] inline-flex items-center justify-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                receivePhotoBlocked
+                  ? 'border-red-600 bg-red-600 text-white hover:bg-red-700'
+                  : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700'
               }`}
             >
-              Foto do contato
+              <EyeOff className="w-3.5 h-3.5 shrink-0" />
+              <span>Bloquear Foto</span>
             </button>
           </div>
 
-          {photoMode === 'recipient-choice' && (
-            <p className="text-[11px] text-teal-700 dark:text-teal-300">
-              Ao enviar, o contato receberá o pulso com a foto associada.
-            </p>
+          {(showSendPhotoPanel || attachedPhoto) && (
+            <div className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-2.5 space-y-2.5">
+              {attachedPhoto ? (
+                <div className="flex items-center gap-3">
+                  <img
+                    src={attachedPhoto.dataUrl}
+                    alt="Foto selecionada para o pulso tátil"
+                    className="h-14 w-14 rounded-lg object-cover border border-slate-200 dark:border-slate-700 shrink-0 bg-slate-100 dark:bg-slate-800"
+                  />
+                  <div className="min-w-0 flex-1 space-y-1.5">
+                    <p className="text-xs font-medium text-teal-700 dark:text-teal-300">
+                      Foto pronta para envio ao vivo (sem histórico)
+                    </p>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => sendPhotoInputRef.current?.click()}
+                        className="min-h-[34px] inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2.5 py-1 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 cursor-pointer"
+                      >
+                        <FolderOpen className="w-3.5 h-3.5" />
+                        <span>Trocar nos arquivos</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAttachedPhoto(null);
+                          setShowSendPhotoPanel(false);
+                        }}
+                        className="min-h-[34px] inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Remover</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => sendPhotoInputRef.current?.click()}
+                    className="min-h-[38px] flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg bg-teal-700 hover:bg-teal-800 px-3 py-1.5 text-xs font-medium text-white cursor-pointer whitespace-nowrap"
+                  >
+                    <FolderOpen className="w-3.5 h-3.5 shrink-0" />
+                    <span>Escolher foto nos arquivos</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowSendPhotoPanel(false)}
+                    className="min-h-[38px] rounded-lg border border-slate-200 dark:border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                  >
+                    Cancelar
+                  </button>
+                </div>
+              )}
+            </div>
           )}
+
+          <p
+            className={`text-[11px] leading-snug ${
+              receivePhotoBlocked
+                ? 'font-medium text-red-700 dark:text-red-300'
+                : 'text-slate-500 dark:text-slate-400'
+            }`}
+          >
+            {receivePhotoBlocked
+              ? 'Bloqueado: você não receberá fotos na tela pelo Pulso Tátil. Toque em Bloquear Foto para liberar.'
+              : 'Recebimento ativado: você aceita receber foto na tela pelo Pulso Tátil. Toque em Bloquear Foto para bloquear.'}
+          </p>
         </div>
 
         {/* Hardware & Fallback Note */}
@@ -655,9 +705,12 @@ export const TactilePulseModal: React.FC<TactilePulseModalProps> = ({
             Conecte-se à Rede Local para enviar pulsos em tempo real.
           </p>
         )}
+        </div>
+      </div>
 
-        {/* Actions */}
-        <div className="flex flex-wrap items-center gap-2 pt-1">
+      {/* Actions */}
+      <div className="shrink-0 border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 sm:px-6 py-3">
+        <div className="w-full max-w-2xl mx-auto flex flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={handleTestLocally}
@@ -714,46 +767,47 @@ export const TactileVisualIndicator: React.FC<TactileVisualIndicatorProps> = ({
   if (photoDataUrl) {
     return (
       <div
-        className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 backdrop-blur-sm p-4"
+        className="fixed inset-0 z-50 h-dvh w-full flex flex-col bg-slate-950 text-white pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] overflow-hidden"
         onClick={onDismiss}
         role="dialog"
         aria-modal="true"
       >
         <div
-          className="relative w-full max-w-sm rounded-2xl border border-teal-500/50 bg-slate-900 p-3 shadow-2xl space-y-2.5"
+          className="shrink-0 flex items-center justify-between gap-2 px-4 sm:px-6 py-3 border-b border-slate-800/80"
           onClick={(e) => e.stopPropagation()}
         >
-          <div className="flex items-center justify-between gap-2 px-1">
-            <div className="flex items-center gap-2 min-w-0">
-              <span
-                className={`h-7 w-7 rounded-full flex items-center justify-center shrink-0 transition-transform ${
-                  vibratingNow ? 'bg-teal-500 text-white scale-110' : 'bg-teal-900 text-teal-300'
-                }`}
-              >
-                <Waves className="w-4 h-4" />
-              </span>
-              <p className="text-xs font-semibold text-white truncate">
-                Flash ao vivo de {peerName}
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={onDismiss}
-              className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-xl text-slate-300 hover:bg-slate-800 cursor-pointer"
-              aria-label="Fechar foto ao vivo"
+          <div className="flex items-center gap-2 min-w-0">
+            <span
+              className={`h-8 w-8 rounded-full flex items-center justify-center shrink-0 transition-transform ${
+                vibratingNow ? 'bg-teal-500 text-white scale-110' : 'bg-teal-900 text-teal-300'
+              }`}
             >
-              <X className="w-4 h-4" />
-            </button>
+              <Waves className="w-4 h-4" />
+            </span>
+            <p className="text-sm font-semibold text-white truncate">
+              Flash ao vivo de {peerName}
+            </p>
           </div>
+          <button
+            type="button"
+            onClick={onDismiss}
+            className="min-h-[40px] px-3 inline-flex items-center justify-center gap-1.5 rounded-xl bg-teal-700 hover:bg-teal-800 text-xs font-medium text-white cursor-pointer shrink-0"
+            aria-label="Fechar foto ao vivo"
+          >
+            <X className="w-4 h-4" />
+            <span>Fechar</span>
+          </button>
+        </div>
+        <div className="flex-1 min-h-0 flex items-center justify-center p-2 sm:p-4 bg-black">
           <img
             src={photoDataUrl}
             alt={`Foto ao vivo de ${peerName}`}
-            className="w-full max-h-[65dvh] rounded-xl object-contain bg-black"
+            className="max-h-full max-w-full w-full h-full object-contain"
           />
-          <p className="text-center text-[11px] text-slate-400">
-            Apaga sozinha em instantes · zero histórico salvo
-          </p>
         </div>
+        <p className="shrink-0 py-2.5 px-4 text-center text-xs text-slate-400 bg-slate-950">
+          Apaga sozinha em instantes · zero histórico salvo
+        </p>
       </div>
     );
   }

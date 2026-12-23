@@ -8613,6 +8613,13 @@ export default function App() {
           contactName={tactileModalTargetNames}
           relayConnected={connectionState === 'connected'}
           sending={sendingTactile}
+          receivePhotoBlocked={appearance.backgroundLivePhoto === 'off'}
+          onToggleReceivePhotoBlocked={() =>
+            setAppearance((prev) => ({
+              ...prev,
+              backgroundLivePhoto: prev.backgroundLivePhoto === 'off' ? 'always' : 'off',
+            }))
+          }
           onSendPulse={handleSendTactilePulse}
           onRecipientPhotoChanged={setRecipientSecretPhoto}
           onClose={() => setShowTactileModal(false)}
