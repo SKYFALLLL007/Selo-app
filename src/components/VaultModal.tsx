@@ -45,21 +45,66 @@ interface VaultModalProps {
   initialTab?: 'export' | 'import';
 }
 
-function getPasswordStrength(pass: string): { label: string; score: number; color: string } {
+function getPasswordStrength(pass: string): { label: string; score: number; color: string; tip?: string } {
   if (!pass) return { label: '', score: 0, color: 'bg-slate-200 dark:bg-slate-700' };
-  let score = 0;
-  if (pass.length >= ZK_MIN_PASSWORD_LENGTH) score += 1;
-  if (pass.length >= 14) score += 1;
-  if (/[A-Z]/.test(pass) && /[a-z]/.test(pass)) score += 1;
-  if (/\d/.test(pass)) score += 1;
-  if (/[^A-Za-z0-9]/.test(pass)) score += 1;
+
+  let pool = 0;
+  if (/[a-z]/.test(pass)) pool += 26;
+  if (/[A-Z]/.test(pass)) pool += 26;
+  if (/\d/.test(pass)) pool += 10;
+  if (/[^a-zA-Z0-9]/.test(pass)) pool += 33;
+
+  const words = pass.trim().split(/[\s\-._]+/);
+  const isPassphrase = words.length >= 4 && words.every((w) => w.length >= 3);
+
+  const entropyBits = isPassphrase
+    ? Math.round(words.length * 13)
+    : pool > 0
+    ? Math.round(pass.length * (Math.log(pool) / Math.LN2))
+    : 0;
 
   if (pass.length < ZK_MIN_PASSWORD_LENGTH) {
-    return { label: `Curta (mín. ${ZK_MIN_PASSWORD_LENGTH} caracteres)`, score: 1, color: 'bg-red-500' };
+    return {
+      label: `Curta (${pass.length}/${ZK_MIN_PASSWORD_LENGTH} caracteres mínimos)`,
+      score: 1,
+      color: 'bg-red-500',
+      tip: `Use no mínimo ${ZK_MIN_PASSWORD_LENGTH} caracteres para proteger seu cofre.`,
+    };
   }
-  if (score <= 2) return { label: 'Razoável — adicione números ou símbolos', score: 2, color: 'bg-amber-500' };
-  if (score <= 3) return { label: 'Boa', score: 3, color: 'bg-teal-500' };
-  return { label: 'Muito forte', score: 4, color: 'bg-emerald-600' };
+
+  if (isPassphrase || entropyBits >= 75) {
+    return {
+      label: `Excelente · Frase-senha de alta entropia (~${entropyBits} bits)`,
+      score: 4,
+      color: 'bg-emerald-600',
+      tip: 'Proteção máxima contra tentativas de adivinhar ou ataque de força bruta.',
+    };
+  }
+
+  if (entropyBits >= 55) {
+    return {
+      label: `Muito forte (~${entropyBits} bits)`,
+      score: 4,
+      color: 'bg-emerald-500',
+      tip: 'Excelente proteção combinada aos 600.000 ciclos PBKDF2.',
+    };
+  }
+
+  if (entropyBits >= 40) {
+    return {
+      label: `Boa (~${entropyBits} bits)`,
+      score: 3,
+      color: 'bg-teal-500',
+      tip: 'Boa segurança. Para nível máximo, adicione mais palavras ou símbolos.',
+    };
+  }
+
+  return {
+    label: `Razoável (~${entropyBits} bits) — use palavras mais longas ou símbolos`,
+    score: 2,
+    color: 'bg-amber-500',
+    tip: 'Dica: juntar 4 ou mais palavras separadas cria uma frase-senha mais forte e fácil de lembrar.',
+  };
 }
 
 export const VaultModal: React.FC<VaultModalProps> = ({
@@ -85,6 +130,7 @@ export const VaultModal: React.FC<VaultModalProps> = ({
   const [zkSaving, setZkSaving] = useState(false);
   const [zkSaveError, setZkSaveError] = useState('');
   const [zkSaveSuccess, setZkSaveSuccess] = useState('');
+  const [maxStealthMode, setMaxStealthMode] = useState(false);
 
   // Cloud ZK Delete states
   const [showDeleteForm, setShowDeleteForm] = useState(false);
@@ -161,19 +207,27 @@ export const VaultModal: React.FC<VaultModalProps> = ({
     setZkSaving(true);
     try {
       const res = await saveZkVaultToCloud(payload, zkSaveName, zkSavePass);
-      const nextCreds = {
-        profileName: zkSaveName.trim(),
-        passphrase: zkSavePass,
-        enabled: true,
-        updatedAt: res.updatedAt,
-        pendingSync: false,
-      };
-      saveAutoVaultCredentials(nextCreds);
-      setAutoCreds(nextCreds);
       const kb = Math.max(1, Math.round(res.size / 1024));
-      setZkSaveSuccess(
-        `Cofre salvo (${kb} KB) e backup automático ativado. Contatos aceitos serão preservados se você reinstalar o app.`
-      );
+      if (maxStealthMode) {
+        clearAutoVaultCredentials();
+        setAutoCreds(null);
+        setZkSaveSuccess(
+          `Cofre salvo na nuvem (${kb} KB · 600.000 ciclos PBKDF2). Modo Sigilo Máximo ativo: nenhuma credencial ou senha ficou salva neste aparelho.`
+        );
+      } else {
+        const nextCreds = {
+          profileName: zkSaveName.trim(),
+          passphrase: zkSavePass,
+          enabled: true,
+          updatedAt: res.updatedAt,
+          pendingSync: false,
+        };
+        saveAutoVaultCredentials(nextCreds);
+        setAutoCreds(nextCreds);
+        setZkSaveSuccess(
+          `Cofre salvo (${kb} KB · 600.000 ciclos PBKDF2) e backup automático ativado. Contatos aceitos serão preservados se você reinstalar o app.`
+        );
+      }
       setZkSavePass('');
       setZkSaveConfirmPass('');
     } catch (err) {
@@ -398,7 +452,7 @@ export const VaultModal: React.FC<VaultModalProps> = ({
                     <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
                       Tudo é trancado no seu aparelho antes de enviar com{' '}
                       <strong className="text-teal-700 dark:text-teal-400">
-                        AES-256-GCM + PBKDF2 (310.000 ciclos)
+                        AES-256-GCM + PBKDF2 (600.000 ciclos)
                       </strong>
                       . Nem o servidor sabe seu nome de perfil ou senha.
                     </p>
@@ -406,26 +460,41 @@ export const VaultModal: React.FC<VaultModalProps> = ({
                 </div>
 
                 {autoCreds ? (
-                  <div className="rounded-xl border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/70 dark:bg-emerald-950/30 p-3 text-xs text-emerald-800 dark:text-emerald-300 flex items-start justify-between gap-2.5">
-                    <div className="flex items-start gap-2 min-w-0">
-                      <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-600" />
-                      <div className="min-w-0">
-                        <p className="font-semibold">Backup automático ativo ({autoCreds.profileName})</p>
-                        <p className="opacity-90 mt-0.5">
-                          Seus contatos aceitos e bloqueios são sincronizados automaticamente na nuvem cifrada.
-                        </p>
+                  <div className="rounded-xl border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/70 dark:bg-emerald-950/30 p-3 text-xs text-emerald-800 dark:text-emerald-300 space-y-2">
+                    <div className="flex items-start justify-between gap-2.5">
+                      <div className="flex items-start gap-2 min-w-0">
+                        <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-600" />
+                        <div className="min-w-0">
+                          <p className="font-semibold">Backup automático ativo ({autoCreds.profileName})</p>
+                          <p className="opacity-90 mt-0.5">
+                            Seus contatos aceitos e bloqueios são sincronizados automaticamente na nuvem cifrada (600.000 ciclos).
+                          </p>
+                        </div>
                       </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          clearAutoVaultCredentials();
+                          setAutoCreds(null);
+                        }}
+                        className="shrink-0 text-[11px] font-semibold text-slate-500 hover:text-red-600 dark:hover:text-red-400 cursor-pointer"
+                      >
+                        Desativar
+                      </button>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        clearAutoVaultCredentials();
-                        setAutoCreds(null);
-                      }}
-                      className="shrink-0 text-[11px] font-semibold underline hover:opacity-80 cursor-pointer"
-                    >
-                      Desativar
-                    </button>
+                    <div className="pt-2 border-t border-emerald-200/60 dark:border-emerald-900/40 flex items-center justify-between">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          clearAutoVaultCredentials();
+                          setAutoCreds(null);
+                          setZkSaveSuccess('Modo Sigilo Máximo ativado: credenciais esquecidas deste aparelho. Seu cofre continua salvo na nuvem.');
+                        }}
+                        className="text-[11px] font-semibold text-emerald-800 dark:text-emerald-200 underline hover:opacity-80 cursor-pointer"
+                      >
+                        Ativar Modo Sigilo Máximo (esquecer credenciais locais)
+                      </button>
+                    </div>
                   </div>
                 ) : (
                   <div className="rounded-xl border border-amber-200 dark:border-amber-900/60 bg-amber-50/70 dark:bg-amber-950/30 p-3 text-xs text-amber-800 dark:text-amber-300 flex items-start gap-2">
@@ -482,6 +551,11 @@ export const VaultModal: React.FC<VaultModalProps> = ({
                         <p className="text-xs text-slate-500 dark:text-slate-400">
                           {zkStrength.label}
                         </p>
+                        {zkStrength.tip && (
+                          <p className="text-[11px] text-teal-700 dark:text-teal-400 leading-tight">
+                            {zkStrength.tip}
+                          </p>
+                        )}
                       </div>
                     )}
                   </div>
@@ -499,6 +573,27 @@ export const VaultModal: React.FC<VaultModalProps> = ({
                       required
                       className="w-full h-11 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3.5 text-base text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:bg-white dark:focus:bg-slate-950"
                     />
+                  </div>
+
+                  <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-3 space-y-1.5">
+                    <label className="flex items-start gap-2.5 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={maxStealthMode}
+                        onChange={(e) => setMaxStealthMode(e.target.checked)}
+                        className="mt-0.5 h-4 w-4 rounded border-slate-300 text-teal-600 focus:ring-teal-500"
+                      />
+                      <div className="min-w-0">
+                        <span className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                          Modo Sigilo Máximo (não salvar senha no aparelho)
+                        </span>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                          {maxStealthMode
+                            ? 'Ativo: o cofre é salvo na nuvem com 600.000 ciclos PBKDF2, mas NENHUMA credencial fica armazenada no celular. Para restaurar no futuro, digite a senha manualmente.'
+                            : 'Padrão: mantém a credencial protegida no cofre do aparelho para sincronizar contatos e bloqueios automaticamente.'}
+                        </p>
+                      </div>
+                    </label>
                   </div>
 
                   {zkSaveError && (
@@ -596,7 +691,7 @@ export const VaultModal: React.FC<VaultModalProps> = ({
                       Arquivo Local .selo (100% Offline)
                     </h3>
                     <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-                      Salve uma cópia cifrada diretamente no seu aparelho, cartão ou armazenamento externo sem usar nenhum servidor.
+                      Salve uma cópia cifrada com <strong className="text-teal-700 dark:text-teal-400">PBKDF2 (600.000 ciclos) + AES-256-GCM</strong> diretamente no seu aparelho, cartão ou armazenamento externo sem usar nenhum servidor.
                     </p>
                   </div>
                 </div>

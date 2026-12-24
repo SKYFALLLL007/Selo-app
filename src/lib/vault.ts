@@ -23,10 +23,16 @@ const decoder = new TextDecoder();
 
 // 5-byte magic header: SELOV (Selo Vault)
 const VAULT_MAGIC = [0x53, 0x45, 0x4c, 0x4f, 0x56];
-const VAULT_VERSION = 0x01;
-const PBKDF2_ITERATIONS = 150_000;
+const VAULT_VERSION_V1 = 0x01;
+const VAULT_VERSION_V2 = 0x02;
+const LOCAL_PBKDF2_ITERATIONS_V1 = 150_000;
+const LOCAL_PBKDF2_ITERATIONS_V2 = 600_000;
 
-async function deriveAesKey(passphrase: string, salt: Uint8Array): Promise<CryptoKey> {
+async function deriveAesKey(
+  passphrase: string,
+  salt: Uint8Array,
+  iterations = LOCAL_PBKDF2_ITERATIONS_V2
+): Promise<CryptoKey> {
   const baseKey = await crypto.subtle.importKey(
     'raw',
     encoder.encode(passphrase) as unknown as BufferSource,
@@ -39,7 +45,7 @@ async function deriveAesKey(passphrase: string, salt: Uint8Array): Promise<Crypt
     {
       name: 'PBKDF2',
       salt: salt as unknown as BufferSource,
-      iterations: PBKDF2_ITERATIONS,
+      iterations,
       hash: 'SHA-256',
     },
     baseKey,
@@ -60,7 +66,7 @@ export async function createEncryptedVault(
 
   const salt = crypto.getRandomValues(new Uint8Array(16));
   const iv = crypto.getRandomValues(new Uint8Array(12));
-  const key = await deriveAesKey(cleanPass, salt);
+  const key = await deriveAesKey(cleanPass, salt, LOCAL_PBKDF2_ITERATIONS_V2);
 
   const jsonBytes = encoder.encode(JSON.stringify(payload));
   const ciphertextBuffer = await crypto.subtle.encrypt(
@@ -73,7 +79,7 @@ export async function createEncryptedVault(
   const out = new Uint8Array(6 + salt.length + iv.length + cipherBytes.length);
 
   out.set(VAULT_MAGIC, 0);
-  out[5] = VAULT_VERSION;
+  out[5] = VAULT_VERSION_V2;
   out.set(salt, 6);
   out.set(iv, 6 + salt.length);
   out.set(cipherBytes, 6 + salt.length + iv.length);
@@ -83,7 +89,7 @@ export async function createEncryptedVault(
     trace: 'core-vault',
     traceDirection: 'forward',
     direction: 'internal',
-    label: 'Backup .selo cifrado (PBKDF2 + AES-GCM)',
+    label: 'Backup .selo cifrado (PBKDF2 600k + AES-GCM)',
     bytes: out.byteLength,
     status: 'active',
   });
@@ -105,10 +111,12 @@ export async function decryptEncryptedVault(
     throw new Error('Arquivo de cofre inválido ou corrompido.');
   }
 
-  const isMagic =
-    VAULT_MAGIC.every((b, idx) => fileBytes[idx] === b) && fileBytes[5] === VAULT_VERSION;
+  const isMagicPrefix = VAULT_MAGIC.every((b, idx) => fileBytes[idx] === b);
+  const version = fileBytes[5];
+  const isV1 = version === VAULT_VERSION_V1;
+  const isV2 = version === VAULT_VERSION_V2;
 
-  if (!isMagic) {
+  if (!isMagicPrefix || (!isV1 && !isV2)) {
     throw new Error('Este arquivo não é um cofre válido do Selo (.selo).');
   }
 
@@ -116,9 +124,10 @@ export async function decryptEncryptedVault(
   const iv = fileBytes.subarray(22, 34);
   const cipherBytes = fileBytes.subarray(34);
 
+  const iterations = isV2 ? LOCAL_PBKDF2_ITERATIONS_V2 : LOCAL_PBKDF2_ITERATIONS_V1;
   let key: CryptoKey;
   try {
-    key = await deriveAesKey(cleanPass, salt);
+    key = await deriveAesKey(cleanPass, salt, iterations);
   } catch {
     throw new Error('Falha ao processar senha do cofre.');
   }
@@ -344,7 +353,8 @@ export async function shareVaultFile(blob: Blob, alias: string): Promise<boolean
 /* -------------------------------------------------------------------------- */
 
 const ZK_VAULT_DOMAIN = 'selo-zk-vault-v1';
-const ZK_PBKDF2_ITERATIONS = 310_000;
+export const ZK_PBKDF2_ITERATIONS = 600_000;
+export const ZK_PBKDF2_ITERATIONS_LEGACY = 310_000;
 export const ZK_MIN_PASSWORD_LENGTH = 10;
 export const AUTO_VAULT_CREDS_KEY = 'selo_auto_vault_creds_v1';
 export const AUTO_VAULT_CHANGED_EVENT = 'selo:auto-vault-changed';
@@ -484,7 +494,11 @@ interface DerivedZkKeys {
   encKey: CryptoKey;
 }
 
-async function deriveZkVaultKeys(profileName: string, passphrase: string): Promise<DerivedZkKeys> {
+async function deriveZkVaultKeys(
+  profileName: string,
+  passphrase: string,
+  iterations = ZK_PBKDF2_ITERATIONS
+): Promise<DerivedZkKeys> {
   const normalizedName = normalizeZkProfileName(profileName);
   if (normalizedName.length < 2) {
     throw new Error('Informe o nome do perfil (mínimo 2 caracteres).');
@@ -507,7 +521,7 @@ async function deriveZkVaultKeys(profileName: string, passphrase: string): Promi
     {
       name: 'PBKDF2',
       salt: salt as unknown as BufferSource,
-      iterations: ZK_PBKDF2_ITERATIONS,
+      iterations,
       hash: 'SHA-256',
     },
     baseKey,
@@ -611,11 +625,8 @@ export async function saveZkVaultToCloud(
   };
 }
 
-export async function fetchAndDecryptZkVault(
-  profileName: string,
-  passphrase: string
-): Promise<SeloVaultPayload> {
-  const { vaultId, encKey } = await deriveZkVaultKeys(profileName, passphrase);
+async function fetchAndDecryptWithKeys(keys: DerivedZkKeys): Promise<SeloVaultPayload> {
+  const { vaultId, encKey } = keys;
 
   const res = await fetch(buildApiUrl('/api/vault/zk/get'), {
     method: 'POST',
@@ -700,23 +711,52 @@ export async function fetchAndDecryptZkVault(
   return parsed as SeloVaultPayload;
 }
 
+export async function fetchAndDecryptZkVault(
+  profileName: string,
+  passphrase: string
+): Promise<SeloVaultPayload> {
+  try {
+    // 1. Tenta derivação moderna com 600.000 ciclos PBKDF2
+    const keys600k = await deriveZkVaultKeys(profileName, passphrase, ZK_PBKDF2_ITERATIONS);
+    return await fetchAndDecryptWithKeys(keys600k);
+  } catch (err600k) {
+    if (err600k instanceof Error && err600k.message.includes('Muitas tentativas')) {
+      throw err600k;
+    }
+    try {
+      // 2. Fallback transparente para cofre existente com 310.000 ciclos PBKDF2
+      const keys310k = await deriveZkVaultKeys(profileName, passphrase, ZK_PBKDF2_ITERATIONS_LEGACY);
+      return await fetchAndDecryptWithKeys(keys310k);
+    } catch {
+      throw err600k;
+    }
+  }
+}
+
 export async function deleteZkVaultFromCloud(
   profileName: string,
   passphrase: string
 ): Promise<void> {
-  const { vaultId, authToken } = await deriveZkVaultKeys(profileName, passphrase);
+  const keys600k = await deriveZkVaultKeys(profileName, passphrase, ZK_PBKDF2_ITERATIONS);
+  const keys310k = await deriveZkVaultKeys(profileName, passphrase, ZK_PBKDF2_ITERATIONS_LEGACY);
 
-  const res = await fetch(buildApiUrl('/api/vault/zk'), {
+  const res600 = await fetch(buildApiUrl('/api/vault/zk'), {
     method: 'DELETE',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ vaultId, authToken }),
+    body: JSON.stringify({ vaultId: keys600k.vaultId, authToken: keys600k.authToken }),
   });
 
-  if (res.status === 429) {
+  const res310 = await fetch(buildApiUrl('/api/vault/zk'), {
+    method: 'DELETE',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ vaultId: keys310k.vaultId, authToken: keys310k.authToken }),
+  });
+
+  if (res600.status === 429 || res310.status === 429) {
     throw new Error('Muitas tentativas seguidas. Aguarde um minuto e tente novamente.');
   }
-  const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
-  if (!res.ok || !data.ok) {
-    throw new Error(data.error || 'Não foi possível localizar ou apagar o cofre com esses dados.');
+  const ok = res600.ok || res310.ok;
+  if (!ok) {
+    throw new Error('Não foi possível localizar ou apagar o cofre com esses dados.');
   }
 }

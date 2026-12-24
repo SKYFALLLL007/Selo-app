@@ -44,6 +44,29 @@ public final class SeloSecureStorage {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
                 return null;
             }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                try {
+                    KeyGenerator kgStrongBox = KeyGenerator.getInstance(
+                        KeyProperties.KEY_ALGORITHM_AES,
+                        ANDROID_KEYSTORE
+                    );
+                    KeyGenParameterSpec.Builder sbBuilder = new KeyGenParameterSpec.Builder(
+                        KEY_ALIAS,
+                        KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT
+                    )
+                        .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                        .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                        .setKeySize(256)
+                        .setRandomizedEncryptionRequired(true)
+                        .setIsStrongBoxBacked(true);
+
+                    kgStrongBox.init(sbBuilder.build());
+                    return kgStrongBox.generateKey();
+                } catch (Throwable ignoredStrongBox) {
+                    // StrongBox não suportado neste aparelho; prossegue para o AndroidKeyStore TEE padrão abaixo
+                }
+            }
+
             KeyGenerator kg = KeyGenerator.getInstance(
                 KeyProperties.KEY_ALGORITHM_AES,
                 ANDROID_KEYSTORE

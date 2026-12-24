@@ -1,3 +1,5 @@
+import { getSecureItem, removeSecureItem, setSecureItem } from './secureLocalStore';
+
 export type PinAutoLockMinutes = 0 | 1 | 5 | -1; // 0 = immediate on background, -1 = manual only
 
 export interface PinLockConfig {
@@ -12,12 +14,14 @@ export interface PinLockConfig {
   failedAttempts?: number;
   lockedUntil?: number;
   wipeOnMaxAttempts?: boolean;
+  iterations?: number;
 }
 
 export const PIN_MAX_FAILED_BEFORE_WIPE = 10;
 
 const PIN_LOCK_KEY = 'selo_pin_lock_v1';
-const PBKDF2_ITERATIONS = 100_000;
+export const PIN_PBKDF2_ITERATIONS_V2 = 600_000;
+export const PIN_PBKDF2_ITERATIONS_LEGACY = 100_000;
 
 export function getPinLockoutDelayMs(failedAttempts: number): number {
   if (failedAttempts < 5) return 0;
@@ -55,7 +59,11 @@ function constantTimeEqual(a: Uint8Array, b: Uint8Array): boolean {
   return diff === 0;
 }
 
-async function derivePinHash(pin: string, salt: Uint8Array): Promise<Uint8Array> {
+async function derivePinHash(
+  pin: string,
+  salt: Uint8Array,
+  iterations = PIN_PBKDF2_ITERATIONS_V2
+): Promise<Uint8Array> {
   const encoded = new TextEncoder().encode(pin);
   const baseKey = await crypto.subtle.importKey('raw', encoded, 'PBKDF2', false, ['deriveBits']);
   const bits = await crypto.subtle.deriveBits(
@@ -63,12 +71,21 @@ async function derivePinHash(pin: string, salt: Uint8Array): Promise<Uint8Array>
       name: 'PBKDF2',
       hash: 'SHA-256',
       salt: new Uint8Array(salt),
-      iterations: PBKDF2_ITERATIONS,
+      iterations,
     },
     baseKey,
     256
   );
   return new Uint8Array(bits);
+}
+
+function persistPinLockConfig(cfg: PinLockConfig): void {
+  const serialized = JSON.stringify(cfg);
+  try {
+    setSecureItem(PIN_LOCK_KEY, serialized);
+  } catch {
+    // Ignore
+  }
 }
 
 export function isValidPinFormat(pin: string): boolean {
@@ -77,7 +94,9 @@ export function isValidPinFormat(pin: string): boolean {
 
 export function loadPinLockConfig(): PinLockConfig | null {
   try {
-    const raw = localStorage.getItem(PIN_LOCK_KEY);
+    const raw =
+      getSecureItem(PIN_LOCK_KEY) ||
+      (typeof window !== 'undefined' ? window.localStorage?.getItem(PIN_LOCK_KEY) : null);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<PinLockConfig>;
     if (
@@ -115,6 +134,7 @@ export function loadPinLockConfig(): PinLockConfig | null {
       failedAttempts,
       lockedUntil,
       wipeOnMaxAttempts: Boolean(parsed.wipeOnMaxAttempts),
+      iterations: typeof parsed.iterations === 'number' ? parsed.iterations : undefined,
       ...(hasDuress
         ? {
             duressEnabled: true,
@@ -166,7 +186,7 @@ export function recordPinFailure(): {
     lockedUntil,
     updatedAt: Date.now(),
   };
-  localStorage.setItem(PIN_LOCK_KEY, JSON.stringify(next));
+  persistPinLockConfig(next);
   return { failedAttempts: nextFails, lockedUntil, shouldWipe };
 }
 
@@ -180,7 +200,7 @@ export function resetPinFailures(): void {
     lockedUntil: 0,
     updatedAt: Date.now(),
   };
-  localStorage.setItem(PIN_LOCK_KEY, JSON.stringify(next));
+  persistPinLockConfig(next);
 }
 
 export function updatePinWipeOnMaxAttempts(enabled: boolean): PinLockConfig | null {
@@ -191,7 +211,7 @@ export function updatePinWipeOnMaxAttempts(enabled: boolean): PinLockConfig | nu
     wipeOnMaxAttempts: enabled,
     updatedAt: Date.now(),
   };
-  localStorage.setItem(PIN_LOCK_KEY, JSON.stringify(next));
+  persistPinLockConfig(next);
   return next;
 }
 
@@ -203,16 +223,47 @@ export async function verifyPinOutcome(pin: string): Promise<'real' | 'duress' |
   try {
     const salt = b64ToBytes(cfg.saltB64);
     const expected = b64ToBytes(cfg.hashB64);
-    const candidate = await derivePinHash(pin, salt);
+    const targetIterations = cfg.iterations || PIN_PBKDF2_ITERATIONS_V2;
+
+    const candidate = await derivePinHash(pin, salt, targetIterations);
     if (constantTimeEqual(expected, candidate)) {
       return 'real';
     }
+
+    // Se o PIN legado de 100k ciclos foi configurado sem tag explícita de iterações:
+    if (!cfg.iterations) {
+      const legacyCandidate = await derivePinHash(pin, salt, PIN_PBKDF2_ITERATIONS_LEGACY);
+      if (constantTimeEqual(expected, legacyCandidate)) {
+        // Atualiza transparentemente para o padrão de 600.000 ciclos PBKDF2
+        void (async () => {
+          try {
+            const upgradedHash = await derivePinHash(pin, salt, PIN_PBKDF2_ITERATIONS_V2);
+            persistPinLockConfig({
+              ...cfg,
+              hashB64: bytesToB64(upgradedHash),
+              iterations: PIN_PBKDF2_ITERATIONS_V2,
+              updatedAt: Date.now(),
+            });
+          } catch {
+            // Ignora falha silenciosa de atualização em background
+          }
+        })();
+        return 'real';
+      }
+    }
+
     if (cfg.duressEnabled && cfg.duressSaltB64 && cfg.duressHashB64) {
       const dSalt = b64ToBytes(cfg.duressSaltB64);
       const dExpected = b64ToBytes(cfg.duressHashB64);
-      const dCandidate = await derivePinHash(pin, dSalt);
+      const dCandidate = await derivePinHash(pin, dSalt, targetIterations);
       if (constantTimeEqual(dExpected, dCandidate)) {
         return 'duress';
+      }
+      if (!cfg.iterations) {
+        const dLegacy = await derivePinHash(pin, dSalt, PIN_PBKDF2_ITERATIONS_LEGACY);
+        if (constantTimeEqual(dExpected, dLegacy)) {
+          return 'duress';
+        }
       }
     }
     return 'invalid';
@@ -232,13 +283,17 @@ export async function setupPinLock(
   if (existing?.duressEnabled && existing.duressSaltB64 && existing.duressHashB64) {
     const dSalt = b64ToBytes(existing.duressSaltB64);
     const dExpected = b64ToBytes(existing.duressHashB64);
-    const dCandidate = await derivePinHash(pin, dSalt);
+    const dCandidate = await derivePinHash(
+      pin,
+      dSalt,
+      existing.iterations || PIN_PBKDF2_ITERATIONS_V2
+    );
     if (constantTimeEqual(dExpected, dCandidate)) {
       throw new Error('O PIN principal não pode ser igual ao PIN de coação.');
     }
   }
   const salt = crypto.getRandomValues(new Uint8Array(16));
-  const hash = await derivePinHash(pin, salt);
+  const hash = await derivePinHash(pin, salt, PIN_PBKDF2_ITERATIONS_V2);
   const cfg: PinLockConfig = {
     enabled: true,
     saltB64: bytesToB64(salt),
@@ -248,6 +303,7 @@ export async function setupPinLock(
     failedAttempts: 0,
     lockedUntil: 0,
     wipeOnMaxAttempts: Boolean(existing?.wipeOnMaxAttempts),
+    iterations: PIN_PBKDF2_ITERATIONS_V2,
     ...(existing?.duressEnabled && existing.duressSaltB64 && existing.duressHashB64
       ? {
           duressEnabled: true,
@@ -256,7 +312,7 @@ export async function setupPinLock(
         }
       : {}),
   };
-  localStorage.setItem(PIN_LOCK_KEY, JSON.stringify(cfg));
+  persistPinLockConfig(cfg);
   return cfg;
 }
 
@@ -280,15 +336,16 @@ export async function setupDuressPin(duressPin: string, realPin: string): Promis
     throw new Error('O PIN de coação deve ser diferente do PIN principal.');
   }
   const salt = crypto.getRandomValues(new Uint8Array(16));
-  const hash = await derivePinHash(duressPin, salt);
+  const hash = await derivePinHash(duressPin, salt, PIN_PBKDF2_ITERATIONS_V2);
   const next: PinLockConfig = {
     ...cfg,
     duressEnabled: true,
     duressSaltB64: bytesToB64(salt),
     duressHashB64: bytesToB64(hash),
+    iterations: PIN_PBKDF2_ITERATIONS_V2,
     updatedAt: Date.now(),
   };
-  localStorage.setItem(PIN_LOCK_KEY, JSON.stringify(next));
+  persistPinLockConfig(next);
   return next;
 }
 
@@ -308,8 +365,9 @@ export async function clearDuressPin(realPin: string): Promise<PinLockConfig | n
     failedAttempts: cfg.failedAttempts ?? 0,
     lockedUntil: cfg.lockedUntil ?? 0,
     wipeOnMaxAttempts: Boolean(cfg.wipeOnMaxAttempts),
+    iterations: cfg.iterations,
   };
-  localStorage.setItem(PIN_LOCK_KEY, JSON.stringify(next));
+  persistPinLockConfig(next);
   return next;
 }
 
@@ -317,10 +375,17 @@ export function updatePinAutoLock(autoLockMinutes: PinAutoLockMinutes): PinLockC
   const cfg = loadPinLockConfig();
   if (!cfg) return null;
   const next: PinLockConfig = { ...cfg, autoLockMinutes, updatedAt: Date.now() };
-  localStorage.setItem(PIN_LOCK_KEY, JSON.stringify(next));
+  persistPinLockConfig(next);
   return next;
 }
 
 export function clearPinLock(): void {
-  localStorage.removeItem(PIN_LOCK_KEY);
+  removeSecureItem(PIN_LOCK_KEY);
+  if (typeof window !== 'undefined' && window.localStorage) {
+    try {
+      window.localStorage.removeItem(PIN_LOCK_KEY);
+    } catch {
+      // Ignore
+    }
+  }
 }

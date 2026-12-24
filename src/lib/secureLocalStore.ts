@@ -20,6 +20,7 @@ export const SECURE_STORAGE_KEYS = [
   'selo_sentinel_telemetry_v1',
   'selo_recipient_pulse_photo_v1',
   'selo_auto_vault_creds_v1',
+  'selo_pin_lock_v1',
 ] as const;
 
 interface AndroidSecureBridge {

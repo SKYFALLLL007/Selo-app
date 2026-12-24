@@ -1,5 +1,5 @@
 import { clearAllAttachments } from './fileStore';
-import { getSecureItem, setSecureItem, wipeSecureStorage } from './secureLocalStore';
+import { getSecureItem, setSecureItem, removeSecureItem, wipeSecureStorage } from './secureLocalStore';
 import type { ChatMessage, Contact, PendingAliasRecord, UserIdentity } from '../types';
 
 const IDENTITY_KEY = 'selo_identity_v1';
@@ -169,6 +169,7 @@ export function wipeAllLocalData(): void {
     localStorage.removeItem('selo_notifications_enabled_v1');
     localStorage.removeItem('selo_blind_push_enabled_v1');
     localStorage.removeItem('selo_pin_lock_v1');
+    removeSecureItem('selo_pin_lock_v1');
     localStorage.removeItem('selo_search_history_v1');
   }
   try {
