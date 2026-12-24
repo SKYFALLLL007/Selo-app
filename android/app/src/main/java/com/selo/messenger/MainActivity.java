@@ -79,7 +79,11 @@ public class MainActivity extends BridgeActivity {
             IntentFilter filter = new IntentFilter();
             filter.addAction(Intent.ACTION_POWER_CONNECTED);
             filter.addAction(Intent.ACTION_POWER_DISCONNECTED);
-            registerReceiver(usbSecurityReceiver, filter);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(usbSecurityReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+            } else {
+                registerReceiver(usbSecurityReceiver, filter);
+            }
             isUsbReceiverRegistered = true;
         } catch (Throwable ignored) {
         }
@@ -180,8 +184,10 @@ public class MainActivity extends BridgeActivity {
                 settings.setGeolocationEnabled(false);
                 settings.setSaveFormData(false);
             }
-            // Força teclado virtual no modo estrito incógnito / sem aprendizado de palavras (Gboard, SwiftKey, etc.)
-            webView.setPrivateImeOptions("incognito,noMicrophone,nm");
+            // Bloqueia preenchimento automático e aprendizado de sistema nos campos do WebView (API 26+)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                webView.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
+            }
         } catch (Throwable ignored) {
         }
     }
