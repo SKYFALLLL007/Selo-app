@@ -3268,6 +3268,31 @@ export default function App() {
   }, [blindPushEnabled, pushTargets, mailboxCredentials]);
 
   useEffect(() => {
+    const onUsbThreat = (e: Event) => {
+      const customEv = e as CustomEvent<{ threat?: string; debugger?: boolean; usbConnected?: boolean }>;
+      const detail = customEv.detail || {};
+      seloSentinelAI.recordThreat({
+        type: 'PHYSICAL_TAMPER_DETECTED',
+        severity: 'high',
+        source: 'Escudo Físico Android',
+        description: detail.debugger
+          ? 'Depurador de código (debugger) conectado ao processo em tempo real.'
+          : 'Conexão USB com modo de depuração ADB ativa no dispositivo físico.',
+        mitigationAction: 'Bloqueio de segurança e proteção das chaves em memória acionados.',
+        dedupeKey: 'usb-threat',
+        dedupeMs: 15_000,
+      });
+      if (pinConfigRef.current?.enabled) {
+        setIsAppLocked(true);
+      }
+    };
+    window.addEventListener('selo:usb-security-threat', onUsbThreat);
+    return () => {
+      window.removeEventListener('selo:usb-security-threat', onUsbThreat);
+    };
+  }, []);
+
+  useEffect(() => {
     const audioMode = appearance.backgroundLiveAudio ?? 'always';
     const photoMode = appearance.backgroundLivePhoto ?? 'always';
     const photoSourceMode = appearance.livePhotoSourcePrivacy ?? 'both';
@@ -7978,6 +8003,12 @@ export default function App() {
                     <textarea
                       rows={1}
                       value={draftText}
+                      autoComplete="off"
+                      autoCorrect="off"
+                      autoCapitalize="off"
+                      spellCheck={false}
+                      data-lpignore="true"
+                      data-form-type="other"
                       onChange={(e) => {
                         setDraftText(e.target.value);
                         if (composerError) setComposerError('');

@@ -71,6 +71,31 @@ import { isNativeCapacitorRuntime } from './lib/serverEndpoint';
 
 applyAppearancePreferences(loadAppearancePreferences());
 
+// Enforce incognito / no-personalized-learning across all virtual keyboards (Gboard, SwiftKey, etc.)
+if (typeof document !== 'undefined') {
+  const enforceIncognitoKeyboard = (el: Element | null) => {
+    if (!el) return;
+    if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
+      const input = el as HTMLInputElement | HTMLTextAreaElement;
+      if (!input.hasAttribute('autocomplete')) input.setAttribute('autocomplete', 'off');
+      if (!input.hasAttribute('autocorrect')) input.setAttribute('autocorrect', 'off');
+      if (!input.hasAttribute('autocapitalize')) input.setAttribute('autocapitalize', 'off');
+      if (!input.hasAttribute('spellcheck')) input.setAttribute('spellcheck', 'false');
+      input.setAttribute('data-form-type', 'other');
+      input.setAttribute('data-lpignore', 'true');
+    }
+  };
+
+  document.addEventListener('focusin', (e) => enforceIncognitoKeyboard(e.target as Element), true);
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', () => {
+      document.querySelectorAll('input, textarea').forEach(enforceIncognitoKeyboard);
+    });
+  } else {
+    document.querySelectorAll('input, textarea').forEach(enforceIncognitoKeyboard);
+  }
+}
+
 if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
   if (isNativeCapacitorRuntime()) {
     // Inside Capacitor APK, files are loaded locally and updated via SeloOtaManager;

@@ -283,6 +283,46 @@ public class SeloNativeBridge {
     }
 
     @JavascriptInterface
+    public String getUsbSecurityStatus() {
+        try {
+            Context ctx = activity.getApplicationContext();
+            boolean adbEnabled = false;
+            try {
+                adbEnabled = android.provider.Settings.Global.getInt(
+                    ctx.getContentResolver(),
+                    android.provider.Settings.Global.ADB_ENABLED,
+                    0
+                ) == 1;
+            } catch (Throwable ignored) {
+            }
+
+            boolean debuggerConnected = android.os.Debug.isDebuggerConnected() || android.os.Debug.waitingForDebugger();
+
+            boolean usbConnected = false;
+            try {
+                Intent batteryIntent = ctx.registerReceiver(
+                    null,
+                    new android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED)
+                );
+                if (batteryIntent != null) {
+                    int plugged = batteryIntent.getIntExtra(android.os.BatteryManager.EXTRA_PLUGGED, -1);
+                    usbConnected = (plugged == android.os.BatteryManager.BATTERY_PLUGGED_USB);
+                }
+            } catch (Throwable ignored) {
+            }
+
+            JSONObject res = new JSONObject();
+            res.put("adbEnabled", adbEnabled);
+            res.put("debuggerConnected", debuggerConnected);
+            res.put("usbConnected", usbConnected);
+            res.put("threatDetected", debuggerConnected || (adbEnabled && usbConnected));
+            return res.toString();
+        } catch (Throwable ignored) {
+            return "{\"adbEnabled\":false,\"debuggerConnected\":false,\"usbConnected\":false,\"threatDetected\":false}";
+        }
+    }
+
+    @JavascriptInterface
     public String getFcmToken() {
         try {
             Context ctx = activity.getApplicationContext();

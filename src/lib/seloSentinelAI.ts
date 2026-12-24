@@ -16,7 +16,9 @@ export type SentinelEventType =
   | 'RELAY_HEALING'
   | 'AI_SHIELD_ACTIVE'
   | 'SANDBOX_ISOLATION'
-  | 'HONEYPOT_TRAP';
+  | 'HONEYPOT_TRAP'
+  | 'PHYSICAL_TAMPER_DETECTED'
+  | 'USB_DEBUG_BLOCKED';
 
 export interface SecurityEvent {
   id: string;
@@ -172,6 +174,9 @@ class SeloSentinelAIEngine {
         'Assinatura ECDSA de Atualizações OTA & WebView Blindada',
         'Guarda Anti-Replay & Disjuntor Anti-Flood',
         'Sandbox de Isolamento de Anexos & Limpeza EXIF',
+        'Blindagem de Tráfego de Rede (Traffic Padding Padronizado)',
+        'Proteção contra Extração Física & Depuração USB (ADB)',
+        'Teclado Forçado em Modo Incógnito (No-Personalized-Learning)',
       ],
     };
   }

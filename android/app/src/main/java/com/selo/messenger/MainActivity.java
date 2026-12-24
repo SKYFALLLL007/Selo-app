@@ -27,6 +27,11 @@ import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
+import android.content.BroadcastReceiver;
+import android.content.IntentFilter;
+import android.os.BatteryManager;
+import android.os.Debug;
+import android.provider.Settings;
 import com.getcapacitor.BridgeActivity;
 
 public class MainActivity extends BridgeActivity {
@@ -34,6 +39,14 @@ public class MainActivity extends BridgeActivity {
     private volatile boolean launchOverlayDismissed = false;
     private final Handler launchOverlayHandler = new Handler(Looper.getMainLooper());
     private final Runnable launchOverlayFailsafe = this::dismissLaunchOverlay;
+
+    private boolean isUsbReceiverRegistered = false;
+    private final BroadcastReceiver usbSecurityReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            checkAndNotifyUsbSecurityThreat();
+        }
+    };
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -61,6 +74,15 @@ public class MainActivity extends BridgeActivity {
 
         configureSystemBarInsets();
         attachLaunchOverlay();
+
+        try {
+            IntentFilter filter = new IntentFilter();
+            filter.addAction(Intent.ACTION_POWER_CONNECTED);
+            filter.addAction(Intent.ACTION_POWER_DISCONNECTED);
+            registerReceiver(usbSecurityReceiver, filter);
+            isUsbReceiverRegistered = true;
+        } catch (Throwable ignored) {
+        }
     }
 
     private void attachLaunchOverlay() {
@@ -158,6 +180,8 @@ public class MainActivity extends BridgeActivity {
                 settings.setGeolocationEnabled(false);
                 settings.setSaveFormData(false);
             }
+            // Força teclado virtual no modo estrito incógnito / sem aprendizado de palavras (Gboard, SwiftKey, etc.)
+            webView.setPrivateImeOptions("incognito,noMicrophone,nm");
         } catch (Throwable ignored) {
         }
     }
@@ -275,6 +299,7 @@ public class MainActivity extends BridgeActivity {
         SeloNotificationHelper.resetPendingBadge(getApplicationContext());
         SeloNativeBridge.ensureBackgroundWorkersIfEnabled(getApplicationContext());
         SeloApkUpdater.resumePendingInstallIfPermitted(this);
+        checkAndNotifyUsbSecurityThreat();
         if (SeloNotificationHelper.hasNotificationPermission(getApplicationContext())) {
             dispatchNotificationPermissionResult("granted");
         }
@@ -295,7 +320,51 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onDestroy() {
         SeloNativeBridge.isForegroundActive = false;
+        if (isUsbReceiverRegistered) {
+            try {
+                unregisterReceiver(usbSecurityReceiver);
+            } catch (Throwable ignored) {
+            }
+            isUsbReceiverRegistered = false;
+        }
         super.onDestroy();
+    }
+
+    public void checkAndNotifyUsbSecurityThreat() {
+        try {
+            boolean adbEnabled = false;
+            try {
+                adbEnabled = Settings.Global.getInt(
+                    getContentResolver(),
+                    Settings.Global.ADB_ENABLED,
+                    0
+                ) == 1;
+            } catch (Throwable ignored) {
+            }
+
+            boolean debuggerConnected = Debug.isDebuggerConnected() || Debug.waitingForDebugger();
+
+            boolean usbConnected = false;
+            try {
+                Intent batteryIntent = registerReceiver(
+                    null,
+                    new IntentFilter(Intent.ACTION_BATTERY_CHANGED)
+                );
+                if (batteryIntent != null) {
+                    int plugged = batteryIntent.getIntExtra(BatteryManager.EXTRA_PLUGGED, -1);
+                    usbConnected = (plugged == BatteryManager.BATTERY_PLUGGED_USB);
+                }
+            } catch (Throwable ignored) {
+            }
+
+            if (debuggerConnected || (adbEnabled && usbConnected)) {
+                dispatchCustomEvent(
+                    "selo:usb-security-threat",
+                    "{\"threat\":\"adb_usb_active\",\"debugger\":" + debuggerConnected + ",\"usbConnected\":" + usbConnected + "}"
+                );
+            }
+        } catch (Throwable ignored) {
+        }
     }
 
     public static final int REQ_SAVE_DOCUMENT = 9043;
