@@ -77,6 +77,15 @@ if (typeof document !== 'undefined') {
     if (!el) return;
     if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
       const input = el as HTMLInputElement | HTMLTextAreaElement;
+      if (input.getAttribute('data-selo-spellcheck') === 'true') {
+        input.setAttribute('autocomplete', 'off');
+        input.setAttribute('autocorrect', 'on');
+        input.setAttribute('autocapitalize', 'sentences');
+        input.setAttribute('spellcheck', 'true');
+        input.setAttribute('data-form-type', 'other');
+        input.setAttribute('data-lpignore', 'true');
+        return;
+      }
       if (!input.hasAttribute('autocomplete')) input.setAttribute('autocomplete', 'off');
       if (!input.hasAttribute('autocorrect')) input.setAttribute('autocorrect', 'off');
       if (!input.hasAttribute('autocapitalize')) input.setAttribute('autocapitalize', 'off');

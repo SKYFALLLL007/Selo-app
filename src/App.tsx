@@ -17,6 +17,7 @@ import {
   FileKey2,
   Flame,
   Gamepad2,
+  Keyboard,
   KeyRound,
   Lock,
   LockOpen,
@@ -506,6 +507,12 @@ export default function App() {
   const nextLocalSeqRef = useRef<number>(Date.now());
   const [isThreadScrolledUp, setIsThreadScrolledUp] = useState(false);
   const [newMessagesBelowCount, setNewMessagesBelowCount] = useState(0);
+  const [typingPeers, setTypingPeers] = useState<Record<string, boolean>>({});
+  const typingClearTimersRef = useRef<Map<string, number>>(new Map());
+  const localTypingStopTimerRef = useRef<number | null>(null);
+  const lastTypingSentAtRef = useRef<Record<string, number>>({});
+  const localTypingActivePeerRef = useRef<string | null>(null);
+  const onlinePeersRef = useRef<Record<string, boolean>>({});
   const prevThreadMetaRef = useRef<{
     peerId: string | null;
     view: string;
@@ -1220,8 +1227,39 @@ export default function App() {
     [deliverRatchetPayload, updateContactRatchet, withPeerLock]
   );
 
+  const setPeerTyping = useCallback((peerId: string, isTyping: boolean) => {
+    const existingTimer = typingClearTimersRef.current.get(peerId);
+    if (existingTimer !== undefined) {
+      window.clearTimeout(existingTimer);
+      typingClearTimersRef.current.delete(peerId);
+    }
+    if (isTyping) {
+      setTypingPeers((prev) => (prev[peerId] ? prev : { ...prev, [peerId]: true }));
+      const timeoutId = window.setTimeout(() => {
+        typingClearTimersRef.current.delete(peerId);
+        setTypingPeers((prev) => {
+          if (!prev[peerId]) return prev;
+          const next = { ...prev };
+          delete next[peerId];
+          return next;
+        });
+      }, 5500);
+      typingClearTimersRef.current.set(peerId, timeoutId);
+    } else {
+      setTypingPeers((prev) => {
+        if (!prev[peerId]) return prev;
+        const next = { ...prev };
+        delete next[peerId];
+        return next;
+      });
+    }
+  }, []);
+
   const appendMessageIdempotent = useCallback((msg: ChatMessage) => {
     const baseMsg: ChatMessage = msg;
+    if (baseMsg.direction === 'incoming') {
+      setPeerTyping(baseMsg.contactPeerId, false);
+    }
 
     setMessages((prev) => {
       if (prev.some((m) => m.id === baseMsg.id)) return prev;
@@ -1244,7 +1282,7 @@ export default function App() {
           : c
       )
     );
-  }, []);
+  }, [setPeerTyping]);
 
   const notifyIfNeeded = useCallback((_senderName: string, peerId: string, _body: string) => {
     if (typeof document === 'undefined') return;
@@ -1856,6 +1894,13 @@ export default function App() {
               }
 
               if (ev.action === 'disappear-timer') {
+                return;
+              }
+
+              if (ev.action === 'typing') {
+                if (Math.abs(Date.now() - ev.sentAt) <= 15_000) {
+                  setPeerTyping(latestContact.peerId, Boolean(ev.isTyping));
+                }
                 return;
               }
 
@@ -3419,12 +3464,95 @@ export default function App() {
     },
   });
   connectionStateRef.current = connectionState;
+  onlinePeersRef.current = onlinePeers;
   sendCallSignalRef.current = sendCallSignal;
   getRelayBufferedAmountRef.current = getRelayBufferedAmount;
   sendRelayHandshakeRef.current = sendRelayHandshake;
   sendEncryptedMessageRef.current = sendEncryptedMessage;
   sendSealedMessageRef.current = sendSealedMessage;
   sendLivePulseRef.current = sendLivePulse;
+
+  const sendTypingPacket = useCallback(
+    (peerId: string, isTyping: boolean) => {
+      const myId = identityRef.current;
+      if (!myId || connectionStateRef.current !== 'connected') return;
+      const contact = contactsRef.current.find((c) => c.peerId === peerId);
+      if (!contact || !contact.verified || contact.keyChangeBlocked) return;
+      const isOnlineNow = Boolean(
+        onlinePeersRef.current[contact.peerId] ||
+          (contact.theirAliasId && onlinePeersRef.current[contact.theirAliasId])
+      );
+      if (!isOnlineNow) return;
+
+      void withPeerLock(contact.peerId, async () => {
+        const latest = contactsRef.current.find((c) => c.peerId === contact.peerId);
+        const curId = identityRef.current;
+        if (!latest || !curId || !latest.verified || latest.keyChangeBlocked) return;
+        const effId = latest.myLocalIdentity || curId;
+        const wireBytes = padWirePayload(
+          encodeControlWirePayload({
+            action: 'typing',
+            isTyping,
+            sentAt: Date.now(),
+          })
+        );
+        const res = await ratchetEncryptBytes(effId, latest, wireBytes);
+        updateContactRatchet(latest.peerId, res.nextRatchet);
+        await deliverRatchetPayload(
+          latest,
+          res.rawPacket,
+          res.envelope.id,
+          res.envelope.ts,
+          true,
+          'control'
+        );
+      }).catch(() => {});
+    },
+    [deliverRatchetPayload, updateContactRatchet, withPeerLock]
+  );
+
+  const notifyTypingActivity = useCallback(
+    (peerId: string, isTyping: boolean) => {
+      if (localTypingStopTimerRef.current !== null) {
+        window.clearTimeout(localTypingStopTimerRef.current);
+        localTypingStopTimerRef.current = null;
+      }
+
+      if (!isTyping) {
+        if (localTypingActivePeerRef.current === peerId) {
+          localTypingActivePeerRef.current = null;
+          delete lastTypingSentAtRef.current[peerId];
+          sendTypingPacket(peerId, false);
+        }
+        return;
+      }
+
+      const now = Date.now();
+      const prevSentAt = lastTypingSentAtRef.current[peerId] || 0;
+      if (localTypingActivePeerRef.current !== peerId || now - prevSentAt >= 2500) {
+        localTypingActivePeerRef.current = peerId;
+        lastTypingSentAtRef.current[peerId] = now;
+        sendTypingPacket(peerId, true);
+      }
+
+      localTypingStopTimerRef.current = window.setTimeout(() => {
+        localTypingStopTimerRef.current = null;
+        if (localTypingActivePeerRef.current === peerId) {
+          localTypingActivePeerRef.current = null;
+          delete lastTypingSentAtRef.current[peerId];
+          sendTypingPacket(peerId, false);
+        }
+      }, 3200);
+    },
+    [sendTypingPacket]
+  );
+
+  useEffect(() => {
+    const activePrev = localTypingActivePeerRef.current;
+    if (activePrev && activePrev !== selectedPeerId) {
+      notifyTypingActivity(activePrev, false);
+    }
+  }, [selectedPeerId, notifyTypingActivity]);
 
   useEffect(() => {
     if (connectionState !== 'connected' || outboxHandshakesRef.current.length === 0) return;
@@ -4195,6 +4323,14 @@ export default function App() {
     }
 
     const text = draftText.trim();
+    if (localTypingStopTimerRef.current !== null) {
+      window.clearTimeout(localTypingStopTimerRef.current);
+      localTypingStopTimerRef.current = null;
+    }
+    if (localTypingActivePeerRef.current === activeContact.peerId) {
+      localTypingActivePeerRef.current = null;
+      delete lastTypingSentAtRef.current[activeContact.peerId];
+    }
     setComposerError('');
     setUnreadDividerByPeer(null);
     setSending(true);
@@ -7606,7 +7742,7 @@ export default function App() {
                 className="flex-1 min-h-0 selo-chat-scroll px-2 py-2.5 sm:px-4 sm:py-4"
               >
                 {activeThread.length === 0 ? (
-                  <div className="min-h-full w-full flex flex-col justify-center">
+                  <div className="min-h-full w-full flex flex-col justify-center gap-3">
                   <div className="max-w-md mx-auto rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 text-center space-y-2">
                     <Lock className="w-5 h-5 text-teal-700 dark:text-teal-400 mx-auto" />
                     <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
@@ -7616,6 +7752,15 @@ export default function App() {
                       Escreva abaixo para enviar mensagens, arquivos ou fotos pela <strong>Rede Local</strong>, fazer chamadas de voz, assistir <strong>YouTube</strong> juntos ou gerar pacotes cifrados offline.
                     </p>
                   </div>
+                  {typingPeers[activeContact.peerId] && (
+                    <div
+                      className="flex items-center gap-1.5 px-1 pt-1 pb-0.5 text-red-600 dark:text-red-400 animate-pulse select-none"
+                      aria-live="polite"
+                    >
+                      <Keyboard className="w-4 h-4 shrink-0" aria-hidden="true" />
+                      <span className="text-xs font-semibold tracking-tight">digitando...</span>
+                    </div>
+                  )}
                   </div>
                 ) : (
                   <div ref={threadContentRef} className="min-h-full w-full flex flex-col justify-end gap-2.5">
@@ -7863,6 +8008,15 @@ export default function App() {
                       </React.Fragment>
                     );
                   })}
+                  {typingPeers[activeContact.peerId] && (
+                    <div
+                      className="flex items-center gap-1.5 px-1 pt-1 pb-0.5 text-red-600 dark:text-red-400 animate-pulse select-none"
+                      aria-live="polite"
+                    >
+                      <Keyboard className="w-4 h-4 shrink-0" aria-hidden="true" />
+                      <span className="text-xs font-semibold tracking-tight">digitando...</span>
+                    </div>
+                  )}
                   <div ref={threadEndRef} className="h-px shrink-0" aria-hidden="true" />
                   </div>
                 )}
@@ -8004,14 +8158,19 @@ export default function App() {
                       rows={1}
                       value={draftText}
                       autoComplete="off"
-                      autoCorrect="off"
-                      autoCapitalize="off"
-                      spellCheck={false}
+                      autoCorrect="on"
+                      autoCapitalize="sentences"
+                      spellCheck={true}
+                      data-selo-spellcheck="true"
                       data-lpignore="true"
                       data-form-type="other"
                       onChange={(e) => {
-                        setDraftText(e.target.value);
+                        const nextVal = e.target.value;
+                        setDraftText(nextVal);
                         if (composerError) setComposerError('');
+                        if (composerMode === 'local-network') {
+                          notifyTypingActivity(activeContact.peerId, nextVal.trim().length > 0);
+                        }
                       }}
                       onKeyDown={(e) => {
                         if (e.key === 'Enter' && !e.shiftKey) {

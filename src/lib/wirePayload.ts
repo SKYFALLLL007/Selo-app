@@ -241,6 +241,12 @@ export function encodeControlWirePayload(event: ControlSyncEvent): Uint8Array {
       epochTs: Number.isFinite(event.epochTs) ? event.epochTs : Date.now(),
       sentAt: Number.isFinite(event.sentAt) ? event.sentAt : Date.now(),
     };
+  } else if (event.action === 'typing') {
+    clean = {
+      action: 'typing',
+      isTyping: Boolean(event.isTyping),
+      sentAt: Number.isFinite(event.sentAt) ? event.sentAt : Date.now(),
+    };
   } else {
     clean = {
       action: 'media-viewed',
@@ -634,6 +640,13 @@ export function decodeWirePayload(bytes: Uint8Array): DecodedWirePayload {
       return {
         kind: 'control',
         event: { action: 'ratchet-resync', epochTs, sentAt },
+      };
+    }
+
+    if (action === 'typing') {
+      return {
+        kind: 'control',
+        event: { action: 'typing', isTyping: Boolean(rawJson.isTyping), sentAt },
       };
     }
 

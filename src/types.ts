@@ -160,6 +160,11 @@ export type ControlSyncEvent =
       action: 'ratchet-resync';
       epochTs: number;
       sentAt: number;
+    }
+  | {
+      action: 'typing';
+      isTyping: boolean;
+      sentAt: number;
     };
 
 export type CallSignalKind =
