@@ -6589,8 +6589,12 @@ export default function App() {
     >
       <audio ref={remoteAudioRef} autoPlay playsInline className="sr-only" />
 
-      {/* Top Bar: Strict 3-zone contract */}
-      <header className="sticky top-0 min-h-14 pt-[env(safe-area-inset-top)] shrink-0 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 lg:px-6 flex items-center justify-between gap-8 z-30">
+      {/* Top Bar: Strict 3-zone contract (hidden inside mobile contact chat so Selo / Selo Protegido / Ajustes stay on main profile only) */}
+      <header
+        className={`${
+          showMobileChatOnly ? 'hidden md:flex' : 'flex'
+        } sticky top-0 min-h-14 pt-[env(safe-area-inset-top)] shrink-0 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 lg:px-6 items-center justify-between gap-8 z-30`}
+      >
         {/* Zone 1: Wordmark with Protection Seal & Ajustes Menu */}
         <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
           <button
@@ -7172,33 +7176,40 @@ export default function App() {
                         </span>
                       </div>
                       <div className="flex items-center justify-between gap-2 mt-0.5">
-                        <p
-                          className={`text-sm truncate ${
-                            unreadCount > 0
-                              ? 'font-medium text-slate-900 dark:text-slate-100'
-                              : 'text-slate-500 dark:text-slate-400'
-                          }`}
-                        >
-                          {lastMsg ? (
-                            previewText
-                          ) : !contact.verified ? (
-                            <>
-                              <span className="font-semibold text-red-600 dark:text-red-400">
-                                Verificar
-                              </span>
-                              <span> · {sourceLabel(contact.source)}</span>
-                            </>
-                          ) : isPeerOnline ? (
-                            'Online agora · Pronto para conversar'
-                          ) : (
-                            <>
-                              <span className="font-medium text-teal-700 dark:text-teal-400">
-                                Verificado
-                              </span>
-                              <span> · {sourceLabel(contact.source)}</span>
-                            </>
-                          )}
-                        </p>
+                        {typingPeers[contact.peerId] ? (
+                          <p className="text-sm font-semibold text-red-600 dark:text-red-400 inline-flex items-center gap-1.5 truncate animate-pulse">
+                            <Keyboard className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                            <span className="truncate">digitando...</span>
+                          </p>
+                        ) : (
+                          <p
+                            className={`text-sm truncate ${
+                              unreadCount > 0
+                                ? 'font-medium text-slate-900 dark:text-slate-100'
+                                : 'text-slate-500 dark:text-slate-400'
+                            }`}
+                          >
+                            {lastMsg ? (
+                              previewText
+                            ) : !contact.verified ? (
+                              <>
+                                <span className="font-semibold text-red-600 dark:text-red-400">
+                                  Verificar
+                                </span>
+                                <span> · {sourceLabel(contact.source)}</span>
+                              </>
+                            ) : isPeerOnline ? (
+                              'Online agora · Pronto para conversar'
+                            ) : (
+                              <>
+                                <span className="font-medium text-teal-700 dark:text-teal-400">
+                                  Verificado
+                                </span>
+                                <span> · {sourceLabel(contact.source)}</span>
+                              </>
+                            )}
+                          </p>
+                        )}
                         {unreadCount > 0 && (
                           <span
                             aria-label={`${unreadCount} ${unreadCount === 1 ? 'mensagem não lida' : 'mensagens não lidas'}`}
@@ -7351,7 +7362,7 @@ export default function App() {
             return (
             <div className="flex-1 min-h-0 flex flex-col">
               {/* Conversation Header */}
-              <div className="shrink-0 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-3 sm:px-4 py-2.5 sm:py-3 flex items-center justify-between gap-2 sm:gap-3 relative">
+              <div className="shrink-0 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-3 sm:px-4 pt-[max(0.625rem,env(safe-area-inset-top))] pb-2.5 md:py-3 flex items-center justify-between gap-2 sm:gap-3 relative">
                 <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
                   <button
                     type="button"
@@ -8157,13 +8168,13 @@ export default function App() {
                     <textarea
                       rows={1}
                       value={draftText}
+                      inputMode="text"
                       autoComplete="off"
-                      autoCorrect="on"
-                      autoCapitalize="sentences"
-                      spellCheck={true}
-                      data-selo-spellcheck="true"
-                      data-lpignore="true"
+                      autoCorrect="off"
+                      autoCapitalize="off"
+                      spellCheck={false}
                       data-form-type="other"
+                      data-lpignore="true"
                       onChange={(e) => {
                         const nextVal = e.target.value;
                         setDraftText(nextVal);

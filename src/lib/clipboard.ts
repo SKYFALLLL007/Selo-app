@@ -1,4 +1,17 @@
 export async function copyTextToClipboard(text: string): Promise<boolean> {
+  if (typeof window !== 'undefined') {
+    try {
+      const bridge = (
+        window as unknown as { SeloAndroid?: { copySensitiveText?: (value: string) => boolean } }
+      ).SeloAndroid;
+      if (bridge && typeof bridge.copySensitiveText === 'function' && bridge.copySensitiveText(text)) {
+        return true;
+      }
+    } catch {
+      // Fallback below
+    }
+  }
+
   if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
     try {
       await navigator.clipboard.writeText(text);

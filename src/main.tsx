@@ -71,25 +71,16 @@ import { isNativeCapacitorRuntime } from './lib/serverEndpoint';
 
 applyAppearancePreferences(loadAppearancePreferences());
 
-// Enforce incognito / no-personalized-learning across all virtual keyboards (Gboard, SwiftKey, etc.)
+// Enforce incognito / no-suggestions / no-personalized-learning across all inputs & keyboards
 if (typeof document !== 'undefined') {
   const enforceIncognitoKeyboard = (el: Element | null) => {
     if (!el) return;
     if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
       const input = el as HTMLInputElement | HTMLTextAreaElement;
-      if (input.getAttribute('data-selo-spellcheck') === 'true') {
-        input.setAttribute('autocomplete', 'off');
-        input.setAttribute('autocorrect', 'on');
-        input.setAttribute('autocapitalize', 'sentences');
-        input.setAttribute('spellcheck', 'true');
-        input.setAttribute('data-form-type', 'other');
-        input.setAttribute('data-lpignore', 'true');
-        return;
-      }
-      if (!input.hasAttribute('autocomplete')) input.setAttribute('autocomplete', 'off');
-      if (!input.hasAttribute('autocorrect')) input.setAttribute('autocorrect', 'off');
-      if (!input.hasAttribute('autocapitalize')) input.setAttribute('autocapitalize', 'off');
-      if (!input.hasAttribute('spellcheck')) input.setAttribute('spellcheck', 'false');
+      input.setAttribute('autocomplete', 'off');
+      input.setAttribute('autocorrect', 'off');
+      input.setAttribute('autocapitalize', 'off');
+      input.setAttribute('spellcheck', 'false');
       input.setAttribute('data-form-type', 'other');
       input.setAttribute('data-lpignore', 'true');
     }

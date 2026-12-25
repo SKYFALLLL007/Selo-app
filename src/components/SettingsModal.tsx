@@ -7,6 +7,7 @@ import {
   EyeOff,
   FileCheck2,
   Image as ImageIcon,
+  Keyboard,
   Lock,
   LockOpen,
   Maximize2,
@@ -545,6 +546,24 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           >
             {appearance.sealedSender !== false ? 'Ativo' : 'Desativado'}
           </button>
+        </div>
+
+        {/* Native Keyboard Incognito Protection */}
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-3.5 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <Keyboard className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
+            <div className="min-w-0">
+              <p className="text-sm font-semibold text-slate-900 dark:text-white">
+                Teclado em Modo Anônimo
+              </p>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Bloqueia sugestões externas, autocorreção, aprendizado em nuvem, ditado por voz, Autofill e histórico da área de transferência.
+              </p>
+            </div>
+          </div>
+          <span className="text-xs font-semibold text-teal-700 dark:text-teal-400 whitespace-nowrap shrink-0">
+            Ativo
+          </span>
         </div>
 
         {/* Blind Push (App Closed / Background) */}

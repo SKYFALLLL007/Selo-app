@@ -1,6 +1,9 @@
 package com.selo.messenger;
 
 import android.Manifest;
+import android.content.ClipData;
+import android.content.ClipDescription;
+import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -12,6 +15,7 @@ import android.media.AudioManager;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.PersistableBundle;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.os.VibratorManager;
@@ -916,6 +920,35 @@ public class SeloNativeBridge {
     }
 
     @JavascriptInterface
+    public boolean copySensitiveText(String text) {
+        if (text == null) return false;
+        try {
+            ClipboardManager clipboard =
+                (ClipboardManager) activity.getApplicationContext().getSystemService(Context.CLIPBOARD_SERVICE);
+            if (clipboard == null) return false;
+            ClipData clip = ClipData.newPlainText("SeloChat", text);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                PersistableBundle extras = new PersistableBundle();
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    extras.putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true);
+                } else {
+                    extras.putBoolean("android.content.extra.IS_SENSITIVE", true);
+                }
+                clip.getDescription().setExtras(extras);
+            }
+            mainHandler.post(() -> {
+                try {
+                    clipboard.setPrimaryClip(clip);
+                } catch (Throwable ignored) {
+                }
+            });
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    @JavascriptInterface
     public String getHardeningStatusJson() {
         try {
             JSONObject obj = new JSONObject();
@@ -923,9 +956,10 @@ public class SeloNativeBridge {
             obj.put("webviewHardened", true);
             obj.put("otaSignaturePinned", SeloOtaManager.hasPinnedPublicKey(activity.getApplicationContext()));
             obj.put("flagSecure", true);
+            obj.put("incognitoKeyboard", true);
             return obj.toString();
         } catch (Throwable ignored) {
-            return "{\"keystore\":false,\"webviewHardened\":true,\"otaSignaturePinned\":false,\"flagSecure\":true}";
+            return "{\"keystore\":false,\"webviewHardened\":true,\"otaSignaturePinned\":false,\"flagSecure\":true,\"incognitoKeyboard\":true}";
         }
     }
 }

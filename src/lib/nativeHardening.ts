@@ -7,6 +7,7 @@ export interface NativeHardeningStatus {
   webviewHardened: boolean;
   otaSignaturePinned: boolean;
   flagSecure: boolean;
+  incognitoKeyboard: boolean;
 }
 
 interface SeloAndroidHardeningBridge {
@@ -23,6 +24,7 @@ export function getNativeHardeningStatus(): NativeHardeningStatus {
       webviewHardened: false,
       otaSignaturePinned: false,
       flagSecure: false,
+      incognitoKeyboard: false,
     };
   }
 
@@ -34,6 +36,7 @@ export function getNativeHardeningStatus(): NativeHardeningStatus {
       webviewHardened: false,
       otaSignaturePinned: false,
       flagSecure: false,
+      incognitoKeyboard: false,
     };
   }
 
@@ -46,6 +49,7 @@ export function getNativeHardeningStatus(): NativeHardeningStatus {
         webviewHardened: Boolean(parsed.webviewHardened),
         otaSignaturePinned: Boolean(parsed.otaSignaturePinned),
         flagSecure: Boolean(parsed.flagSecure),
+        incognitoKeyboard: parsed.incognitoKeyboard !== false,
       };
     } catch {
       // Fallback below if older APK doesn't parse cleanly
@@ -61,5 +65,6 @@ export function getNativeHardeningStatus(): NativeHardeningStatus {
     webviewHardened: false,
     otaSignaturePinned: false,
     flagSecure: true,
+    incognitoKeyboard: false,
   };
 }
