@@ -1,10 +1,11 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDownToLine,
   CheckCircle2,
   Cloud,
   FileCheck2,
   FolderOpen,
+  Keyboard,
   KeyRound,
   Lock,
   ShieldAlert,
@@ -31,6 +32,19 @@ import type { Contact, ChatMessage, UserIdentity } from '../types';
 import type { PinLockConfig } from '../lib/pinLock';
 import type { AppearancePreferences } from '../lib/preferences';
 import { VaultSafeIcon } from './VaultSafeIcon';
+import { SeloAdvancedKeyboard } from './SeloAdvancedKeyboard';
+
+type VaultFieldId =
+  | 'zkSaveName'
+  | 'zkSavePass'
+  | 'zkSaveConfirmPass'
+  | 'zkDelName'
+  | 'zkDelPass'
+  | 'exportPass'
+  | 'exportConfirmPass'
+  | 'zkRestoreName'
+  | 'zkRestorePass'
+  | 'importPass';
 
 interface VaultModalProps {
   identity: UserIdentity | null;
@@ -166,6 +180,57 @@ export const VaultModal: React.FC<VaultModalProps> = ({
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
+  const [vaultKeyboardOpen, setVaultKeyboardOpen] = useState(true);
+  const [activeVaultField, setActiveVaultField] = useState<VaultFieldId>(() =>
+    !identity ? 'zkRestoreName' : initialTab === 'import' ? 'zkRestoreName' : 'zkSavePass'
+  );
+  const [vaultCursorPos, setVaultCursorPos] = useState(0);
+  const vaultFieldRefs = useRef<Record<VaultFieldId, HTMLInputElement | null>>({
+    zkSaveName: null,
+    zkSavePass: null,
+    zkSaveConfirmPass: null,
+    zkDelName: null,
+    zkDelPass: null,
+    exportPass: null,
+    exportConfirmPass: null,
+    zkRestoreName: null,
+    zkRestorePass: null,
+    importPass: null,
+  });
+
+  const handleSaveZkCloudRef = useRef<((e?: React.FormEvent) => Promise<void>) | null>(null);
+  const handleDeleteZkCloudRef = useRef<((e?: React.FormEvent) => Promise<void>) | null>(null);
+  const handleExportLocalRef = useRef<((e?: React.FormEvent) => Promise<void>) | null>(null);
+  const handleUnlockZkCloudRef = useRef<((e?: React.FormEvent) => Promise<void>) | null>(null);
+  const handleUnlockLocalFileRef = useRef<((e?: React.FormEvent) => Promise<void>) | null>(null);
+
+  const vaultMetaRef = useRef({
+    activeField: activeVaultField,
+    zkSaveName,
+    zkSavePass,
+    zkSaveConfirmPass,
+    zkDelName,
+    zkDelPass,
+    exportPass,
+    exportConfirmPass,
+    zkRestoreName,
+    zkRestorePass,
+    importPass,
+  });
+  vaultMetaRef.current = {
+    activeField: activeVaultField,
+    zkSaveName,
+    zkSavePass,
+    zkSaveConfirmPass,
+    zkDelName,
+    zkDelPass,
+    exportPass,
+    exportConfirmPass,
+    zkRestoreName,
+    zkRestorePass,
+    importPass,
+  };
+
   const zkStrength = useMemo(() => getPasswordStrength(zkSavePass), [zkSavePass]);
 
   const buildPayload = (): SeloVaultPayload | null => {
@@ -184,8 +249,8 @@ export const VaultModal: React.FC<VaultModalProps> = ({
     };
   };
 
-  const handleSaveZkCloud = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleSaveZkCloud = async (e?: React.FormEvent) => {
+    if (e && typeof e.preventDefault === 'function') e.preventDefault();
     const payload = buildPayload();
     if (!payload) return;
     setZkSaveError('');
@@ -237,8 +302,8 @@ export const VaultModal: React.FC<VaultModalProps> = ({
     }
   };
 
-  const handleDeleteZkCloud = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleDeleteZkCloud = async (e?: React.FormEvent) => {
+    if (e && typeof e.preventDefault === 'function') e.preventDefault();
     setZkDelError('');
     setZkDelSuccess('');
     if (zkDelName.trim().length < 2 || !zkDelPass) {
@@ -259,8 +324,8 @@ export const VaultModal: React.FC<VaultModalProps> = ({
     }
   };
 
-  const handleExportLocal = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleExportLocal = async (e?: React.FormEvent) => {
+    if (e && typeof e.preventDefault === 'function') e.preventDefault();
     const payload = buildPayload();
     if (!payload || !identity) return;
     setExportError('');
@@ -297,8 +362,8 @@ export const VaultModal: React.FC<VaultModalProps> = ({
     }
   };
 
-  const handleUnlockZkCloud = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleUnlockZkCloud = async (e?: React.FormEvent) => {
+    if (e && typeof e.preventDefault === 'function') e.preventDefault();
     setZkRestoreError('');
     if (zkRestoreName.trim().length < 2) {
       setZkRestoreError('Digite o nome de perfil usado ao salvar o cofre.');
@@ -322,8 +387,8 @@ export const VaultModal: React.FC<VaultModalProps> = ({
     }
   };
 
-  const handleUnlockLocalFile = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleUnlockLocalFile = async (e?: React.FormEvent) => {
+    if (e && typeof e.preventDefault === 'function') e.preventDefault();
     if (!importFile) {
       setImportError('Selecione um arquivo de cofre (.selo).');
       return;
@@ -365,8 +430,184 @@ export const VaultModal: React.FC<VaultModalProps> = ({
     onClose();
   };
 
+  handleSaveZkCloudRef.current = handleSaveZkCloud;
+  handleDeleteZkCloudRef.current = handleDeleteZkCloud;
+  handleExportLocalRef.current = handleExportLocal;
+  handleUnlockZkCloudRef.current = handleUnlockZkCloud;
+  handleUnlockLocalFileRef.current = handleUnlockLocalFile;
+
+  const activateVaultField = useCallback((field: VaultFieldId, cursor?: number | null) => {
+    setActiveVaultField(field);
+    setVaultKeyboardOpen(true);
+    const val = vaultMetaRef.current[field] || '';
+    setVaultCursorPos(
+      typeof cursor === 'number' ? Math.min(Math.max(0, cursor), val.length) : val.length
+    );
+  }, []);
+
+  const handleVaultKeyboardChange = useCallback((nextVal: string, nextCursor: number) => {
+    const field = vaultMetaRef.current.activeField;
+    setVaultCursorPos(nextCursor);
+    switch (field) {
+      case 'zkSaveName':
+        setZkSaveName(nextVal);
+        setZkSaveError('');
+        break;
+      case 'zkSavePass':
+        setZkSavePass(nextVal);
+        setZkSaveError('');
+        break;
+      case 'zkSaveConfirmPass':
+        setZkSaveConfirmPass(nextVal);
+        setZkSaveError('');
+        break;
+      case 'zkDelName':
+        setZkDelName(nextVal);
+        setZkDelError('');
+        break;
+      case 'zkDelPass':
+        setZkDelPass(nextVal);
+        setZkDelError('');
+        break;
+      case 'exportPass':
+        setExportPass(nextVal);
+        setExportError('');
+        break;
+      case 'exportConfirmPass':
+        setExportConfirmPass(nextVal);
+        setExportError('');
+        break;
+      case 'zkRestoreName':
+        setZkRestoreName(nextVal);
+        setZkRestoreError('');
+        break;
+      case 'zkRestorePass':
+        setZkRestorePass(nextVal);
+        setZkRestoreError('');
+        break;
+      case 'importPass':
+        setImportPass(nextVal);
+        setImportError('');
+        break;
+    }
+  }, []);
+
+  const handleVaultKeyboardSubmit = useCallback(() => {
+    const meta = vaultMetaRef.current;
+    switch (meta.activeField) {
+      case 'zkSaveName':
+        activateVaultField('zkSavePass', meta.zkSavePass.length);
+        vaultFieldRefs.current.zkSavePass?.focus();
+        break;
+      case 'zkSavePass':
+        activateVaultField('zkSaveConfirmPass', meta.zkSaveConfirmPass.length);
+        vaultFieldRefs.current.zkSaveConfirmPass?.focus();
+        break;
+      case 'zkSaveConfirmPass':
+        void handleSaveZkCloudRef.current?.();
+        break;
+      case 'zkDelName':
+        activateVaultField('zkDelPass', meta.zkDelPass.length);
+        vaultFieldRefs.current.zkDelPass?.focus();
+        break;
+      case 'zkDelPass':
+        void handleDeleteZkCloudRef.current?.();
+        break;
+      case 'exportPass':
+        activateVaultField('exportConfirmPass', meta.exportConfirmPass.length);
+        vaultFieldRefs.current.exportConfirmPass?.focus();
+        break;
+      case 'exportConfirmPass':
+        void handleExportLocalRef.current?.();
+        break;
+      case 'zkRestoreName':
+        activateVaultField('zkRestorePass', meta.zkRestorePass.length);
+        vaultFieldRefs.current.zkRestorePass?.focus();
+        break;
+      case 'zkRestorePass':
+        void handleUnlockZkCloudRef.current?.();
+        break;
+      case 'importPass':
+        void handleUnlockLocalFileRef.current?.();
+        break;
+    }
+  }, [activateVaultField]);
+
+  const handleVaultKeyboardClose = useCallback(() => {
+    setVaultKeyboardOpen(false);
+  }, []);
+
+  useLayoutEffect(() => {
+    const el = vaultFieldRefs.current[activeVaultField];
+    if (!el) return;
+    const val = vaultMetaRef.current[activeVaultField] || '';
+    const clampedPos = Math.min(Math.max(0, vaultCursorPos), val.length);
+    if (document.activeElement === el) {
+      try {
+        el.setSelectionRange(clampedPos, clampedPos);
+      } catch {
+        // Ignore selection error
+      }
+    }
+    if (clampedPos >= val.length - 1) {
+      el.scrollLeft = el.scrollWidth;
+    }
+  }, [
+    activeVaultField,
+    vaultCursorPos,
+    zkSaveName,
+    zkSavePass,
+    zkSaveConfirmPass,
+    zkDelName,
+    zkDelPass,
+    exportPass,
+    exportConfirmPass,
+    zkRestoreName,
+    zkRestorePass,
+    importPass,
+  ]);
+
+  useEffect(() => {
+    if (!vaultKeyboardOpen || unlockedPayload) return;
+    const el = vaultFieldRefs.current[activeVaultField];
+    if (!el) return;
+    const raf = window.requestAnimationFrame(() => {
+      try {
+        el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      } catch {
+        // Ignore scroll error
+      }
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [activeVaultField, vaultKeyboardOpen, unlockedPayload]);
+
+  const activeVaultValue =
+    activeVaultField === 'zkSaveName'
+      ? zkSaveName
+      : activeVaultField === 'zkSavePass'
+      ? zkSavePass
+      : activeVaultField === 'zkSaveConfirmPass'
+      ? zkSaveConfirmPass
+      : activeVaultField === 'zkDelName'
+      ? zkDelName
+      : activeVaultField === 'zkDelPass'
+      ? zkDelPass
+      : activeVaultField === 'exportPass'
+      ? exportPass
+      : activeVaultField === 'exportConfirmPass'
+      ? exportConfirmPass
+      : activeVaultField === 'zkRestoreName'
+      ? zkRestoreName
+      : activeVaultField === 'zkRestorePass'
+      ? zkRestorePass
+      : importPass;
+
   return (
-    <div className="fixed inset-0 z-50 h-dvh w-full bg-[#F6F7F9] dark:bg-slate-950 flex flex-col pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]">
+    <div
+      className={`fixed inset-0 z-50 h-dvh w-full bg-[#F6F7F9] dark:bg-slate-950 flex flex-col pt-[env(safe-area-inset-top)] ${
+        vaultKeyboardOpen && !unlockedPayload ? '' : 'pb-[env(safe-area-inset-bottom)]'
+      }`}
+    >
       {/* Full-screen sticky header */}
       <header className="shrink-0 h-16 px-4 sm:px-6 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex items-center justify-between gap-3">
         <div className="flex items-center gap-3 min-w-0">
@@ -382,18 +623,39 @@ export const VaultModal: React.FC<VaultModalProps> = ({
             </p>
           </div>
         </div>
-        <button
-          type="button"
-          onClick={onClose}
-          className="min-h-[44px] min-w-[44px] -mr-2 flex items-center justify-center rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
-          aria-label="Fechar cofre"
-        >
-          <X className="w-5 h-5" />
-        </button>
+        <div className="flex items-center gap-1.5 shrink-0">
+          {!unlockedPayload && (
+            <button
+              type="button"
+              onClick={() => setVaultKeyboardOpen((prev) => !prev)}
+              title={
+                vaultKeyboardOpen
+                  ? 'Teclado Seguro Ativo (Toque para ocultar)'
+                  : 'Abrir Teclado Seguro SeloChat'
+              }
+              aria-label="Alternar teclado seguro"
+              className={`min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-xl border transition-colors cursor-pointer ${
+                vaultKeyboardOpen
+                  ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-400 border-emerald-400 dark:border-emerald-600'
+                  : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+              }`}
+            >
+              <Keyboard className="w-5 h-5" />
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onClose}
+            className="min-h-[44px] min-w-[44px] -mr-2 flex items-center justify-center rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
+            aria-label="Fechar cofre"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
       </header>
 
       {/* Scrollable body */}
-      <div className="flex-1 overflow-y-auto">
+      <div className="flex-1 min-h-0 overflow-y-auto">
         <div className="max-w-xl mx-auto w-full px-4 py-5 space-y-5">
           <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed text-center px-1">
             Zero acesso do servidor — seus dados são cifrados no seu aparelho e só abrem com a sua senha.
@@ -409,6 +671,7 @@ export const VaultModal: React.FC<VaultModalProps> = ({
                 setExportSuccess('');
                 setZkSaveError('');
                 setZkSaveSuccess('');
+                activateVaultField('zkSavePass', zkSavePass.length);
               }}
               className={`min-h-[42px] flex items-center justify-center gap-2 rounded-lg text-xs sm:text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed ${
                 tab === 'export'
@@ -425,6 +688,10 @@ export const VaultModal: React.FC<VaultModalProps> = ({
                 setTab('import');
                 setImportError('');
                 setZkRestoreError('');
+                activateVaultField(
+                  restoreSource === 'cloud' ? 'zkRestoreName' : 'importPass',
+                  restoreSource === 'cloud' ? zkRestoreName.length : importPass.length
+                );
               }}
               className={`min-h-[42px] flex items-center justify-center gap-2 rounded-lg text-xs sm:text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                 tab === 'import'
@@ -511,11 +778,26 @@ export const VaultModal: React.FC<VaultModalProps> = ({
                       Nome de perfil do cofre
                     </label>
                     <input
+                      ref={(el) => {
+                        vaultFieldRefs.current.zkSaveName = el;
+                      }}
                       type="text"
                       value={zkSaveName}
-                      onChange={(e) => setZkSaveName(e.target.value)}
-                      placeholder="Ex.: Meu perfil"
+                      inputMode={vaultKeyboardOpen ? 'none' : 'text'}
                       autoComplete="off"
+                      autoCorrect="off"
+                      autoCapitalize="off"
+                      spellCheck={false}
+                      data-form-type="other"
+                      data-lpignore="true"
+                      onFocus={(e) => activateVaultField('zkSaveName', e.currentTarget.selectionEnd)}
+                      onClick={(e) => activateVaultField('zkSaveName', e.currentTarget.selectionEnd)}
+                      onSelect={(e) => setVaultCursorPos(e.currentTarget.selectionEnd ?? zkSaveName.length)}
+                      onChange={(e) => {
+                        setZkSaveName(e.target.value);
+                        setVaultCursorPos(e.currentTarget.selectionEnd ?? e.target.value.length);
+                      }}
+                      placeholder="Ex.: Meu perfil"
                       required
                       className="w-full h-11 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3.5 text-base text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:bg-white dark:focus:bg-slate-950"
                     />
@@ -526,11 +808,26 @@ export const VaultModal: React.FC<VaultModalProps> = ({
                       Crie uma senha
                     </label>
                     <input
+                      ref={(el) => {
+                        vaultFieldRefs.current.zkSavePass = el;
+                      }}
                       type="password"
                       value={zkSavePass}
-                      onChange={(e) => setZkSavePass(e.target.value)}
+                      inputMode={vaultKeyboardOpen ? 'none' : 'text'}
+                      autoComplete="off"
+                      autoCorrect="off"
+                      autoCapitalize="off"
+                      spellCheck={false}
+                      data-form-type="other"
+                      data-lpignore="true"
+                      onFocus={(e) => activateVaultField('zkSavePass', e.currentTarget.selectionEnd)}
+                      onClick={(e) => activateVaultField('zkSavePass', e.currentTarget.selectionEnd)}
+                      onSelect={(e) => setVaultCursorPos(e.currentTarget.selectionEnd ?? zkSavePass.length)}
+                      onChange={(e) => {
+                        setZkSavePass(e.target.value);
+                        setVaultCursorPos(e.currentTarget.selectionEnd ?? e.target.value.length);
+                      }}
                       placeholder="Crie uma senha"
-                      autoComplete="new-password"
                       required
                       className="w-full h-11 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3.5 text-base text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:bg-white dark:focus:bg-slate-950"
                     />
@@ -565,11 +862,26 @@ export const VaultModal: React.FC<VaultModalProps> = ({
                       Repita a senha
                     </label>
                     <input
+                      ref={(el) => {
+                        vaultFieldRefs.current.zkSaveConfirmPass = el;
+                      }}
                       type="password"
                       value={zkSaveConfirmPass}
-                      onChange={(e) => setZkSaveConfirmPass(e.target.value)}
+                      inputMode={vaultKeyboardOpen ? 'none' : 'text'}
+                      autoComplete="off"
+                      autoCorrect="off"
+                      autoCapitalize="off"
+                      spellCheck={false}
+                      data-form-type="other"
+                      data-lpignore="true"
+                      onFocus={(e) => activateVaultField('zkSaveConfirmPass', e.currentTarget.selectionEnd)}
+                      onClick={(e) => activateVaultField('zkSaveConfirmPass', e.currentTarget.selectionEnd)}
+                      onSelect={(e) => setVaultCursorPos(e.currentTarget.selectionEnd ?? zkSaveConfirmPass.length)}
+                      onChange={(e) => {
+                        setZkSaveConfirmPass(e.target.value);
+                        setVaultCursorPos(e.currentTarget.selectionEnd ?? e.target.value.length);
+                      }}
                       placeholder="Repita a senha"
-                      autoComplete="new-password"
                       required
                       className="w-full h-11 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3.5 text-base text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:bg-white dark:focus:bg-slate-950"
                     />
@@ -640,20 +952,50 @@ export const VaultModal: React.FC<VaultModalProps> = ({
                         Confirme nome do perfil e senha para remover seu cofre cifrado do servidor.
                       </p>
                       <input
+                        ref={(el) => {
+                          vaultFieldRefs.current.zkDelName = el;
+                        }}
                         type="text"
                         value={zkDelName}
-                        onChange={(e) => setZkDelName(e.target.value)}
-                        placeholder="Nome de perfil do cofre"
+                        inputMode={vaultKeyboardOpen ? 'none' : 'text'}
                         autoComplete="off"
+                        autoCorrect="off"
+                        autoCapitalize="off"
+                        spellCheck={false}
+                        data-form-type="other"
+                        data-lpignore="true"
+                        onFocus={(e) => activateVaultField('zkDelName', e.currentTarget.selectionEnd)}
+                        onClick={(e) => activateVaultField('zkDelName', e.currentTarget.selectionEnd)}
+                        onSelect={(e) => setVaultCursorPos(e.currentTarget.selectionEnd ?? zkDelName.length)}
+                        onChange={(e) => {
+                          setZkDelName(e.target.value);
+                          setVaultCursorPos(e.currentTarget.selectionEnd ?? e.target.value.length);
+                        }}
+                        placeholder="Nome de perfil do cofre"
                         required
                         className="w-full h-10 rounded-lg border border-red-200 dark:border-red-900 bg-white dark:bg-slate-950 px-3 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-red-500"
                       />
                       <input
+                        ref={(el) => {
+                          vaultFieldRefs.current.zkDelPass = el;
+                        }}
                         type="password"
                         value={zkDelPass}
-                        onChange={(e) => setZkDelPass(e.target.value)}
-                        placeholder="Senha do cofre"
+                        inputMode={vaultKeyboardOpen ? 'none' : 'text'}
                         autoComplete="off"
+                        autoCorrect="off"
+                        autoCapitalize="off"
+                        spellCheck={false}
+                        data-form-type="other"
+                        data-lpignore="true"
+                        onFocus={(e) => activateVaultField('zkDelPass', e.currentTarget.selectionEnd)}
+                        onClick={(e) => activateVaultField('zkDelPass', e.currentTarget.selectionEnd)}
+                        onSelect={(e) => setVaultCursorPos(e.currentTarget.selectionEnd ?? zkDelPass.length)}
+                        onChange={(e) => {
+                          setZkDelPass(e.target.value);
+                          setVaultCursorPos(e.currentTarget.selectionEnd ?? e.target.value.length);
+                        }}
+                        placeholder="Senha do cofre"
                         required
                         className="w-full h-10 rounded-lg border border-red-200 dark:border-red-900 bg-white dark:bg-slate-950 px-3 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-red-500"
                       />
@@ -702,11 +1044,26 @@ export const VaultModal: React.FC<VaultModalProps> = ({
                       Senha do arquivo (mínimo 6 caracteres)
                     </label>
                     <input
+                      ref={(el) => {
+                        vaultFieldRefs.current.exportPass = el;
+                      }}
                       type="password"
                       value={exportPass}
-                      onChange={(e) => setExportPass(e.target.value)}
+                      inputMode={vaultKeyboardOpen ? 'none' : 'text'}
+                      autoComplete="off"
+                      autoCorrect="off"
+                      autoCapitalize="off"
+                      spellCheck={false}
+                      data-form-type="other"
+                      data-lpignore="true"
+                      onFocus={(e) => activateVaultField('exportPass', e.currentTarget.selectionEnd)}
+                      onClick={(e) => activateVaultField('exportPass', e.currentTarget.selectionEnd)}
+                      onSelect={(e) => setVaultCursorPos(e.currentTarget.selectionEnd ?? exportPass.length)}
+                      onChange={(e) => {
+                        setExportPass(e.target.value);
+                        setVaultCursorPos(e.currentTarget.selectionEnd ?? e.target.value.length);
+                      }}
                       placeholder="Crie uma senha"
-                      autoComplete="new-password"
                       required
                       className="w-full h-11 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3.5 text-base text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:bg-white dark:focus:bg-slate-950"
                     />
@@ -716,11 +1073,26 @@ export const VaultModal: React.FC<VaultModalProps> = ({
                       Confirme a senha
                     </label>
                     <input
+                      ref={(el) => {
+                        vaultFieldRefs.current.exportConfirmPass = el;
+                      }}
                       type="password"
                       value={exportConfirmPass}
-                      onChange={(e) => setExportConfirmPass(e.target.value)}
+                      inputMode={vaultKeyboardOpen ? 'none' : 'text'}
+                      autoComplete="off"
+                      autoCorrect="off"
+                      autoCapitalize="off"
+                      spellCheck={false}
+                      data-form-type="other"
+                      data-lpignore="true"
+                      onFocus={(e) => activateVaultField('exportConfirmPass', e.currentTarget.selectionEnd)}
+                      onClick={(e) => activateVaultField('exportConfirmPass', e.currentTarget.selectionEnd)}
+                      onSelect={(e) => setVaultCursorPos(e.currentTarget.selectionEnd ?? exportConfirmPass.length)}
+                      onChange={(e) => {
+                        setExportConfirmPass(e.target.value);
+                        setVaultCursorPos(e.currentTarget.selectionEnd ?? e.target.value.length);
+                      }}
                       placeholder="Repita a senha"
-                      autoComplete="new-password"
                       required
                       className="w-full h-11 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3.5 text-base text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:bg-white dark:focus:bg-slate-950"
                     />
@@ -773,6 +1145,7 @@ export const VaultModal: React.FC<VaultModalProps> = ({
                       onClick={() => {
                         setRestoreSource('cloud');
                         setImportError('');
+                        activateVaultField('zkRestoreName', zkRestoreName.length);
                       }}
                       className={`min-h-[38px] flex items-center justify-center gap-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
                         restoreSource === 'cloud'
@@ -788,6 +1161,7 @@ export const VaultModal: React.FC<VaultModalProps> = ({
                       onClick={() => {
                         setRestoreSource('file');
                         setZkRestoreError('');
+                        activateVaultField('importPass', importPass.length);
                       }}
                       className={`min-h-[38px] flex items-center justify-center gap-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
                         restoreSource === 'file'
@@ -810,13 +1184,32 @@ export const VaultModal: React.FC<VaultModalProps> = ({
                           Nome de perfil
                         </label>
                         <input
+                          ref={(el) => {
+                            vaultFieldRefs.current.zkRestoreName = el;
+                          }}
                           type="text"
                           value={zkRestoreName}
-                          onChange={(e) => setZkRestoreName(e.target.value)}
-                          placeholder="Digite o nome de perfil..."
+                          inputMode={vaultKeyboardOpen ? 'none' : 'text'}
                           autoComplete="off"
+                          autoCorrect="off"
+                          autoCapitalize="off"
+                          spellCheck={false}
+                          data-form-type="other"
+                          data-lpignore="true"
+                          onFocus={(e) => activateVaultField('zkRestoreName', e.currentTarget.selectionEnd)}
+                          onClick={(e) => activateVaultField('zkRestoreName', e.currentTarget.selectionEnd)}
+                          onSelect={(e) => setVaultCursorPos(e.currentTarget.selectionEnd ?? zkRestoreName.length)}
+                          onChange={(e) => {
+                            setZkRestoreName(e.target.value);
+                            setVaultCursorPos(e.currentTarget.selectionEnd ?? e.target.value.length);
+                          }}
+                          placeholder="Digite o nome de perfil..."
                           required
-                          className="w-full h-11 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3.5 text-base text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:bg-white dark:focus:bg-slate-950"
+                          className={`w-full h-11 rounded-xl border bg-slate-50 dark:bg-slate-950 px-3.5 text-base text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:bg-white dark:focus:bg-slate-950 ${
+                            vaultKeyboardOpen && activeVaultField === 'zkRestoreName'
+                              ? 'border-teal-600 ring-2 ring-teal-600/30 bg-white dark:bg-slate-950'
+                              : 'border-slate-300 dark:border-slate-700 focus:ring-teal-600'
+                          }`}
                         />
                       </div>
                       <div>
@@ -824,13 +1217,32 @@ export const VaultModal: React.FC<VaultModalProps> = ({
                           Senha do cofre
                         </label>
                         <input
+                          ref={(el) => {
+                            vaultFieldRefs.current.zkRestorePass = el;
+                          }}
                           type="password"
                           value={zkRestorePass}
-                          onChange={(e) => setZkRestorePass(e.target.value)}
-                          placeholder="Digite a senha do cofre"
+                          inputMode={vaultKeyboardOpen ? 'none' : 'text'}
                           autoComplete="off"
+                          autoCorrect="off"
+                          autoCapitalize="off"
+                          spellCheck={false}
+                          data-form-type="other"
+                          data-lpignore="true"
+                          onFocus={(e) => activateVaultField('zkRestorePass', e.currentTarget.selectionEnd)}
+                          onClick={(e) => activateVaultField('zkRestorePass', e.currentTarget.selectionEnd)}
+                          onSelect={(e) => setVaultCursorPos(e.currentTarget.selectionEnd ?? zkRestorePass.length)}
+                          onChange={(e) => {
+                            setZkRestorePass(e.target.value);
+                            setVaultCursorPos(e.currentTarget.selectionEnd ?? e.target.value.length);
+                          }}
+                          placeholder="Digite a senha do cofre"
                           required
-                          className="w-full h-11 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3.5 text-base text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:bg-white dark:focus:bg-slate-950"
+                          className={`w-full h-11 rounded-xl border bg-slate-50 dark:bg-slate-950 px-3.5 text-base text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:bg-white dark:focus:bg-slate-950 ${
+                            vaultKeyboardOpen && activeVaultField === 'zkRestorePass'
+                              ? 'border-teal-600 ring-2 ring-teal-600/30 bg-white dark:bg-slate-950'
+                              : 'border-slate-300 dark:border-slate-700 focus:ring-teal-600'
+                          }`}
                         />
                       </div>
 
@@ -899,13 +1311,32 @@ export const VaultModal: React.FC<VaultModalProps> = ({
                           Senha do arquivo
                         </label>
                         <input
+                          ref={(el) => {
+                            vaultFieldRefs.current.importPass = el;
+                          }}
                           type="password"
                           value={importPass}
-                          onChange={(e) => setImportPass(e.target.value)}
-                          placeholder="Digite a senha criada na exportação"
+                          inputMode={vaultKeyboardOpen ? 'none' : 'text'}
                           autoComplete="off"
+                          autoCorrect="off"
+                          autoCapitalize="off"
+                          spellCheck={false}
+                          data-form-type="other"
+                          data-lpignore="true"
+                          onFocus={(e) => activateVaultField('importPass', e.currentTarget.selectionEnd)}
+                          onClick={(e) => activateVaultField('importPass', e.currentTarget.selectionEnd)}
+                          onSelect={(e) => setVaultCursorPos(e.currentTarget.selectionEnd ?? importPass.length)}
+                          onChange={(e) => {
+                            setImportPass(e.target.value);
+                            setVaultCursorPos(e.currentTarget.selectionEnd ?? e.target.value.length);
+                          }}
+                          placeholder="Digite a senha criada na exportação"
                           required
-                          className="w-full h-11 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3.5 text-base text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:bg-white dark:focus:bg-slate-950"
+                          className={`w-full h-11 rounded-xl border bg-slate-50 dark:bg-slate-950 px-3.5 text-base text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:bg-white dark:focus:bg-slate-950 ${
+                            vaultKeyboardOpen && activeVaultField === 'importPass'
+                              ? 'border-teal-600 ring-2 ring-teal-600/30 bg-white dark:bg-slate-950'
+                              : 'border-slate-300 dark:border-slate-700 focus:ring-teal-600'
+                          }`}
                         />
                       </div>
 
@@ -1000,6 +1431,18 @@ export const VaultModal: React.FC<VaultModalProps> = ({
           )}
         </div>
       </div>
+
+      {vaultKeyboardOpen && !unlockedPayload && (
+        <SeloAdvancedKeyboard
+          value={activeVaultValue}
+          cursorPosition={vaultCursorPos}
+          onChange={handleVaultKeyboardChange}
+          onSubmit={handleVaultKeyboardSubmit}
+          onClose={handleVaultKeyboardClose}
+          showSuggestions={false}
+          privacyLabel="Cofre protegido · Teclado SeloChat"
+        />
+      )}
     </div>
   );
 };

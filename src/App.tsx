@@ -328,6 +328,45 @@ export default function App() {
   const [autoVaultCreds, setAutoVaultCreds] = useState<AutoVaultCredentials | null>(() =>
     loadAutoVaultCredentials()
   );
+  const [onboardingKeyboardOpen, setOnboardingKeyboardOpen] = useState(true);
+  const [activeOnboardingField, setActiveOnboardingField] = useState<
+    'onboardingName' | 'onboardingPass' | 'onboardingConfirmPass' | 'restoreName' | 'restorePass'
+  >('onboardingName');
+  const [onboardingCursorPos, setOnboardingCursorPos] = useState(0);
+  const onboardingFieldRefs = useRef<
+    Record<
+      'onboardingName' | 'onboardingPass' | 'onboardingConfirmPass' | 'restoreName' | 'restorePass',
+      HTMLInputElement | null
+    >
+  >({
+    onboardingName: null,
+    onboardingPass: null,
+    onboardingConfirmPass: null,
+    restoreName: null,
+    restorePass: null,
+  });
+  const handleCreateIdentityRef = useRef<((e?: React.FormEvent) => Promise<void>) | null>(null);
+  const handleRestoreOnboardingRef = useRef<((e?: React.FormEvent) => Promise<void>) | null>(null);
+  const onboardingMetaRef = useRef({
+    mode: onboardingMode,
+    backupEnabled: onboardingBackupEnabled,
+    activeField: activeOnboardingField,
+    onboardingName,
+    onboardingPass,
+    onboardingConfirmPass,
+    restoreName,
+    restorePass,
+  });
+  onboardingMetaRef.current = {
+    mode: onboardingMode,
+    backupEnabled: onboardingBackupEnabled,
+    activeField: activeOnboardingField,
+    onboardingName,
+    onboardingPass,
+    onboardingConfirmPass,
+    restoreName,
+    restorePass,
+  };
 
   const [activeView, setActiveView] = useState<WorkspaceView>('chats');
   const [selectedPeerId, setSelectedPeerId] = useState<string | null>(null);
@@ -4287,8 +4326,8 @@ export default function App() {
     };
   }, [identity, onboardingName]);
 
-  const handleCreateIdentity = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleCreateIdentity = async (e?: React.FormEvent) => {
+    if (e && typeof e.preventDefault === 'function') e.preventDefault();
     if (creatingIdentity) return;
     const cleanName = onboardingName.trim().slice(0, 32);
     if (cleanName.length < 2) {
@@ -4385,8 +4424,8 @@ export default function App() {
     }
   };
 
-  const handleRestoreFromOnboarding = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleRestoreFromOnboarding = async (e?: React.FormEvent) => {
+    if (e && typeof e.preventDefault === 'function') e.preventDefault();
     if (restoreBusy) return;
     const cleanName = restoreName.trim();
     if (cleanName.length < 2) {
@@ -4420,6 +4459,124 @@ export default function App() {
       setRestoreBusy(false);
     }
   };
+
+  handleCreateIdentityRef.current = handleCreateIdentity;
+  handleRestoreOnboardingRef.current = handleRestoreFromOnboarding;
+
+  const activateOnboardingField = useCallback(
+    (
+      field:
+        | 'onboardingName'
+        | 'onboardingPass'
+        | 'onboardingConfirmPass'
+        | 'restoreName'
+        | 'restorePass',
+      cursor?: number | null
+    ) => {
+      setActiveOnboardingField(field);
+      setOnboardingKeyboardOpen(true);
+      const meta = onboardingMetaRef.current;
+      const val = meta[field] || '';
+      setOnboardingCursorPos(
+        typeof cursor === 'number' ? Math.min(Math.max(0, cursor), val.length) : val.length
+      );
+    },
+    []
+  );
+
+  const handleOnboardingKeyboardChange = useCallback((nextVal: string, nextCursor: number) => {
+    const field = onboardingMetaRef.current.activeField;
+    if (field === 'onboardingName') {
+      const capped = nextVal.slice(0, 32);
+      setOnboardingName(capped);
+      setOnboardingError('');
+      setOnboardingCursorPos(Math.min(nextCursor, capped.length));
+    } else if (field === 'onboardingPass') {
+      setOnboardingPass(nextVal);
+      setOnboardingError('');
+      setOnboardingCursorPos(nextCursor);
+    } else if (field === 'onboardingConfirmPass') {
+      setOnboardingConfirmPass(nextVal);
+      setOnboardingError('');
+      setOnboardingCursorPos(nextCursor);
+    } else if (field === 'restoreName') {
+      setRestoreName(nextVal);
+      setRestoreError('');
+      setOnboardingCursorPos(nextCursor);
+    } else if (field === 'restorePass') {
+      setRestorePass(nextVal);
+      setRestoreError('');
+      setOnboardingCursorPos(nextCursor);
+    }
+  }, []);
+
+  const handleOnboardingKeyboardSubmit = useCallback(() => {
+    const meta = onboardingMetaRef.current;
+    const field = meta.activeField;
+    if (field === 'onboardingName') {
+      if (meta.backupEnabled) {
+        activateOnboardingField('onboardingPass', meta.onboardingPass.length);
+        onboardingFieldRefs.current.onboardingPass?.focus();
+      } else {
+        void handleCreateIdentityRef.current?.();
+      }
+    } else if (field === 'onboardingPass') {
+      activateOnboardingField('onboardingConfirmPass', meta.onboardingConfirmPass.length);
+      onboardingFieldRefs.current.onboardingConfirmPass?.focus();
+    } else if (field === 'onboardingConfirmPass') {
+      void handleCreateIdentityRef.current?.();
+    } else if (field === 'restoreName') {
+      activateOnboardingField('restorePass', meta.restorePass.length);
+      onboardingFieldRefs.current.restorePass?.focus();
+    } else if (field === 'restorePass') {
+      void handleRestoreOnboardingRef.current?.();
+    }
+  }, [activateOnboardingField]);
+
+  const handleOnboardingKeyboardClose = useCallback(() => {
+    setOnboardingKeyboardOpen(false);
+  }, []);
+
+  useLayoutEffect(() => {
+    if (identity) return;
+    const el = onboardingFieldRefs.current[activeOnboardingField];
+    if (!el) return;
+    const currentVal = onboardingMetaRef.current[activeOnboardingField] || '';
+    const clampedPos = Math.min(Math.max(0, onboardingCursorPos), currentVal.length);
+    if (document.activeElement === el) {
+      try {
+        el.setSelectionRange(clampedPos, clampedPos);
+      } catch {
+        // Ignore selection errors
+      }
+    }
+    if (clampedPos >= currentVal.length - 1) {
+      el.scrollLeft = el.scrollWidth;
+    }
+  }, [
+    identity,
+    activeOnboardingField,
+    onboardingCursorPos,
+    onboardingName,
+    onboardingPass,
+    onboardingConfirmPass,
+    restoreName,
+    restorePass,
+  ]);
+
+  useEffect(() => {
+    if (identity || !onboardingKeyboardOpen || showVaultModal || showSettingsModal) return;
+    const el = onboardingFieldRefs.current[activeOnboardingField];
+    if (!el) return;
+    const raf = window.requestAnimationFrame(() => {
+      try {
+        el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      } catch {
+        // Ignore scroll errors
+      }
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [identity, activeOnboardingField, onboardingKeyboardOpen, showVaultModal, showSettingsModal]);
 
   const handleSendMessage = async (e?: React.FormEvent) => {
     if (e && typeof e.preventDefault === 'function') e.preventDefault();
@@ -6344,9 +6501,25 @@ export default function App() {
       onboardingNameCheck !== null &&
       !onboardingNameCheck.available &&
       !onboardingNameCheck.offline;
+    const activeOnboardingValue =
+      activeOnboardingField === 'onboardingName'
+        ? onboardingName
+        : activeOnboardingField === 'onboardingPass'
+        ? onboardingPass
+        : activeOnboardingField === 'onboardingConfirmPass'
+        ? onboardingConfirmPass
+        : activeOnboardingField === 'restoreName'
+        ? restoreName
+        : restorePass;
+
     return (
-      <div className="min-h-dvh h-dvh w-full overflow-y-auto overflow-x-hidden bg-white dark:bg-slate-900 sm:bg-[#F6F7F9] sm:dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col sm:items-center sm:p-6">
-        <div className="w-full max-w-none sm:max-w-md min-h-full sm:min-h-0 flex-1 sm:flex-none sm:my-auto rounded-none sm:rounded-3xl border-0 sm:border sm:border-slate-200 dark:sm:border-slate-800 bg-white dark:bg-slate-900 px-5 sm:p-8 pt-[max(1.25rem,env(safe-area-inset-top))] pb-[max(1.5rem,env(safe-area-inset-bottom))] sm:pt-8 sm:pb-8 shadow-none sm:shadow-sm flex flex-col justify-start space-y-6">
+      <div className="h-dvh w-full overflow-hidden bg-white dark:bg-slate-900 sm:bg-[#F6F7F9] sm:dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col">
+        <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden flex flex-col sm:items-center sm:p-6">
+        <div
+          className={`w-full max-w-none sm:max-w-md min-h-full sm:min-h-0 flex-1 sm:flex-none sm:my-auto rounded-none sm:rounded-3xl border-0 sm:border sm:border-slate-200 dark:sm:border-slate-800 bg-white dark:bg-slate-900 px-5 sm:p-8 pt-[max(1.25rem,env(safe-area-inset-top))] sm:pt-8 shadow-none sm:shadow-sm flex flex-col justify-start space-y-6 ${
+            onboardingKeyboardOpen ? 'pb-6 sm:pb-8' : 'pb-[max(1.5rem,env(safe-area-inset-bottom))] sm:pb-8'
+          }`}
+        >
           <div className="flex items-center gap-3">
             <img
               src="/pwa-192x192.png"
@@ -6360,6 +6533,23 @@ export default function App() {
               </div>
               <p className="text-sm font-medium text-slate-500 dark:text-slate-400 mt-0.5">Mensagens Privadas Anônimas</p>
             </div>
+            <button
+              type="button"
+              onClick={() => setOnboardingKeyboardOpen((prev) => !prev)}
+              title={
+                onboardingKeyboardOpen
+                  ? 'Teclado Seguro Ativo (Toque para ocultar)'
+                  : 'Abrir Teclado Seguro SeloChat'
+              }
+              aria-label="Alternar teclado seguro"
+              className={`min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-xl border transition-colors cursor-pointer shrink-0 ${
+                onboardingKeyboardOpen
+                  ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-400 border-emerald-400 dark:border-emerald-600'
+                  : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+              }`}
+            >
+              <Keyboard className="w-5 h-5" />
+            </button>
           </div>
 
           <div className="grid grid-cols-2 gap-1 rounded-xl bg-slate-100 dark:bg-slate-800 p-1">
@@ -6368,6 +6558,7 @@ export default function App() {
               onClick={() => {
                 setOnboardingMode('create');
                 setRestoreError('');
+                activateOnboardingField('onboardingName', onboardingName.length);
               }}
               className={`min-h-[44px] rounded-lg text-sm font-semibold transition-colors cursor-pointer ${
                 onboardingMode === 'create'
@@ -6382,6 +6573,7 @@ export default function App() {
               onClick={() => {
                 setOnboardingMode('restore');
                 setRestoreError('');
+                activateOnboardingField('restoreName', restoreName.length);
               }}
               className={`min-h-[44px] rounded-lg text-sm font-semibold transition-colors cursor-pointer ${
                 onboardingMode === 'restore'
@@ -6410,20 +6602,37 @@ export default function App() {
                     Nome único no Selo
                   </label>
                   <input
+                    ref={(el) => {
+                      onboardingFieldRefs.current.onboardingName = el;
+                    }}
                     id="display-name-input"
                     type="text"
                     required
                     minLength={2}
                     maxLength={32}
                     value={onboardingName}
+                    inputMode={onboardingKeyboardOpen ? 'none' : 'text'}
+                    autoComplete="off"
+                    autoCorrect="off"
+                    autoCapitalize="off"
+                    spellCheck={false}
+                    data-form-type="other"
+                    data-lpignore="true"
+                    onFocus={(e) => activateOnboardingField('onboardingName', e.currentTarget.selectionEnd)}
+                    onClick={(e) => activateOnboardingField('onboardingName', e.currentTarget.selectionEnd)}
+                    onSelect={(e) => setOnboardingCursorPos(e.currentTarget.selectionEnd ?? onboardingName.length)}
                     onChange={(e) => {
-                      setOnboardingName(e.target.value);
+                      const val = e.target.value.slice(0, 32);
+                      setOnboardingName(val);
+                      setOnboardingCursorPos(e.target.selectionEnd ?? val.length);
                       setOnboardingError('');
                     }}
                     placeholder="Ex: selo"
                     className={`w-full h-12 rounded-xl border bg-slate-50 dark:bg-slate-950 px-3.5 text-base text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:bg-white dark:focus:bg-slate-950 ${
                       nameTakenOnServer || onboardingError
                         ? 'border-red-400 dark:border-red-500 focus:ring-red-500'
+                        : onboardingKeyboardOpen && activeOnboardingField === 'onboardingName'
+                        ? 'border-teal-600 ring-2 ring-teal-600/30 bg-white dark:bg-slate-950'
                         : 'border-slate-300 dark:border-slate-700 focus:ring-teal-600'
                     }`}
                   />
@@ -6503,18 +6712,35 @@ export default function App() {
                         Crie uma senha
                       </label>
                       <input
+                        ref={(el) => {
+                          onboardingFieldRefs.current.onboardingPass = el;
+                        }}
                         id="onboarding-pass-input"
                         type="password"
                         value={onboardingPass}
+                        inputMode={onboardingKeyboardOpen ? 'none' : 'text'}
+                        autoComplete="off"
+                        autoCorrect="off"
+                        autoCapitalize="off"
+                        spellCheck={false}
+                        data-form-type="other"
+                        data-lpignore="true"
+                        onFocus={(e) => activateOnboardingField('onboardingPass', e.currentTarget.selectionEnd)}
+                        onClick={(e) => activateOnboardingField('onboardingPass', e.currentTarget.selectionEnd)}
+                        onSelect={(e) => setOnboardingCursorPos(e.currentTarget.selectionEnd ?? onboardingPass.length)}
                         onChange={(e) => {
                           setOnboardingPass(e.target.value);
+                          setOnboardingCursorPos(e.target.selectionEnd ?? e.target.value.length);
                           setOnboardingError('');
                         }}
                         placeholder="Crie uma senha"
-                        autoComplete="new-password"
                         required
                         minLength={ZK_MIN_PASSWORD_LENGTH}
-                        className="w-full h-11 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3.5 text-base text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-teal-600"
+                        className={`w-full h-11 rounded-xl border bg-white dark:bg-slate-950 px-3.5 text-base text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 ${
+                          onboardingKeyboardOpen && activeOnboardingField === 'onboardingPass'
+                            ? 'border-teal-600 ring-2 ring-teal-600/30'
+                            : 'border-slate-300 dark:border-slate-700 focus:ring-teal-600'
+                        }`}
                       />
                     </div>
 
@@ -6523,18 +6749,35 @@ export default function App() {
                         Repita a senha
                       </label>
                       <input
+                        ref={(el) => {
+                          onboardingFieldRefs.current.onboardingConfirmPass = el;
+                        }}
                         id="onboarding-confirm-pass-input"
                         type="password"
                         value={onboardingConfirmPass}
+                        inputMode={onboardingKeyboardOpen ? 'none' : 'text'}
+                        autoComplete="off"
+                        autoCorrect="off"
+                        autoCapitalize="off"
+                        spellCheck={false}
+                        data-form-type="other"
+                        data-lpignore="true"
+                        onFocus={(e) => activateOnboardingField('onboardingConfirmPass', e.currentTarget.selectionEnd)}
+                        onClick={(e) => activateOnboardingField('onboardingConfirmPass', e.currentTarget.selectionEnd)}
+                        onSelect={(e) => setOnboardingCursorPos(e.currentTarget.selectionEnd ?? onboardingConfirmPass.length)}
                         onChange={(e) => {
                           setOnboardingConfirmPass(e.target.value);
+                          setOnboardingCursorPos(e.target.selectionEnd ?? e.target.value.length);
                           setOnboardingError('');
                         }}
                         placeholder="Repita a senha"
-                        autoComplete="new-password"
                         required
                         minLength={ZK_MIN_PASSWORD_LENGTH}
-                        className="w-full h-11 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3.5 text-base text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-teal-600"
+                        className={`w-full h-11 rounded-xl border bg-white dark:bg-slate-950 px-3.5 text-base text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 ${
+                          onboardingKeyboardOpen && activeOnboardingField === 'onboardingConfirmPass'
+                            ? 'border-teal-600 ring-2 ring-teal-600/30'
+                            : 'border-slate-300 dark:border-slate-700 focus:ring-teal-600'
+                        }`}
                       />
                       <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400">
                         Mínimo de {ZK_MIN_PASSWORD_LENGTH} caracteres. Só você conhece essa senha.
@@ -6589,17 +6832,34 @@ export default function App() {
                     Nome do perfil
                   </label>
                   <input
+                    ref={(el) => {
+                      onboardingFieldRefs.current.restoreName = el;
+                    }}
                     id="restore-name-input"
                     type="text"
                     required
                     value={restoreName}
+                    inputMode={onboardingKeyboardOpen ? 'none' : 'text'}
+                    autoComplete="off"
+                    autoCorrect="off"
+                    autoCapitalize="off"
+                    spellCheck={false}
+                    data-form-type="other"
+                    data-lpignore="true"
+                    onFocus={(e) => activateOnboardingField('restoreName', e.currentTarget.selectionEnd)}
+                    onClick={(e) => activateOnboardingField('restoreName', e.currentTarget.selectionEnd)}
+                    onSelect={(e) => setOnboardingCursorPos(e.currentTarget.selectionEnd ?? restoreName.length)}
                     onChange={(e) => {
                       setRestoreName(e.target.value);
+                      setOnboardingCursorPos(e.target.selectionEnd ?? e.target.value.length);
                       setRestoreError('');
                     }}
                     placeholder="Digite o nome usado no perfil"
-                    autoComplete="off"
-                    className="w-full h-12 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3.5 text-base text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:bg-white dark:focus:bg-slate-950"
+                    className={`w-full h-12 rounded-xl border bg-slate-50 dark:bg-slate-950 px-3.5 text-base text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:bg-white dark:focus:bg-slate-950 ${
+                      onboardingKeyboardOpen && activeOnboardingField === 'restoreName'
+                        ? 'border-teal-600 ring-2 ring-teal-600/30 bg-white dark:bg-slate-950'
+                        : 'border-slate-300 dark:border-slate-700 focus:ring-teal-600'
+                    }`}
                   />
                 </div>
 
@@ -6608,17 +6868,34 @@ export default function App() {
                     Senha do cofre
                   </label>
                   <input
+                    ref={(el) => {
+                      onboardingFieldRefs.current.restorePass = el;
+                    }}
                     id="restore-pass-input"
                     type="password"
                     required
                     value={restorePass}
+                    inputMode={onboardingKeyboardOpen ? 'none' : 'text'}
+                    autoComplete="off"
+                    autoCorrect="off"
+                    autoCapitalize="off"
+                    spellCheck={false}
+                    data-form-type="other"
+                    data-lpignore="true"
+                    onFocus={(e) => activateOnboardingField('restorePass', e.currentTarget.selectionEnd)}
+                    onClick={(e) => activateOnboardingField('restorePass', e.currentTarget.selectionEnd)}
+                    onSelect={(e) => setOnboardingCursorPos(e.currentTarget.selectionEnd ?? restorePass.length)}
                     onChange={(e) => {
                       setRestorePass(e.target.value);
+                      setOnboardingCursorPos(e.target.selectionEnd ?? e.target.value.length);
                       setRestoreError('');
                     }}
                     placeholder="Digite a senha do cofre"
-                    autoComplete="current-password"
-                    className="w-full h-12 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3.5 text-base text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:bg-white dark:focus:bg-slate-950"
+                    className={`w-full h-12 rounded-xl border bg-slate-50 dark:bg-slate-950 px-3.5 text-base text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:bg-white dark:focus:bg-slate-950 ${
+                      onboardingKeyboardOpen && activeOnboardingField === 'restorePass'
+                        ? 'border-teal-600 ring-2 ring-teal-600/30 bg-white dark:bg-slate-950'
+                        : 'border-slate-300 dark:border-slate-700 focus:ring-teal-600'
+                    }`}
                   />
                 </div>
 
@@ -6691,6 +6968,19 @@ export default function App() {
             </div>
           )}
         </div>
+        </div>
+
+        {onboardingKeyboardOpen && !showVaultModal && !showSettingsModal && (
+          <SeloAdvancedKeyboard
+            value={activeOnboardingValue}
+            cursorPosition={onboardingCursorPos}
+            onChange={handleOnboardingKeyboardChange}
+            onSubmit={handleOnboardingKeyboardSubmit}
+            onClose={handleOnboardingKeyboardClose}
+            showSuggestions={false}
+            privacyLabel="Teclado Seguro SeloChat · Protegido no aparelho"
+          />
+        )}
 
         {showSettingsModal && (
           <SettingsModal

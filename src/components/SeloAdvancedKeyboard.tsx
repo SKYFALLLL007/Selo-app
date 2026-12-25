@@ -15,6 +15,7 @@ interface SeloAdvancedKeyboardProps {
   onSubmit: () => void;
   onClose: () => void;
   showSuggestions?: boolean;
+  privacyLabel?: string;
 }
 
 type KeyboardMode = 'letters' | 'symbols_1' | 'symbols_2';
@@ -54,6 +55,7 @@ const SeloAdvancedKeyboardInner: React.FC<SeloAdvancedKeyboardProps> = ({
   onSubmit,
   onClose,
   showSuggestions = true,
+  privacyLabel = 'Teclado Seguro SeloChat · Sem histórico',
 }) => {
   const [mode, setMode] = useState<KeyboardMode>('letters');
   const [shiftState, setShiftState] = useState<'off' | 'once' | 'caps'>('off');
@@ -391,7 +393,9 @@ const SeloAdvancedKeyboardInner: React.FC<SeloAdvancedKeyboardProps> = ({
             ))
           ) : (
             <div className="flex-1 flex items-center px-2.5 text-[12px] text-[#70757a] font-normal">
-              <span>{showSuggestions ? 'Sugestões em Português (BR)' : 'Busca segura'}</span>
+              <span className="truncate">
+                {showSuggestions ? 'Sugestões em Português (BR)' : privacyLabel}
+              </span>
             </div>
           )}
         </div>
