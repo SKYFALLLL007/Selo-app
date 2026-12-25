@@ -502,7 +502,10 @@ class SeloMotorTelemetryBus {
     let relayOk = false;
     if (isRelayServerAvailable()) {
       try {
-        const res = await fetch(buildApiUrl('/api/health'), { cache: 'no-store' });
+        const res = await fetch(buildApiUrl('/api/health'), {
+          cache: 'no-store',
+          signal: AbortSignal.timeout(2000),
+        });
         relayOk = res.ok;
         this.emit({
           module: 'relay',

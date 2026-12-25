@@ -41,7 +41,10 @@ export const SeloSentinelModal: React.FC<SeloSentinelModalProps> = ({
   const syncServerTelemetry = useCallback(async () => {
     if (!isRelayServerAvailable() || !identity) return;
     try {
-      const chRes = await fetch(buildApiUrl('/api/auth/challenge'), { cache: 'no-store' });
+      const chRes = await fetch(buildApiUrl('/api/auth/challenge'), {
+        cache: 'no-store',
+        signal: AbortSignal.timeout(3000),
+      });
       if (!chRes.ok) return;
       const chData = (await chRes.json()) as {
         ok?: boolean;
@@ -66,6 +69,7 @@ export const SeloSentinelModal: React.FC<SeloSentinelModalProps> = ({
           nonce: chData.nonce,
           proof,
         }),
+        signal: AbortSignal.timeout(3000),
       });
       if (!tokRes.ok) return;
       const tokData = (await tokRes.json()) as { ok?: boolean; token?: string };
@@ -76,6 +80,7 @@ export const SeloSentinelModal: React.FC<SeloSentinelModalProps> = ({
         headers: {
           Authorization: `Bearer ${tokData.token}`,
         },
+        signal: AbortSignal.timeout(3000),
       });
       if (!res.ok) return;
       const data = (await res.json()) as {

@@ -238,6 +238,9 @@ import { SeloSentinelModal } from './components/SeloSentinelModal';
 import { SeloMotorDigitalModal } from './components/SeloMotorDigitalModal';
 import { VoiceCallBar, type VoiceCallStatus } from './components/VoiceCallBar';
 import { YouTubeWatchPanel, type WatchTogetherState } from './components/YouTubeWatchPanel';
+import { SeloSpellSuggestionBar } from './components/SeloSpellSuggestionBar';
+import { SeloAdvancedKeyboard } from './components/SeloAdvancedKeyboard';
+import { seloSpellEngine, type SpellCheckResult } from './lib/seloSpellEngine';
 import {
   checkUniqueNameAvailability,
   registerUniqueNameOnServer,
@@ -407,6 +410,55 @@ export default function App() {
   const [searchingDirectory, setSearchingDirectory] = useState(false);
   const [composerMode, setComposerMode] = useState<MessageTransport>('local-network');
   const [draftText, setDraftText] = useState('');
+  const [showInAppKeyboard, setShowInAppKeyboard] = useState(true);
+  const [keyboardCursorPos, setKeyboardCursorPos] = useState(0);
+  const [showSearchKeyboard, setShowSearchKeyboard] = useState(false);
+  const [searchCursorPos, setSearchCursorPos] = useState(0);
+  const [spellResult, setSpellResult] = useState<SpellCheckResult | null>(null);
+  const [composerFocused, setComposerFocused] = useState(false);
+  const composerTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const handleSendMessageRef = useRef<((e?: React.FormEvent) => Promise<void>) | null>(null);
+  const draftTextRef = useRef(draftText);
+  draftTextRef.current = draftText;
+  const searchQueryRef = useRef(searchQuery);
+  searchQueryRef.current = searchQuery;
+  const composerMetaRef = useRef<{
+    composerMode: MessageTransport;
+    peerId: string | null;
+    hasError: boolean;
+  }>({ composerMode, peerId: null, hasError: false });
+  const spellDebounceRef = useRef<number | null>(null);
+
+  const triggerSpellCheck = useCallback((text: string, cursorIndex: number) => {
+    if (spellDebounceRef.current) window.clearTimeout(spellDebounceRef.current);
+    spellDebounceRef.current = window.setTimeout(() => {
+      const res = seloSpellEngine.analyze(text, cursorIndex);
+      setSpellResult(res);
+    }, 35);
+  }, []);
+
+  const handleApplySpellSuggestion = useCallback((replacement: string, start: number, end: number) => {
+    setDraftText((prev) => {
+      const before = prev.slice(0, start);
+      const after = prev.slice(end);
+      const needsSpace = after.length === 0 || !/^\s/.test(after);
+      const nextVal = `${before}${replacement}${needsSpace ? ' ' : ''}${after}`;
+      const nextCaret = before.length + replacement.length + (needsSpace ? 1 : 0);
+
+      window.requestAnimationFrame(() => {
+        const textarea = composerTextareaRef.current;
+        if (textarea) {
+          textarea.focus();
+          textarea.setSelectionRange(nextCaret, nextCaret);
+        }
+      });
+
+      return nextVal;
+    });
+    setSpellResult(null);
+  }, []);
+
   const [composerError, setComposerError] = useState('');
   const [sending, setSending] = useState(false);
   const [uploadProgress, setUploadProgress] = useState<{
@@ -4001,6 +4053,10 @@ export default function App() {
 
   const lastActiveMsgId = activeThread.length > 0 ? activeThread[activeThread.length - 1].id : null;
 
+  useEffect(() => {
+    setSpellResult(null);
+  }, [selectedPeerId]);
+
   const pinThreadToBottomNow = useCallback((smooth = false) => {
     const container = threadScrollContainerRef.current;
     if (!container) return;
@@ -4018,6 +4074,57 @@ export default function App() {
       pinThreadToBottomNow(false);
     }
   }, [pinThreadToBottomNow]);
+
+  useEffect(() => {
+    if (showInAppKeyboard && activeView === 'chats' && selectedPeerId && !isAppLocked) {
+      shouldAutoScrollRef.current = true;
+      setIsThreadScrolledUp(false);
+      window.requestAnimationFrame(() => {
+        pinThreadToBottomNow(false);
+      });
+      const t = window.setTimeout(() => {
+        pinThreadToBottomNow(false);
+      }, 90);
+      return () => window.clearTimeout(t);
+    }
+  }, [showInAppKeyboard, activeView, selectedPeerId, isAppLocked, pinThreadToBottomNow]);
+
+  useLayoutEffect(() => {
+    const el = composerTextareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    const nextHeight = Math.min(Math.max(el.scrollHeight, 48), 128);
+    el.style.height = `${nextHeight}px`;
+
+    const clampedPos = Math.min(Math.max(0, keyboardCursorPos), draftText.length);
+    if (document.activeElement === el) {
+      try {
+        el.setSelectionRange(clampedPos, clampedPos);
+      } catch {
+        // Ignore selection errors
+      }
+    }
+    if (clampedPos >= draftText.length - 1) {
+      el.scrollTop = el.scrollHeight;
+    }
+  }, [draftText, keyboardCursorPos, showInAppKeyboard, activeView, selectedPeerId]);
+
+  useLayoutEffect(() => {
+    if (!isSearchOpen) return;
+    const el = searchInputRef.current;
+    if (!el) return;
+    const clampedPos = Math.min(Math.max(0, searchCursorPos), searchQuery.length);
+    if (document.activeElement === el) {
+      try {
+        el.setSelectionRange(clampedPos, clampedPos);
+      } catch {
+        // Ignore selection errors
+      }
+    }
+    if (clampedPos >= searchQuery.length - 1) {
+      el.scrollLeft = el.scrollWidth;
+    }
+  }, [searchQuery, searchCursorPos, isSearchOpen, showSearchKeyboard]);
 
   useLayoutEffect(() => {
     const isYoutubeCurrentlyOpen = selectedPeerId ? Boolean(youtubeOpenByPeer[selectedPeerId]) : false;
@@ -4314,8 +4421,8 @@ export default function App() {
     }
   };
 
-  const handleSendMessage = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleSendMessage = async (e?: React.FormEvent) => {
+    if (e && typeof e.preventDefault === 'function') e.preventDefault();
     if (!identity || !activeContact || !draftText.trim() || sending) return;
     if (!activeContact.verified) {
       setComposerError('Toque em "Verificar" para liberar as mensagens desta conversa.');
@@ -4323,6 +4430,7 @@ export default function App() {
     }
 
     const text = draftText.trim();
+    setSpellResult(null);
     if (localTypingStopTimerRef.current !== null) {
       window.clearTimeout(localTypingStopTimerRef.current);
       localTypingStopTimerRef.current = null;
@@ -4335,6 +4443,7 @@ export default function App() {
     setUnreadDividerByPeer(null);
     setSending(true);
     setDraftText('');
+    setKeyboardCursorPos(0);
     try {
       await withPeerLock(activeContact.peerId, async () => {
         const latestContact =
@@ -4414,6 +4523,59 @@ export default function App() {
       setSending(false);
     }
   };
+
+  handleSendMessageRef.current = handleSendMessage;
+  composerMetaRef.current = {
+    composerMode,
+    peerId: activeContact?.peerId ?? null,
+    hasError: Boolean(composerError),
+  };
+
+  const handleInAppKeyboardChange = useCallback(
+    (nextVal: string, nextCursor: number) => {
+      const wasEmpty = draftTextRef.current.length === 0;
+      draftTextRef.current = nextVal;
+      setDraftText(nextVal);
+      setKeyboardCursorPos(nextCursor);
+      const meta = composerMetaRef.current;
+      if (meta.hasError) setComposerError('');
+      if (meta.composerMode === 'local-network' && meta.peerId) {
+        notifyTypingActivity(meta.peerId, nextVal.trim().length > 0);
+      }
+      if (wasEmpty && nextVal.length > 0) {
+        shouldAutoScrollRef.current = true;
+        setIsThreadScrolledUp(false);
+        pinThreadToBottomNow(false);
+      }
+    },
+    [notifyTypingActivity, pinThreadToBottomNow]
+  );
+
+  const handleInAppKeyboardSubmit = useCallback(() => {
+    void handleSendMessageRef.current?.();
+  }, []);
+
+  const handleInAppKeyboardClose = useCallback(() => {
+    setShowInAppKeyboard(false);
+  }, []);
+
+  const handleSearchKeyboardChange = useCallback((nextVal: string, nextCursor: number) => {
+    searchQueryRef.current = nextVal;
+    setSearchQuery(nextVal);
+    setSearchCursorPos(nextCursor);
+  }, []);
+
+  const handleSearchKeyboardSubmit = useCallback(() => {
+    const q = searchQueryRef.current.trim();
+    if (q.length >= 2) {
+      saveSearchHistoryTerm(q);
+    }
+    setShowSearchKeyboard(false);
+  }, [saveSearchHistoryTerm]);
+
+  const handleSearchKeyboardClose = useCallback(() => {
+    setShowSearchKeyboard(false);
+  }, []);
 
   const handleSendFileAttachment = async (file: File, forceViewOnce?: boolean) => {
     if (!identity || !activeContact || sending) return;
@@ -6948,7 +7110,11 @@ export default function App() {
             {/* Search Trigger (opens full-screen Buscar Chats) */}
             <button
               type="button"
-              onClick={() => setIsSearchOpen(true)}
+              onClick={() => {
+                setIsSearchOpen(true);
+                setShowSearchKeyboard(true);
+                setSearchCursorPos(searchQuery.length);
+              }}
               className="w-full h-9 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 flex items-center gap-2 text-left text-sm text-slate-400 dark:text-slate-500 hover:bg-slate-100/80 dark:hover:bg-slate-900 transition-colors cursor-pointer"
             >
               <Search className="w-4 h-4 text-slate-400 shrink-0" />
@@ -8062,7 +8228,11 @@ export default function App() {
               {/* Message & Audio Composer (Always pinned at bottom below thread) */}
               <div
                 className={`shrink-0 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 ${
-                  isYoutubeOpen
+                  showInAppKeyboard
+                    ? isYoutubeOpen
+                      ? 'p-2.5 sm:p-3 space-y-2'
+                      : 'p-2.5 sm:p-3.5 space-y-2'
+                    : isYoutubeOpen
                     ? 'p-2.5 sm:p-3.5 pb-[calc(0.625rem+env(safe-area-inset-bottom))] sm:pb-[calc(0.875rem+env(safe-area-inset-bottom))] space-y-2'
                     : 'p-3 sm:p-4 pb-[calc(0.75rem+env(safe-area-inset-bottom))] sm:pb-[calc(1rem+env(safe-area-inset-bottom))] space-y-2'
                 }`}
@@ -8164,42 +8334,91 @@ export default function App() {
                     </div>
                   </div>
                 ) : (
-                  <form onSubmit={handleSendMessage} className="flex items-end gap-2">
-                    <textarea
-                      rows={1}
-                      value={draftText}
-                      inputMode="text"
-                      autoComplete="off"
-                      autoCorrect="off"
-                      autoCapitalize="off"
-                      spellCheck={false}
-                      data-form-type="other"
-                      data-lpignore="true"
-                      onChange={(e) => {
-                        const nextVal = e.target.value;
-                        setDraftText(nextVal);
-                        if (composerError) setComposerError('');
-                        if (composerMode === 'local-network') {
-                          notifyTypingActivity(activeContact.peerId, nextVal.trim().length > 0);
+                  <div className="flex flex-col w-full gap-1">
+                    {!showInAppKeyboard && (
+                      <SeloSpellSuggestionBar
+                        result={spellResult}
+                        visible={composerFocused && Boolean(spellResult)}
+                        onApply={handleApplySpellSuggestion}
+                      />
+                    )}
+                    <form onSubmit={handleSendMessage} className="flex items-end gap-2">
+                      <textarea
+                        ref={composerTextareaRef}
+                        rows={1}
+                        value={draftText}
+                        inputMode={showInAppKeyboard ? 'none' : 'text'}
+                        autoComplete="off"
+                        autoCorrect="off"
+                        autoCapitalize="off"
+                        spellCheck={false}
+                        data-form-type="other"
+                        data-lpignore="true"
+                        onFocus={() => {
+                          setComposerFocused(true);
+                          const pos = composerTextareaRef.current?.selectionEnd ?? draftText.length;
+                          setKeyboardCursorPos(pos);
+                          triggerSpellCheck(draftText, pos);
+                        }}
+                        onBlur={() => {
+                          window.setTimeout(() => setComposerFocused(false), 250);
+                        }}
+                        onChange={(e) => {
+                          const nextVal = e.target.value;
+                          const nextPos = e.target.selectionEnd ?? nextVal.length;
+                          setDraftText(nextVal);
+                          setKeyboardCursorPos(nextPos);
+                          if (composerError) setComposerError('');
+                          if (composerMode === 'local-network' && activeContact) {
+                            notifyTypingActivity(activeContact.peerId, nextVal.trim().length > 0);
+                          }
+                          triggerSpellCheck(nextVal, nextPos);
+                        }}
+                        onKeyUp={(e) => {
+                          const pos = (e.target as HTMLTextAreaElement).selectionEnd ?? draftText.length;
+                          setKeyboardCursorPos(pos);
+                          triggerSpellCheck(draftText, pos);
+                        }}
+                        onSelect={(e) => {
+                          const pos = (e.target as HTMLTextAreaElement).selectionEnd ?? draftText.length;
+                          setKeyboardCursorPos(pos);
+                        }}
+                        onClick={(e) => {
+                          const pos = (e.target as HTMLTextAreaElement).selectionEnd ?? draftText.length;
+                          setKeyboardCursorPos(pos);
+                          setShowInAppKeyboard(true);
+                          triggerSpellCheck(draftText, pos);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' && !e.shiftKey) {
+                            e.preventDefault();
+                            void handleSendMessage(e);
+                          }
+                        }}
+                        placeholder={
+                          composerMode === 'local-network'
+                            ? isYoutubeOpen
+                              ? `Conversar com ${activeContact.displayName}...`
+                              : viewOnceDraft
+                              ? 'Mensagem cifrada (1x ativa)'
+                              : 'Mensagem cifrada'
+                            : 'Pacote offline: escreva para cifrar em texto...'
                         }
-                      }}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' && !e.shiftKey) {
-                          e.preventDefault();
-                          handleSendMessage(e);
-                        }
-                      }}
-                      placeholder={
-                        composerMode === 'local-network'
-                          ? isYoutubeOpen
-                            ? `Conversar com ${activeContact.displayName}...`
-                            : viewOnceDraft
-                            ? 'Mensagem cifrada (1x ativa)'
-                            : 'Mensagem cifrada'
-                          : 'Pacote offline: escreva para cifrar em texto...'
-                      }
-                      className="flex-1 min-h-[48px] max-h-32 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3.5 py-2.5 text-[16px] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:bg-white dark:focus:bg-slate-950 resize-none"
-                    />
+                        className="flex-1 min-h-[48px] max-h-32 overflow-y-auto leading-[1.35] rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3.5 py-2.5 text-[16px] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:bg-white dark:focus:bg-slate-950 resize-none"
+                      />
+                    <button
+                      type="button"
+                      onClick={() => setShowInAppKeyboard((prev) => !prev)}
+                      title={showInAppKeyboard ? 'Teclado Seguro Ativo (Toque para usar teclado do celular)' : 'Ativar Teclado Seguro SeloChat'}
+                      aria-label="Alternar teclado seguro"
+                      className={`min-h-[48px] min-w-[48px] inline-flex items-center justify-center rounded-xl border transition-colors cursor-pointer shrink-0 ${
+                        showInAppKeyboard
+                          ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-400 border-emerald-400 dark:border-emerald-600'
+                          : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700'
+                      }`}
+                    >
+                      <Keyboard className="w-5 h-5" />
+                    </button>
                     <button
                       type="button"
                       disabled={sending}
@@ -8251,8 +8470,20 @@ export default function App() {
                       </button>
                     )}
                   </form>
-                )}
+                </div>
+              )}
               </div>
+
+              {/* Teclado Seguro SeloChat Avançado (Modelo Branco, 100% Privado em RAM) */}
+              {showInAppKeyboard && (
+                <SeloAdvancedKeyboard
+                  value={draftText}
+                  cursorPosition={keyboardCursorPos}
+                  onChange={handleInAppKeyboardChange}
+                  onSubmit={handleInAppKeyboardSubmit}
+                  onClose={handleInAppKeyboardClose}
+                />
+              )}
             </div>
             );
           })()}
@@ -8351,14 +8582,20 @@ export default function App() {
 
       {/* Full-Screen Buscar Chats Overlay */}
       {isSearchOpen && (
-        <div className="fixed inset-0 z-50 bg-white dark:bg-slate-950 flex flex-col pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]">
+        <div
+          className={`fixed inset-0 z-50 bg-white dark:bg-slate-950 flex flex-col pt-[env(safe-area-inset-top)] ${
+            showSearchKeyboard ? '' : 'pb-[env(safe-area-inset-bottom)]'
+          }`}
+        >
           <div className="shrink-0 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-3 pt-2 pb-2.5 space-y-2">
             <div className="flex items-center gap-2">
               <button
                 type="button"
                 onClick={() => {
                   setIsSearchOpen(false);
+                  setShowSearchKeyboard(false);
                   setSearchQuery('');
+                  setSearchCursorPos(0);
                 }}
                 className="min-h-[38px] min-w-[38px] -ml-1 flex items-center justify-center rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                 aria-label="Voltar"
@@ -8380,31 +8617,75 @@ export default function App() {
               </button>
             </div>
 
-            <div className="relative flex items-center">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3 pointer-events-none" />
-              <input
-                type="search"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && searchQuery.trim().length >= 2) {
-                    saveSearchHistoryTerm(searchQuery);
-                  }
-                }}
-                placeholder="Buscar chats..."
-                autoFocus
-                className="w-full h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 pl-9 pr-8 text-sm text-[#1f1f1f] dark:text-[#e3e3e3] placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:bg-white dark:focus:bg-slate-950"
-              />
-              {searchQuery && (
-                <button
-                  type="button"
-                  onClick={() => setSearchQuery('')}
-                  className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 absolute right-1.5 cursor-pointer"
-                  aria-label="Limpar busca"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              )}
+            <div className="flex items-center gap-2">
+              <div className="relative flex-1 flex items-center min-w-0">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 pointer-events-none" />
+                <input
+                  ref={searchInputRef}
+                  type="search"
+                  value={searchQuery}
+                  inputMode={showSearchKeyboard ? 'none' : 'search'}
+                  autoComplete="off"
+                  autoCorrect="off"
+                  autoCapitalize="off"
+                  spellCheck={false}
+                  data-form-type="other"
+                  data-lpignore="true"
+                  onFocus={(e) => {
+                    const pos = e.currentTarget.selectionEnd ?? searchQuery.length;
+                    setSearchCursorPos(pos);
+                    setShowSearchKeyboard(true);
+                  }}
+                  onClick={(e) => {
+                    const pos = e.currentTarget.selectionEnd ?? searchQuery.length;
+                    setSearchCursorPos(pos);
+                    setShowSearchKeyboard(true);
+                  }}
+                  onSelect={(e) => {
+                    const pos = e.currentTarget.selectionEnd ?? searchQuery.length;
+                    setSearchCursorPos(pos);
+                  }}
+                  onChange={(e) => {
+                    const nextVal = e.target.value;
+                    const nextPos = e.target.selectionEnd ?? nextVal.length;
+                    setSearchQuery(nextVal);
+                    setSearchCursorPos(nextPos);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && searchQuery.trim().length >= 2) {
+                      saveSearchHistoryTerm(searchQuery);
+                    }
+                  }}
+                  placeholder="Buscar chats..."
+                  className="w-full h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 pl-9 pr-8 text-sm text-[#1f1f1f] dark:text-[#e3e3e3] placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:bg-white dark:focus:bg-slate-950"
+                />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearchQuery('');
+                      setSearchCursorPos(0);
+                    }}
+                    className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 absolute right-1.5 cursor-pointer"
+                    aria-label="Limpar busca"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowSearchKeyboard((prev) => !prev)}
+                title={showSearchKeyboard ? 'Ocultar Teclado Seguro' : 'Abrir Teclado Seguro'}
+                aria-label="Alternar teclado na busca"
+                className={`h-10 w-10 inline-flex items-center justify-center rounded-xl border transition-colors cursor-pointer shrink-0 ${
+                  showSearchKeyboard
+                    ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-400 border-emerald-400 dark:border-emerald-600'
+                    : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                <Keyboard className="w-5 h-5" />
+              </button>
             </div>
 
             {/* Network Signal & Single Oculto / Visível Toggle */}
@@ -8433,6 +8714,7 @@ export default function App() {
                   type="button"
                   onClick={() => {
                     setIsSearchOpen(false);
+                    setShowSearchKeyboard(false);
                     setShowSettingsModal(true);
                   }}
                   className="min-h-[36px] inline-flex items-center gap-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 px-3 py-1.5 text-xs font-medium text-white transition-colors cursor-pointer whitespace-nowrap shrink-0"
@@ -8490,6 +8772,7 @@ export default function App() {
                             setActiveView('chats');
                             setSelectedPeerId(peer.peerId);
                             setIsSearchOpen(false);
+                            setShowSearchKeyboard(false);
                           }}
                           className="min-h-[32px] rounded-lg border border-slate-300 dark:border-slate-700 px-3 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer shrink-0"
                         >
@@ -8501,6 +8784,7 @@ export default function App() {
                           onClick={() => {
                             sendOrQueueHandshake(peer.peerId);
                             setIsSearchOpen(false);
+                            setShowSearchKeyboard(false);
                           }}
                           className="min-h-[32px] inline-flex items-center gap-1 rounded-lg bg-teal-700 hover:bg-teal-800 px-3 text-xs font-medium text-white cursor-pointer shrink-0"
                         >
@@ -8525,7 +8809,10 @@ export default function App() {
                   >
                     <button
                       type="button"
-                      onClick={() => setSearchQuery(term)}
+                      onClick={() => {
+                        setSearchQuery(term);
+                        setSearchCursorPos(term.length);
+                      }}
                       className="flex-1 min-w-0 flex items-center gap-2.5 text-left text-sm text-slate-800 dark:text-slate-200 cursor-pointer py-1"
                     >
                       <Clock className="w-4 h-4 text-slate-400 dark:text-slate-500 shrink-0" />
@@ -8561,7 +8848,9 @@ export default function App() {
                       setActiveView('chats');
                       setSelectedPeerId(contact.peerId);
                       setSearchQuery('');
+                      setSearchCursorPos(0);
                       setIsSearchOpen(false);
+                      setShowSearchKeyboard(false);
                     }}
                     className="w-full text-left px-4 py-3 flex items-center gap-3 hover:bg-slate-50 dark:hover:bg-slate-900 transition-colors cursor-pointer"
                   >
@@ -8641,7 +8930,9 @@ export default function App() {
                           saveSearchHistoryTerm(searchQuery);
                           void handleConnectDirectoryPeer(peer);
                           setSearchQuery('');
+                          setSearchCursorPos(0);
                           setIsSearchOpen(false);
+                          setShowSearchKeyboard(false);
                         }}
                         className="min-h-[34px] inline-flex items-center gap-1 rounded-lg bg-teal-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-teal-800 cursor-pointer whitespace-nowrap shrink-0"
                       >
@@ -8671,6 +8962,17 @@ export default function App() {
                 </div>
               )}
           </div>
+
+          {showSearchKeyboard && (
+            <SeloAdvancedKeyboard
+              value={searchQuery}
+              cursorPosition={searchCursorPos}
+              onChange={handleSearchKeyboardChange}
+              onSubmit={handleSearchKeyboardSubmit}
+              onClose={handleSearchKeyboardClose}
+              showSuggestions={true}
+            />
+          )}
         </div>
       )}
 

@@ -597,6 +597,7 @@ export async function saveZkVaultToCloud(
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ vaultId, authToken, blob }),
+    signal: AbortSignal.timeout(4000),
   });
 
   const data = (await res.json().catch(() => ({}))) as {
@@ -632,6 +633,7 @@ async function fetchAndDecryptWithKeys(keys: DerivedZkKeys): Promise<SeloVaultPa
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ vaultId }),
+    signal: AbortSignal.timeout(4500),
   });
 
   if (res.status === 429) {

@@ -554,10 +554,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <Keyboard className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
             <div className="min-w-0">
               <p className="text-sm font-semibold text-slate-900 dark:text-white">
-                Teclado em Modo Anônimo
+                Teclado Anônimo com Corretor Local
               </p>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Bloqueia sugestões externas, autocorreção, aprendizado em nuvem, ditado por voz, Autofill e histórico da área de transferência.
+                Bloqueia histórico e envio do teclado externo. O corretor inteligente e o autocompletar rodam 100% na memória do SeloChat sem salvar rastros.
               </p>
             </div>
           </div>

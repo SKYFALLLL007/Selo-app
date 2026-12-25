@@ -316,7 +316,9 @@ export const YouTubeWatchPanel: React.FC<YouTubeWatchPanelProps> = ({
           'A busca por palavra precisa do Servidor do Relé em Ajustes (ou cole direto o link do vídeo do YouTube acima).'
         );
       }
-      const resp = await fetch(buildApiUrl(`/api/youtube/search?q=${encodeURIComponent(q)}`));
+      const resp = await fetch(buildApiUrl(`/api/youtube/search?q=${encodeURIComponent(q)}`), {
+        signal: AbortSignal.timeout(5000),
+      });
       const contentType = resp.headers.get('content-type') || '';
       if (!contentType.includes('application/json')) {
         throw new Error(

@@ -452,7 +452,10 @@ async function getReadyServiceWorker(timeoutMs = 5000): Promise<ServiceWorkerReg
 }
 
 async function fetchVapidPublicKey(): Promise<string> {
-  const res = await fetch(buildApiUrl('/api/push/vapid-public-key'), { cache: 'no-store' });
+  const res = await fetch(buildApiUrl('/api/push/vapid-public-key'), {
+    cache: 'no-store',
+    signal: AbortSignal.timeout(3500),
+  });
   if (!res.ok) {
     throw new Error('Não foi possível obter a chave pública Push do servidor.');
   }
@@ -473,7 +476,10 @@ async function buildPushTargetProofs(
   const seloTargets = targets.filter((t) => t.startsWith('selo_') && Boolean(targetCredentials?.[t]));
   if (seloTargets.length === 0 || !targetCredentials) return {};
 
-  const chRes = await fetch(buildApiUrl('/api/auth/challenge'), { cache: 'no-store' });
+  const chRes = await fetch(buildApiUrl('/api/auth/challenge'), {
+    cache: 'no-store',
+    signal: AbortSignal.timeout(3500),
+  });
   const chData = (await chRes.json().catch(() => ({}))) as {
     ok?: boolean;
     nonce?: string;
@@ -522,6 +528,7 @@ async function syncNativePollToken(
           targets: slicedTargets,
           ...proofPayload,
         }),
+        signal: AbortSignal.timeout(3500),
       });
       const data = (await res.json().catch(() => ({}))) as { ok?: boolean; pollToken?: string };
       if (res.ok && data.ok && typeof data.pollToken === 'string') {
@@ -588,6 +595,7 @@ async function syncNativeFcmToken(
             targets: slicedTargets,
             ...proofPayload,
           }),
+          signal: AbortSignal.timeout(3500),
         });
         if (res.ok) {
           lastSyncedFcmSignature = sig;
@@ -699,6 +707,7 @@ export async function enableAndSyncBlindPush(
         targets: targets.slice(0, 200),
         ...proofPayload,
       }),
+      signal: AbortSignal.timeout(3500),
     });
 
     if (!res.ok) {
@@ -767,6 +776,7 @@ export async function syncBlindPushTargets(
         targets: targets.slice(0, 200),
         ...proofPayload,
       }),
+      signal: AbortSignal.timeout(3500),
     });
   } catch {
     // Silent background retry next cycle

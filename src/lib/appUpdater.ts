@@ -93,6 +93,7 @@ export async function fetchLatestApkInfo(): Promise<ApkLatestInfo | null> {
     const res = await fetch(buildApiUrl('/api/apk/latest'), {
       cache: 'no-store',
       headers: { Accept: 'application/json' },
+      signal: AbortSignal.timeout(3000),
     });
     const contentType = res.headers.get('content-type') || '';
     if (!res.ok || !contentType.includes('application/json')) {

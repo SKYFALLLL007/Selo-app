@@ -254,6 +254,14 @@ export function useLocalRelay({
     if (isNativeHiddenWithoutCall()) return;
     if (!isRelayServerAvailable() || (typeof navigator !== 'undefined' && !navigator.onLine)) {
       setConnectionState('disconnected');
+      if (reconnectTimerRef.current) window.clearTimeout(reconnectTimerRef.current);
+      if (!isNativeHiddenWithoutCall()) {
+        reconnectTimerRef.current = window.setTimeout(() => {
+          if (identityRef.current && !isNativeHiddenWithoutCall()) {
+            connect();
+          }
+        }, 2500);
+      }
       return;
     }
 
@@ -693,6 +701,8 @@ export function useLocalRelay({
 
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
+    window.addEventListener('selo:network-online', verifyOrReconnect);
+    window.addEventListener('selo:network-offline', handleOffline);
     window.addEventListener('focus', verifyOrReconnect);
     window.addEventListener('pageshow', verifyOrReconnect);
     document.addEventListener('visibilitychange', handleVisibilityChange);
@@ -702,6 +712,8 @@ export function useLocalRelay({
       window.clearInterval(pingInterval);
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
+      window.removeEventListener('selo:network-online', verifyOrReconnect);
+      window.removeEventListener('selo:network-offline', handleOffline);
       window.removeEventListener('focus', verifyOrReconnect);
       window.removeEventListener('pageshow', verifyOrReconnect);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
