@@ -21,6 +21,7 @@ interface SeloAndroidNativeBridge {
   showBlindNotification: (title: string, body: string) => void;
   resetPendingBadge: () => void;
   syncBlindConfig: (serverUrl: string, targetsJson: string, enabled: boolean) => void;
+  syncRevokedFilterConfig?: (revokedIdsJson: string, identitiesJson: string) => void;
   setBlindPollToken?: (token: string) => void;
   consumePollTokenInvalidFlag?: () => boolean;
   getFcmToken?: () => string;
@@ -87,6 +88,40 @@ export function consumeNativePollTokenInvalid(): boolean {
     return Boolean(getNativeAndroidBridge()?.consumePollTokenInvalidFlag?.());
   } catch {
     return false;
+  }
+}
+
+export interface RevokedFilterIdentityEntry {
+  routingIds: string[];
+  privateKeyJwk: PrivateKeyJwk;
+  pqSecretKeyB64?: string;
+}
+
+export function syncNativeRevokedFilterConfig(
+  revokedPeerIds: string[],
+  identities: RevokedFilterIdentityEntry[]
+): void {
+  try {
+    const bridge = getNativeAndroidBridge();
+    if (!bridge || typeof bridge.syncRevokedFilterConfig !== 'function') return;
+    const cleanRevoked = Array.from(
+      new Set(revokedPeerIds.filter((id) => typeof id === 'string' && id.trim().length > 0))
+    ).slice(-200);
+    const cleanIdentities = identities
+      .filter((entry) => entry && entry.privateKeyJwk && Array.isArray(entry.routingIds) && entry.routingIds.length > 0)
+      .slice(0, 120)
+      .map((entry) => ({
+        routingIds: Array.from(new Set(entry.routingIds.filter((id) => typeof id === 'string' && id.trim().length > 0))).slice(0, 8),
+        d: entry.privateKeyJwk.d,
+        x: entry.privateKeyJwk.x,
+        y: entry.privateKeyJwk.y,
+        ...(typeof entry.pqSecretKeyB64 === 'string' && entry.pqSecretKeyB64.length > 0
+          ? { pqSk: entry.pqSecretKeyB64 }
+          : {}),
+      }));
+    bridge.syncRevokedFilterConfig(JSON.stringify(cleanRevoked), JSON.stringify(cleanIdentities));
+  } catch {
+    // Ignore if running on older APK without revoked filter bridge
   }
 }
 
@@ -795,6 +830,7 @@ export async function disableBlindPush(): Promise<void> {
       const token = nativeBridge.getFcmToken?.().trim() || '';
       nativeBridge.setFcmAutoInitEnabled?.(false);
       nativeBridge.syncBlindConfig(getConfiguredServerBaseUrl(), '[]', false);
+      nativeBridge.syncRevokedFilterConfig?.('[]', '[]');
       if (token.length >= 32 && token.length <= 4096) {
         await fetch(buildApiUrl('/api/push/fcm/unregister'), {
           method: 'POST',

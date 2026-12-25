@@ -3450,13 +3450,13 @@ async function startServer() {
   app.post('/api/relay/pending-check', rateLimitPendingCheck, (req, res) => {
     const { targets, pollToken } = (req.body || {}) as { targets?: unknown; pollToken?: unknown };
     if (!Array.isArray(targets) || targets.length === 0) {
-      res.json({ ok: true, count: 0, hasPending: false, incomingCall: null, livePulses: [] });
+      res.json({ ok: true, count: 0, hasPending: false, incomingCall: null, livePulses: [], pendingInspect: [] });
       return;
     }
     const now = Date.now();
     let totalPending = 0;
     let latestPendingTs = 0;
-    let incomingCall: { callId: string; fromName: string; timestamp: number } | null = null;
+    let incomingCall: { callId: string; fromPeerId: string; fromName: string; timestamp: number } | null = null;
     const cleanTargets: string[] = [];
     const cleanSet = new Set<string>();
     for (const t of targets) {
@@ -3467,7 +3467,7 @@ async function startServer() {
       }
     }
     if (cleanTargets.length === 0) {
-      res.json({ ok: true, count: 0, latestPendingTs: 0, hasPending: false, incomingCall: null, livePulses: [] });
+      res.json({ ok: true, count: 0, latestPendingTs: 0, hasPending: false, incomingCall: null, livePulses: [], pendingInspect: [] });
       return;
     }
 
@@ -3480,6 +3480,17 @@ async function startServer() {
       isDisposableMailboxId(targetId) || Boolean(authorizedSeloSet && authorizedSeloSet.has(targetId));
 
     const livePulses: Array<{ id: string; toTargetId: string; envelope: string; timestamp: number }> = [];
+    const MAX_INSPECT_ITEMS = 30;
+    const MAX_INSPECT_ENVELOPE_CHARS = 32_768;
+    const MAX_INSPECT_TOTAL_CHARS = 262_144;
+    let inspectCharsUsed = 0;
+    let inspectTruncated = false;
+    const pendingInspect: Array<
+      | { kind: 'handshake'; id: string; ts: number; fromPeerId: string }
+      | { kind: 'direct'; id: string; ts: number; fromPeerId: string }
+      | { kind: 'sealed'; id: string; ts: number; toTargetId: string; sealedEnvelope: string }
+      | { kind: 'unknown'; id: string; ts: number }
+    > = [];
 
     for (const targetId of cleanTargets) {
       const authorized = isTargetAuthorized(targetId);
@@ -3492,18 +3503,59 @@ async function startServer() {
         totalPending += sealed.length;
         for (const item of sealed) {
           if (item.timestamp > latestPendingTs) latestPendingTs = item.timestamp;
+          if (pendingInspect.length >= MAX_INSPECT_ITEMS) {
+            inspectTruncated = true;
+            continue;
+          }
+          const env = typeof item.sealedEnvelope === 'string' ? item.sealedEnvelope : '';
+          if (
+            env.length > 0 &&
+            env.length <= MAX_INSPECT_ENVELOPE_CHARS &&
+            inspectCharsUsed + env.length <= MAX_INSPECT_TOTAL_CHARS
+          ) {
+            inspectCharsUsed += env.length;
+            pendingInspect.push({
+              kind: 'sealed',
+              id: item.id,
+              ts: item.timestamp,
+              toTargetId: item.toTargetId,
+              sealedEnvelope: env,
+            });
+          } else {
+            pendingInspect.push({ kind: 'unknown', id: item.id, ts: item.timestamp });
+          }
         }
       }
       if (direct && direct.length > 0) {
         totalPending += direct.length;
         for (const item of direct) {
           if (item.timestamp > latestPendingTs) latestPendingTs = item.timestamp;
+          if (pendingInspect.length >= MAX_INSPECT_ITEMS) {
+            inspectTruncated = true;
+            continue;
+          }
+          pendingInspect.push({
+            kind: 'direct',
+            id: item.id,
+            ts: item.timestamp,
+            fromPeerId: item.fromPeerId,
+          });
         }
       }
       if (handshakes && handshakes.length > 0) {
         totalPending += handshakes.length;
         for (const item of handshakes) {
           if (item.timestamp > latestPendingTs) latestPendingTs = item.timestamp;
+          if (pendingInspect.length >= MAX_INSPECT_ITEMS) {
+            inspectTruncated = true;
+            continue;
+          }
+          pendingInspect.push({
+            kind: 'handshake',
+            id: `${item.fromPeerId}:${item.timestamp}`,
+            ts: item.timestamp,
+            fromPeerId: item.fromPeerId,
+          });
         }
       }
 
@@ -3532,6 +3584,7 @@ async function startServer() {
       if (matchedTarget) {
         incomingCall = {
           callId: call.callId,
+          fromPeerId: call.fromPeerId,
           fromName: call.fromName,
           timestamp: call.timestamp,
         };
@@ -3546,6 +3599,7 @@ async function startServer() {
       hasPending: totalPending > 0 || incomingCall !== null || livePulses.length > 0,
       incomingCall,
       livePulses,
+      pendingInspect: inspectTruncated ? [] : pendingInspect,
       tokenInvalid,
     });
   });

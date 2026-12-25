@@ -80,6 +80,7 @@ import { sanitizeFileMetadata } from './lib/metadataSanitizer';
 import {
   addNativeVoiceCallIceCandidate,
   consumeNativePollTokenInvalid,
+  syncNativeRevokedFilterConfig,
   disableBlindPush,
   enableAndSyncBlindPush,
   endNativeVoiceCall,
@@ -3446,6 +3447,42 @@ export default function App() {
     appearance.livePhotoSourcePrivacy,
     recipientSecretPhoto,
   ]);
+
+  useEffect(() => {
+    if (!identity || revokedPeers.length === 0) {
+      syncNativeRevokedFilterConfig([], []);
+      return;
+    }
+    const localIdentities: Array<{
+      routingIds: string[];
+      privateKeyJwk: UserIdentity['privateKeyJwk'];
+      pqSecretKeyB64?: string;
+    }> = [
+      {
+        routingIds: [identity.peerId],
+        privateKeyJwk: identity.privateKeyJwk,
+        pqSecretKeyB64: identity.pqSecretKeyB64,
+      },
+    ];
+    for (const c of contacts) {
+      if (c.myLocalIdentity?.peerId) {
+        const rIds = [c.myLocalIdentity.peerId];
+        if (c.myAliasId) rIds.push(c.myAliasId);
+        localIdentities.push({
+          routingIds: rIds,
+          privateKeyJwk: c.myLocalIdentity.privateKeyJwk,
+          pqSecretKeyB64: c.myLocalIdentity.pqSecretKeyB64,
+        });
+      }
+    }
+    for (const p of pendingAliases) {
+      localIdentities.push({
+        routingIds: [p.peerId, p.mailboxId],
+        privateKeyJwk: p.privateKeyJwk,
+      });
+    }
+    syncNativeRevokedFilterConfig(revokedPeers, localIdentities);
+  }, [identity, contacts, pendingAliases, revokedPeers]);
 
   const handleIncomingLivePulse = useCallback(
     async (incoming: IncomingLivePulse) => {

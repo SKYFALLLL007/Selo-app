@@ -252,6 +252,15 @@ public class SeloNativeBridge {
     }
 
     @JavascriptInterface
+    public void syncRevokedFilterConfig(String revokedIdsJson, String identitiesJson) {
+        try {
+            Context ctx = activity.getApplicationContext();
+            SeloRevokedFilter.syncConfig(ctx, revokedIdsJson, identitiesJson);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    @JavascriptInterface
     public void setBlindPollToken(String token) {
         try {
             Context ctx = activity.getApplicationContext();
@@ -916,6 +925,10 @@ public class SeloNativeBridge {
 
     @JavascriptInterface
     public void secureWipeKey() {
+        try {
+            SeloRevokedFilter.clear(activity.getApplicationContext());
+        } catch (Throwable ignored) {
+        }
         SeloSecureStorage.wipeKey();
     }
 

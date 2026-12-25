@@ -51,6 +51,8 @@ public final class SeloNotificationHelper {
     public static final String KEY_ENABLED = "blind_alerts_enabled";
     public static final String KEY_LAST_ALERT_COUNT = "last_alert_count";
     public static final String KEY_LAST_ALERT_LATEST_TS = "last_alert_latest_ts";
+    public static final String KEY_LAST_ALLOWED_COUNT = "last_allowed_alert_count";
+    public static final String KEY_LAST_ALLOWED_TS = "last_allowed_alert_ts";
     public static final String KEY_HAS_UNREAD_ALERT = "has_unread_alert";
     public static final String KEY_LAST_WOKEN_CALL_ID = "last_woken_call_id";
     public static final String KEY_LIVE_KEYS_JSON = "live_keys_json";
@@ -353,6 +355,8 @@ public final class SeloNotificationHelper {
             prefs.edit()
                 .putInt(KEY_LAST_ALERT_COUNT, 0)
                 .putLong(KEY_LAST_ALERT_LATEST_TS, 0L)
+                .putInt(KEY_LAST_ALLOWED_COUNT, 0)
+                .putLong(KEY_LAST_ALLOWED_TS, 0L)
                 .putBoolean(KEY_HAS_UNREAD_ALERT, false)
                 .apply();
         } catch (Throwable ignored) {
@@ -478,11 +482,16 @@ public final class SeloNotificationHelper {
             JSONObject incomingCall = resp.optJSONObject("incomingCall");
             if (incomingCall != null) {
                 String callId = incomingCall.optString("callId", "");
+                String callerPeerId = incomingCall.optString("fromPeerId", "");
                 String fromName = incomingCall.optString("fromName", "Contato Selo");
-                String lastWokenId = prefs.getString(KEY_LAST_WOKEN_CALL_ID, "");
-                if (!callId.isEmpty() && !callId.equals(lastWokenId)) {
-                    prefs.edit().putString(KEY_LAST_WOKEN_CALL_ID, callId).apply();
-                    wakeAppForIncomingCall(ctx, callId, fromName);
+                if (!callerPeerId.isEmpty() && SeloRevokedFilter.isPeerRevoked(ctx, callerPeerId)) {
+                    clearIncomingCallNotification(ctx);
+                } else {
+                    String lastWokenId = prefs.getString(KEY_LAST_WOKEN_CALL_ID, "");
+                    if (!callId.isEmpty() && !callId.equals(lastWokenId)) {
+                        prefs.edit().putString(KEY_LAST_WOKEN_CALL_ID, callId).apply();
+                        wakeAppForIncomingCall(ctx, callId, fromName);
+                    }
                 }
             } else {
                 clearIncomingCallNotification(ctx);
@@ -492,9 +501,46 @@ public final class SeloNotificationHelper {
             long latestPendingTs = resp.optLong("latestPendingTs", 0L);
             int lastCount = prefs.getInt(KEY_LAST_ALERT_COUNT, 0);
             long lastLatestTs = prefs.getLong(KEY_LAST_ALERT_LATEST_TS, 0L);
+            int lastAllowedCount = prefs.getInt(KEY_LAST_ALLOWED_COUNT, 0);
+            long lastAllowedTs = prefs.getLong(KEY_LAST_ALLOWED_TS, 0L);
             boolean hasUnread = prefs.getBoolean(KEY_HAS_UNREAD_ALERT, false);
 
             if (count > 0 && (forceAlertIfPending || latestPendingTs > lastLatestTs || count > lastCount || !hasUnread)) {
+                JSONArray pendingInspect = resp.optJSONArray("pendingInspect");
+                SeloRevokedFilter.FilterResult filter = SeloRevokedFilter.inspectPending(
+                    ctx,
+                    count,
+                    pendingInspect
+                );
+
+                if (filter.complete) {
+                    if (filter.allowedCount == 0) {
+                        // 100% of pending items belong to locally revoked senders: stay silent.
+                        prefs.edit()
+                            .putInt(KEY_LAST_ALERT_COUNT, count)
+                            .putLong(KEY_LAST_ALERT_LATEST_TS, Math.max(latestPendingTs, lastLatestTs))
+                            .apply();
+                        return 0;
+                    }
+                    boolean shouldNotifyAllowed = filter.allowedLatestTs > lastAllowedTs
+                        || filter.allowedCount > lastAllowedCount
+                        || !hasUnread;
+                    prefs.edit()
+                        .putInt(KEY_LAST_ALERT_COUNT, count)
+                        .putLong(KEY_LAST_ALERT_LATEST_TS, Math.max(latestPendingTs, lastLatestTs))
+                        .putInt(KEY_LAST_ALLOWED_COUNT, filter.allowedCount)
+                        .putLong(KEY_LAST_ALLOWED_TS, Math.max(filter.allowedLatestTs, lastAllowedTs))
+                        .apply();
+                    if (shouldNotifyAllowed) {
+                        prefs.edit().putBoolean(KEY_HAS_UNREAD_ALERT, true).apply();
+                        String msg = filter.allowedCount == 1
+                            ? "Nova mensagem criptografada aguardando no Selo."
+                            : filter.allowedCount + " novas atividades criptografadas aguardando no Selo.";
+                        showBlindAlert(ctx, "Selo", msg);
+                    }
+                    return filter.allowedCount;
+                }
+
                 prefs.edit()
                     .putInt(KEY_LAST_ALERT_COUNT, count)
                     .putLong(KEY_LAST_ALERT_LATEST_TS, Math.max(latestPendingTs, lastLatestTs))
@@ -504,10 +550,12 @@ public final class SeloNotificationHelper {
                     ? "Nova mensagem criptografada aguardando no Selo."
                     : count + " novas atividades criptografadas aguardando no Selo.";
                 showBlindAlert(ctx, "Selo", msg);
-            } else if (count == 0 && (lastCount != 0 || lastLatestTs != 0L)) {
+            } else if (count == 0 && (lastCount != 0 || lastLatestTs != 0L || lastAllowedCount != 0 || lastAllowedTs != 0L)) {
                 prefs.edit()
                     .putInt(KEY_LAST_ALERT_COUNT, 0)
                     .putLong(KEY_LAST_ALERT_LATEST_TS, 0L)
+                    .putInt(KEY_LAST_ALLOWED_COUNT, 0)
+                    .putLong(KEY_LAST_ALLOWED_TS, 0L)
                     .apply();
             }
             return count;
@@ -578,7 +626,11 @@ public final class SeloNotificationHelper {
                 String envelope = pulseObj.optString("envelope", "");
                 if (!envelope.startsWith("SELO-LP1:")) continue;
 
-                JSONObject decrypted = decryptLivePulse(envelope, keysArr);
+                JSONObject decrypted = decryptLivePulse(
+                    envelope,
+                    keysArr,
+                    SeloRevokedFilter.loadRevokedPeerIds(ctx)
+                );
                 if (decrypted == null) continue;
 
                 JSONArray patternMs = decrypted.optJSONArray("patternMs");
@@ -625,7 +677,11 @@ public final class SeloNotificationHelper {
         }
     }
 
-    private static JSONObject decryptLivePulse(String envelope, JSONArray keysArr) {
+    private static JSONObject decryptLivePulse(
+        String envelope,
+        JSONArray keysArr,
+        java.util.Set<String> revokedPeerIds
+    ) {
         try {
             String body = envelope.substring("SELO-LP1:".length());
             int dotIdx = body.indexOf('.');
@@ -637,6 +693,10 @@ public final class SeloNotificationHelper {
             for (int i = 0; i < keysArr.length(); i++) {
                 JSONObject keyObj = keysArr.optJSONObject(i);
                 if (keyObj == null) continue;
+                String peerId = keyObj.optString("peerId", "").trim();
+                if (!peerId.isEmpty() && revokedPeerIds != null && revokedPeerIds.contains(peerId)) {
+                    continue;
+                }
                 String keyB64 = keyObj.optString("keyB64", "");
                 if (keyB64.isEmpty()) continue;
                 try {
