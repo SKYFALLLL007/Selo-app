@@ -29,6 +29,7 @@ interface ConnectedPeer {
   displayName: string;
   publicKeyJwk: PublicKeyJwk;
   discoverable: boolean;
+  presenceHidden?: boolean;
   connectedAt: number;
 }
 
@@ -3855,8 +3856,26 @@ async function startServer() {
     return null;
   }
 
+  function isSocketStealthOffline(ws: WebSocket): boolean {
+    const pid = socketToPeerId.get(ws);
+    if (!pid) return false;
+    return Boolean(peers.get(pid)?.presenceHidden);
+  }
+
   function isTargetOnline(targetId: string): boolean {
-    return getTargetSocket(targetId) !== null;
+    const direct = peers.get(targetId);
+    if (direct && isSocketFreshAndOpen(direct.ws)) {
+      return !direct.presenceHidden;
+    }
+    const sockets = mailboxToSockets.get(targetId);
+    if (sockets) {
+      for (const s of sockets) {
+        if (isSocketFreshAndOpen(s) && !isSocketStealthOffline(s)) {
+          return true;
+        }
+      }
+    }
+    return false;
   }
 
   function sendBlindFcmWakeUp(token: string) {
@@ -4363,6 +4382,15 @@ async function startServer() {
           return;
         }
 
+        if (msg.ephemeral === true) {
+          sendJson(ws, {
+            type: 'relay:ack',
+            messageId: msg.id,
+            status: 'peer_offline',
+          });
+          return;
+        }
+
         const now = Date.now();
         const storeTarget = msg.toTargetId;
         const list = (pendingLivePulses.get(storeTarget) || []).filter((p) => p.expiresAt > now);
@@ -4444,6 +4472,7 @@ async function startServer() {
           displayName: resolvedName,
           publicKeyJwk: safeJwk,
           discoverable: Boolean(msg.discoverable),
+          presenceHidden: msg.presenceVisible === false,
           connectedAt: Date.now(),
         };
 
@@ -4468,7 +4497,7 @@ async function startServer() {
           });
         }
         broadcastDiscoverablePeers();
-        notifyPresence(peer.peerId, true);
+        notifyPresence(peer.peerId, !peer.presenceHidden);
         flushQueuedForPeer(peer);
         return;
       }
@@ -4543,11 +4572,26 @@ async function startServer() {
             mailboxToSockets.set(boxId, setForBox);
           }
           setForBox.add(ws);
-          if (wasOffline) {
+          if (wasOffline && !sender.presenceHidden) {
             notifyPresence(boxId, true);
           }
           flushSealedForTarget(ws, boxId);
           flushRingingCallsForTarget(ws, boxId);
+        }
+        return;
+      }
+
+      if (type === 'peer:presence-mode') {
+        const nextHidden = msg.presenceVisible === false;
+        if (sender.presenceHidden !== nextHidden) {
+          sender.presenceHidden = nextHidden;
+          notifyPresence(sender.peerId, !nextHidden);
+          const myBoxes = socketMailboxes.get(ws);
+          if (myBoxes) {
+            for (const boxId of myBoxes) {
+              notifyPresence(boxId, isTargetOnline(boxId));
+            }
+          }
         }
         return;
       }
@@ -4609,7 +4653,10 @@ async function startServer() {
           const foldedName = foldSearchText(entry.displayName);
           const idLower = entry.peerId.toLowerCase();
           if (foldedName.includes(query) || idLower.includes(query)) {
-            const isOnline = Boolean(peers.get(entry.peerId)?.ws.readyState === WebSocket.OPEN);
+            const activeEntry = peers.get(entry.peerId);
+            const isOnline = Boolean(
+              activeEntry && activeEntry.ws.readyState === WebSocket.OPEN && !activeEntry.presenceHidden
+            );
             matches.push({
               peerId: entry.peerId,
               displayName: entry.displayName,

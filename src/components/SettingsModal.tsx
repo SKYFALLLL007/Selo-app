@@ -334,7 +334,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
         {/* Selo Motor Digital (Standalone Card) */}
         {onOpenMotorDigital && (
-          <div className="rounded-2xl border border-sky-200 dark:border-cyan-800/70 bg-sky-50/70 dark:bg-slate-950/90 p-3.5 sm:p-4">
+          <div className="rounded-2xl border border-sky-200 dark:border-cyan-800/70 bg-sky-50/70 dark:bg-slate-950/90 p-3.5 sm:p-4 space-y-3">
             <button
               type="button"
               onClick={() => {
@@ -371,6 +371,57 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </span>
               <Maximize2 className="w-4 h-4 text-sky-600 dark:text-cyan-400 shrink-0 group-hover:scale-110 transition-transform" />
             </button>
+          </div>
+        )}
+
+        {/* Presença Online para Contatos (Logo abaixo do Selo Motor Digital) */}
+        {onOpenMotorDigital && (
+          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/70 p-3.5 sm:p-4 space-y-2.5">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <span className="flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  <span
+                    className={`h-2.5 w-2.5 rounded-full shrink-0 ${
+                      appearance.presenceVisible !== false
+                        ? 'bg-emerald-500 shadow-[0_0_8px_rgba(16,185,129,0.75)]'
+                        : 'bg-slate-400 dark:bg-slate-600'
+                    }`}
+                  />
+                  <span>Presença Online</span>
+                </span>
+                <p className="mt-1 text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                  {appearance.presenceVisible !== false
+                    ? 'Seus contatos veem a bolinha verde quando você está online.'
+                    : 'A bolinha verde fica apagada para todos. Você continua conectado recebendo e enviando mensagens normalmente.'}
+                </p>
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-slate-200/70 dark:bg-slate-800 p-1">
+              <button
+                type="button"
+                onClick={() => onChangeAppearance({ ...appearance, presenceVisible: true })}
+                className={`min-h-[42px] inline-flex items-center justify-center gap-2 rounded-lg px-2.5 text-xs sm:text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                  appearance.presenceVisible !== false
+                    ? 'bg-white dark:bg-slate-900 text-emerald-700 dark:text-emerald-400 shadow-xs'
+                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                <span className="h-2.5 w-2.5 rounded-full bg-emerald-500 shrink-0" />
+                <span>Online para todos</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onChangeAppearance({ ...appearance, presenceVisible: false })}
+                className={`min-h-[42px] inline-flex items-center justify-center gap-2 rounded-lg px-2.5 text-xs sm:text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                  appearance.presenceVisible === false
+                    ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                <span className="h-2.5 w-2.5 rounded-full bg-slate-400 dark:bg-slate-500 shrink-0" />
+                <span>Offline para todos</span>
+              </button>
+            </div>
           </div>
         )}
 

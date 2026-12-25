@@ -16,6 +16,7 @@ export interface AppearancePreferences {
   backgroundLiveAudio?: BackgroundLiveAudioMode;
   backgroundLivePhoto?: BackgroundLivePhotoMode;
   livePhotoSourcePrivacy?: LivePhotoSourceMode;
+  presenceVisible?: boolean;
 }
 
 const PREFS_KEY = 'selo_appearance_prefs_v1';
@@ -30,6 +31,7 @@ const DEFAULT_PREFS: AppearancePreferences = {
   backgroundLiveAudio: 'always',
   backgroundLivePhoto: 'always',
   livePhotoSourcePrivacy: 'both',
+  presenceVisible: true,
 };
 
 export function loadAppearancePreferences(): AppearancePreferences {
@@ -63,6 +65,7 @@ export function loadAppearancePreferences(): AppearancePreferences {
       backgroundLiveAudio: validBgAudio,
       backgroundLivePhoto: validBgPhoto,
       livePhotoSourcePrivacy: validPhotoSource,
+      presenceVisible: parsed.presenceVisible !== false,
     };
   } catch {
     return DEFAULT_PREFS;

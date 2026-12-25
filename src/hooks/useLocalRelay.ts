@@ -61,6 +61,7 @@ interface UseLocalRelayOptions {
   identity: UserIdentity | null;
   discoverable: boolean;
   searchable: boolean;
+  presenceVisible?: boolean;
   watchedPeerIds: string[];
   mailboxIds?: string[];
   mailboxCredentials?: Record<string, MailboxAuthCredential>;
@@ -77,6 +78,7 @@ export function useLocalRelay({
   identity,
   discoverable,
   searchable,
+  presenceVisible = true,
   watchedPeerIds,
   mailboxIds = [],
   mailboxCredentials = {},
@@ -104,6 +106,7 @@ export function useLocalRelay({
   const identityRef = useRef(identity);
   const discoverableRef = useRef(discoverable);
   const searchableRef = useRef(searchable);
+  const presenceVisibleRef = useRef(presenceVisible);
   const watchedPeerIdsRef = useRef(watchedPeerIds);
   const mailboxIdsRef = useRef(mailboxIds);
   const mailboxCredentialsRef = useRef(mailboxCredentials);
@@ -122,6 +125,7 @@ export function useLocalRelay({
   identityRef.current = identity;
   discoverableRef.current = discoverable;
   searchableRef.current = searchable;
+  presenceVisibleRef.current = presenceVisible;
   watchedPeerIdsRef.current = watchedPeerIds;
   mailboxIdsRef.current = mailboxIds;
   mailboxCredentialsRef.current = mailboxCredentials;
@@ -332,6 +336,7 @@ export function useLocalRelay({
                     publicKeyJwk: currentId.publicKeyJwk,
                     discoverable: discoverableRef.current,
                     searchable: searchableRef.current,
+                    presenceVisible: presenceVisibleRef.current,
                     authProof,
                   })
                 );
@@ -750,6 +755,23 @@ export function useLocalRelay({
     }
   }, [discoverable, searchable, identity]);
 
+  useEffect(() => {
+    const socket = wsRef.current;
+    if (
+      socket &&
+      socket.readyState === WebSocket.OPEN &&
+      registeredSocketRef.current === socket &&
+      identity
+    ) {
+      socket.send(
+        JSON.stringify({
+          type: 'peer:presence-mode',
+          presenceVisible,
+        })
+      );
+    }
+  }, [presenceVisible, identity]);
+
   const watchedKey = watchedPeerIds.join('|');
   useEffect(() => {
     const socket = wsRef.current;
@@ -954,6 +976,7 @@ export function useLocalRelay({
       fallbackToTargetId?: string;
       envelope: string;
       timestamp: number;
+      ephemeral?: boolean;
     }): boolean => {
       const anonSocket = anonWsRef.current;
       if (anonSocket && anonSocket.readyState === WebSocket.OPEN && anonReadyRef.current) {

@@ -6,6 +6,8 @@ const decoder = new TextDecoder();
 
 export interface LivePulsePayload {
   v: 1;
+  kind?: 'pulse' | 'typing';
+  isTyping?: boolean;
   senderName: string;
   patternMs: number[];
   audioB64?: string;
@@ -97,15 +99,17 @@ export async function encryptLivePulseEnvelope(
   );
 
   const out = `SELO-LP1:${bytesToBase64(iv)}.${bytesToBase64(new Uint8Array(encrypted))}`;
-  seloMotorTelemetry.emit({
-    module: 'stealth',
-    trace: 'core-stealth',
-    traceDirection: 'forward',
-    direction: 'out',
-    label: 'Pulso Tátil SELO-LP1 cifrado',
-    bytes: encrypted.byteLength,
-    status: 'active',
-  });
+  if (payload.kind !== 'typing') {
+    seloMotorTelemetry.emit({
+      module: 'stealth',
+      trace: 'core-stealth',
+      traceDirection: 'forward',
+      direction: 'out',
+      label: 'Pulso Tátil SELO-LP1 cifrado',
+      bytes: encrypted.byteLength,
+      status: 'active',
+    });
+  }
   return out;
 }
 
@@ -143,18 +147,22 @@ export async function decryptLivePulseEnvelope(
     throw new Error('Conteúdo do pulso ao vivo inválido.');
   }
 
-  seloMotorTelemetry.emit({
-    module: 'stealth',
-    trace: 'core-stealth',
-    traceDirection: 'reverse',
-    direction: 'in',
-    label: 'Pulso Tátil SELO-LP1 decifrado',
-    bytes: ct.byteLength,
-    status: 'active',
-  });
+  if (parsed.kind !== 'typing') {
+    seloMotorTelemetry.emit({
+      module: 'stealth',
+      trace: 'core-stealth',
+      traceDirection: 'reverse',
+      direction: 'in',
+      label: 'Pulso Tátil SELO-LP1 decifrado',
+      bytes: ct.byteLength,
+      status: 'active',
+    });
+  }
 
   return {
     v: 1,
+    ...(parsed.kind === 'typing' ? { kind: 'typing' as const } : {}),
+    ...(typeof parsed.isTyping === 'boolean' ? { isTyping: parsed.isTyping } : {}),
     senderName:
       typeof parsed.senderName === 'string' && parsed.senderName.trim()
         ? parsed.senderName.trim().slice(0, 32)

@@ -845,6 +845,7 @@ export default function App() {
       fallbackToTargetId?: string;
       envelope: string;
       timestamp: number;
+      ephemeral?: boolean;
     }) => boolean
   >(() => false);
   identityRef.current = identity;
@@ -1957,7 +1958,7 @@ export default function App() {
               }
 
               if (ev.action === 'typing') {
-                if (Math.abs(Date.now() - ev.sentAt) <= 15_000) {
+                if (Math.abs(Date.now() - ev.sentAt) <= 300_000) {
                   setPeerTyping(latestContact.peerId, Boolean(ev.isTyping));
                 }
                 return;
@@ -3475,6 +3476,12 @@ export default function App() {
       for (const entry of candidateKeys) {
         try {
           const decoded = await decryptLivePulseEnvelope(entry.keyB64, incoming.envelope);
+          if (decoded.kind === 'typing') {
+            if (Math.abs(Date.now() - decoded.sentAt) <= 300_000) {
+              setPeerTyping(entry.peerId, Boolean(decoded.isTyping));
+            }
+            return;
+          }
           triggerLiveOverlayFeedback({
             peerName: entry.label || decoded.senderName,
             patternMs: decoded.patternMs,
@@ -3490,7 +3497,7 @@ export default function App() {
         }
       }
     },
-    [triggerLiveOverlayFeedback]
+    [setPeerTyping, triggerLiveOverlayFeedback]
   );
 
   const {
@@ -3508,6 +3515,7 @@ export default function App() {
     identity,
     discoverable,
     searchable,
+    presenceVisible: appearance.presenceVisible !== false,
     watchedPeerIds,
     mailboxIds,
     mailboxCredentials,
@@ -3538,37 +3546,46 @@ export default function App() {
       if (!myId || connectionStateRef.current !== 'connected') return;
       const contact = contactsRef.current.find((c) => c.peerId === peerId);
       if (!contact || !contact.verified || contact.keyChangeBlocked) return;
-      const isOnlineNow = Boolean(
-        onlinePeersRef.current[contact.peerId] ||
-          (contact.theirAliasId && onlinePeersRef.current[contact.theirAliasId])
-      );
-      if (!isOnlineNow) return;
 
-      void withPeerLock(contact.peerId, async () => {
-        const latest = contactsRef.current.find((c) => c.peerId === contact.peerId);
-        const curId = identityRef.current;
-        if (!latest || !curId || !latest.verified || latest.keyChangeBlocked) return;
-        const effId = latest.myLocalIdentity || curId;
-        const wireBytes = padWirePayload(
-          encodeControlWirePayload({
-            action: 'typing',
+      void (async () => {
+        try {
+          const effId = contact.myLocalIdentity || myId;
+          let keyB64 = liveKeysRef.current.find((k) => k.peerId === contact.peerId)?.keyB64;
+          if (!keyB64) {
+            keyB64 = await deriveLivePulseKeyBase64(effId.privateKeyJwk, contact.publicKeyJwk);
+            liveKeysRef.current = [
+              ...liveKeysRef.current.filter((k) => k.peerId !== contact.peerId),
+              { peerId: contact.peerId, label: contact.displayName || 'Contato', keyB64 },
+            ];
+          }
+          const envelope = await encryptLivePulseEnvelope(keyB64, {
+            v: 1,
+            kind: 'typing',
             isTyping,
+            senderName: myId.displayName,
+            patternMs: [],
             sentAt: Date.now(),
-          })
-        );
-        const res = await ratchetEncryptBytes(effId, latest, wireBytes);
-        updateContactRatchet(latest.peerId, res.nextRatchet);
-        await deliverRatchetPayload(
-          latest,
-          res.rawPacket,
-          res.envelope.id,
-          res.envelope.ts,
-          true,
-          'control'
-        );
-      }).catch(() => {});
+          });
+          const routingTarget = contact.theirAliasId || contact.peerId;
+          const fallbackTarget =
+            contact.theirAliasId && contact.theirAliasId !== contact.peerId
+              ? contact.peerId
+              : undefined;
+
+          sendLivePulseRef.current({
+            id: crypto.randomUUID(),
+            toTargetId: routingTarget,
+            ...(fallbackTarget ? { fallbackToTargetId: fallbackTarget } : {}),
+            envelope,
+            timestamp: Date.now(),
+            ephemeral: true,
+          });
+        } catch {
+          // Ignore ephemeral typing encryption failures
+        }
+      })();
     },
-    [deliverRatchetPayload, updateContactRatchet, withPeerLock]
+    []
   );
 
   const notifyTypingActivity = useCallback(
@@ -4571,6 +4588,7 @@ export default function App() {
     if (localTypingActivePeerRef.current === activeContact.peerId) {
       localTypingActivePeerRef.current = null;
       delete lastTypingSentAtRef.current[activeContact.peerId];
+      sendTypingPacket(activeContact.peerId, false);
     }
     setComposerError('');
     setUnreadDividerByPeer(null);
@@ -7346,7 +7364,9 @@ export default function App() {
                 )}
                 <span className="text-xs text-slate-700 dark:text-slate-300 truncate">
                   {connectionState === 'connected'
-                    ? discoverable
+                    ? appearance.presenceVisible === false
+                      ? 'Conectado · Offline para todos'
+                      : discoverable
                       ? 'Visível na rede'
                       : 'Rede local conectada'
                     : isNativeCapacitorRuntime() && !isRelayServerAvailable()
@@ -7627,8 +7647,12 @@ export default function App() {
                       </div>
                       <div className="flex items-center justify-between gap-2 mt-0.5">
                         {typingPeers[contact.peerId] ? (
-                          <p className="text-sm font-semibold text-red-600 dark:text-red-400 inline-flex items-center gap-1.5 truncate animate-pulse">
-                            <Keyboard className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                          <p className="text-sm font-semibold text-emerald-600 dark:text-emerald-400 inline-flex items-center gap-1.5 truncate">
+                            <span className="inline-flex items-center gap-0.5 shrink-0" aria-hidden="true">
+                              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-bounce" style={{ animationDelay: '0ms' }} />
+                              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-bounce" style={{ animationDelay: '150ms' }} />
+                              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-bounce" style={{ animationDelay: '300ms' }} />
+                            </span>
                             <span className="truncate">digitando...</span>
                           </p>
                         ) : (
@@ -7813,11 +7837,11 @@ export default function App() {
             <div className="flex-1 min-h-0 flex flex-col">
               {/* Conversation Header */}
               <div className="shrink-0 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-3 sm:px-4 pt-[max(0.625rem,env(safe-area-inset-top))] pb-2.5 md:py-3 flex items-center justify-between gap-2 sm:gap-3 relative">
-                <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+                <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1">
                   <button
                     type="button"
                     onClick={() => setSelectedPeerId(null)}
-                    className="md:hidden min-h-[44px] min-w-[44px] -ml-2 flex items-center justify-center rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                    className="md:hidden min-h-[44px] min-w-[40px] -ml-2 flex items-center justify-center rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
                     aria-label="Voltar para contatos"
                   >
                     <ArrowLeft className="w-5 h-5" />
@@ -7845,12 +7869,21 @@ export default function App() {
                       />
                     )}
                   </div>
-                  <div className="min-w-0 hidden sm:block">
-                    <h2 className="text-base sm:text-lg font-semibold text-slate-900 dark:text-slate-100 truncate">
+                  <div className="min-w-0 flex-1">
+                    <h2 className="text-sm sm:text-lg font-semibold text-slate-900 dark:text-slate-100 truncate leading-tight">
                       {activeContact.displayName}
                     </h2>
-                    <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 truncate tabular-nums flex items-center gap-1.5">
-                      {connectionState === 'connected' ? (
+                    <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 truncate tabular-nums flex items-center gap-1.5 leading-tight mt-0.5">
+                      {typingPeers[activeContact.peerId] ? (
+                        <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-600 dark:text-emerald-400">
+                          <span className="inline-flex items-center gap-0.5 shrink-0" aria-hidden="true">
+                            <span className="w-1 h-1 rounded-full bg-emerald-500 animate-bounce" style={{ animationDelay: '0ms' }} />
+                            <span className="w-1 h-1 rounded-full bg-emerald-500 animate-bounce" style={{ animationDelay: '150ms' }} />
+                            <span className="w-1 h-1 rounded-full bg-emerald-500 animate-bounce" style={{ animationDelay: '300ms' }} />
+                          </span>
+                          <span>digitando...</span>
+                        </span>
+                      ) : connectionState === 'connected' ? (
                         <span
                           className={`font-medium ${
                             isActiveOnline
@@ -7858,41 +7891,43 @@ export default function App() {
                               : 'text-slate-500 dark:text-slate-400'
                           }`}
                         >
-                          {isActiveOnline
-                            ? 'Online agora'
-                            : 'Offline · Recebe ao entrar'}
+                          {isActiveOnline ? 'Online' : 'Offline'}
                         </span>
                       ) : (
                         <span>Sem conexão</span>
                       )}
-                      <span aria-hidden="true">·</span>
-                      <span className="inline-flex items-center gap-1">
-                        {activeContact.verified ? (
-                          <span className="font-semibold text-teal-700 dark:text-teal-400">
-                            Verificado
+                      {!typingPeers[activeContact.peerId] && (
+                        <>
+                          <span className="hidden sm:inline" aria-hidden="true">·</span>
+                          <span className="hidden sm:inline-flex items-center gap-1">
+                            {activeContact.verified ? (
+                              <span className="font-semibold text-teal-700 dark:text-teal-400">
+                                Verificado
+                              </span>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (activeContact.keyChangeBlocked) {
+                                    setSafetyModalPeerId(activeContact.peerId);
+                                  } else {
+                                    handleToggleVerified(activeContact.peerId);
+                                  }
+                                }}
+                                className="font-semibold text-red-600 dark:text-red-400 hover:underline cursor-pointer"
+                                title={
+                                  activeContact.keyChangeBlocked
+                                    ? 'Chave alterada — toque para revisar código de segurança'
+                                    : 'Toque para verificar e liberar as mensagens'
+                                }
+                              >
+                                Verificar
+                              </button>
+                            )}
+                            <span>· {activeContact.safetySymbols.join(' ')}</span>
                           </span>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (activeContact.keyChangeBlocked) {
-                                setSafetyModalPeerId(activeContact.peerId);
-                              } else {
-                                handleToggleVerified(activeContact.peerId);
-                              }
-                            }}
-                            className="font-semibold text-red-600 dark:text-red-400 hover:underline cursor-pointer"
-                            title={
-                              activeContact.keyChangeBlocked
-                                ? 'Chave alterada — toque para revisar código de segurança'
-                                : 'Toque para verificar e liberar as mensagens'
-                            }
-                          >
-                            Verificar
-                          </button>
-                        )}
-                        <span>· {activeContact.safetySymbols.join(' ')}</span>
-                      </span>
+                        </>
+                      )}
                     </p>
                   </div>
                 </div>
@@ -8215,10 +8250,14 @@ export default function App() {
                   </div>
                   {typingPeers[activeContact.peerId] && (
                     <div
-                      className="flex items-center gap-1.5 px-1 pt-1 pb-0.5 text-red-600 dark:text-red-400 animate-pulse select-none"
+                      className="flex items-center gap-2 px-3 py-2 self-start rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xs text-emerald-600 dark:text-emerald-400 select-none"
                       aria-live="polite"
                     >
-                      <Keyboard className="w-4 h-4 shrink-0" aria-hidden="true" />
+                      <span className="inline-flex items-center gap-1 shrink-0" aria-hidden="true">
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-bounce" style={{ animationDelay: '0ms' }} />
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-bounce" style={{ animationDelay: '150ms' }} />
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-bounce" style={{ animationDelay: '300ms' }} />
+                      </span>
                       <span className="text-xs font-semibold tracking-tight">digitando...</span>
                     </div>
                   )}
@@ -8471,10 +8510,14 @@ export default function App() {
                   })}
                   {typingPeers[activeContact.peerId] && (
                     <div
-                      className="flex items-center gap-1.5 px-1 pt-1 pb-0.5 text-red-600 dark:text-red-400 animate-pulse select-none"
+                      className="flex items-center gap-2 px-3 py-2 self-start rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xs text-emerald-600 dark:text-emerald-400 select-none"
                       aria-live="polite"
                     >
-                      <Keyboard className="w-4 h-4 shrink-0" aria-hidden="true" />
+                      <span className="inline-flex items-center gap-1 shrink-0" aria-hidden="true">
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-bounce" style={{ animationDelay: '0ms' }} />
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-bounce" style={{ animationDelay: '150ms' }} />
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-bounce" style={{ animationDelay: '300ms' }} />
+                      </span>
                       <span className="text-xs font-semibold tracking-tight">digitando...</span>
                     </div>
                   )}
