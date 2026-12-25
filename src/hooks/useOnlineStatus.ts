@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { buildApiUrl, isRelayServerAvailable } from '../lib/serverEndpoint';
 
 export const SELO_NETWORK_ONLINE_EVENT = 'selo:network-online';
@@ -9,6 +9,8 @@ export function useOnlineStatus() {
   const [isOnline, setIsOnline] = useState<boolean>(() => {
     return typeof navigator !== 'undefined' ? navigator.onLine : true;
   });
+  const isOnlineRef = useRef(isOnline);
+  isOnlineRef.current = isOnline;
 
   useEffect(() => {
     let active = true;
@@ -17,6 +19,7 @@ export function useOnlineStatus() {
 
     const notifyStatus = (status: boolean) => {
       if (!active) return;
+      isOnlineRef.current = status;
       setIsOnline((prev) => {
         if (prev !== status) {
           window.dispatchEvent(
@@ -27,15 +30,17 @@ export function useOnlineStatus() {
       });
     };
 
-    // Sonda rápida e não-bloqueante de sinal de rede
+    const scheduleNextProbe = (ms: number) => {
+      if (probeTimer) window.clearTimeout(probeTimer);
+      if (!active) return;
+      probeTimer = window.setTimeout(() => {
+        void probeConnection();
+      }, ms);
+    };
+
+    // Sonda rápida e real de conectividade (ignora falso-negativo de navigator.onLine após reconexão de VPN)
     const probeConnection = async () => {
       if (isProbing || !active) return;
-      // Se o sistema operacional já declarou offline, aceita na hora sem atraso
-      if (typeof navigator !== 'undefined' && !navigator.onLine) {
-        notifyStatus(false);
-        scheduleNextProbe(2000);
-        return;
-      }
 
       isProbing = true;
       try {
@@ -44,10 +49,10 @@ export function useOnlineStatus() {
           : '/favicon.ico';
 
         const controller = new AbortController();
-        const timeoutId = window.setTimeout(() => controller.abort(), 1400);
+        const timeoutId = window.setTimeout(() => controller.abort(), 2500);
 
         const res = await fetch(pingUrl, {
-          method: 'HEAD',
+          method: 'GET',
           cache: 'no-store',
           signal: controller.signal,
         }).finally(() => window.clearTimeout(timeoutId));
@@ -56,24 +61,15 @@ export function useOnlineStatus() {
           notifyStatus(res.ok || res.status < 500);
         }
       } catch {
-        if (active) {
-          // Se falhou o ping e estamos sem rede, marca offline sem travar
-          if (typeof navigator !== 'undefined' && !navigator.onLine) {
-            notifyStatus(false);
-          }
+        if (active && typeof navigator !== 'undefined' && !navigator.onLine) {
+          notifyStatus(false);
         }
       } finally {
         isProbing = false;
         if (active) {
-          scheduleNextProbe(isOnline ? 12000 : 2500);
+          scheduleNextProbe(isOnlineRef.current ? 12000 : 1500);
         }
       }
-    };
-
-    const scheduleNextProbe = (ms: number) => {
-      if (probeTimer) window.clearTimeout(probeTimer);
-      if (!active) return;
-      probeTimer = window.setTimeout(probeConnection, ms);
     };
 
     const handleImmediateOnline = () => {
@@ -83,7 +79,7 @@ export function useOnlineStatus() {
 
     const handleImmediateOffline = () => {
       notifyStatus(false);
-      scheduleNextProbe(2000);
+      scheduleNextProbe(1500);
     };
 
     const handleResumeOrFocus = () => {
@@ -98,14 +94,12 @@ export function useOnlineStatus() {
     window.addEventListener('pageshow', handleResumeOrFocus);
     document.addEventListener('visibilitychange', handleResumeOrFocus);
 
-    // Network Information API no Android Chrome / WebView
     const navConn = (navigator as unknown as { connection?: EventTarget })?.connection;
     if (navConn && typeof navConn.addEventListener === 'function') {
       navConn.addEventListener('change', handleResumeOrFocus);
     }
 
-    // Primeira checagem rápida após renderizar
-    scheduleNextProbe(600);
+    scheduleNextProbe(350);
 
     return () => {
       active = false;
@@ -119,7 +113,7 @@ export function useOnlineStatus() {
         navConn.removeEventListener('change', handleResumeOrFocus);
       }
     };
-  }, [isOnline]);
+  }, []);
 
   return isOnline;
 }

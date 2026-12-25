@@ -216,7 +216,6 @@ import {
 import { ContactManageModal, type ContactManageAction } from './components/ContactManageModal';
 import { DecryptPacketPanel } from './components/DecryptPacketModal';
 import { MyKeyPanel } from './components/MyKeyModal';
-import { OfflineIndicator } from './components/OfflineIndicator';
 import { PacketExportModal } from './components/PacketExportModal';
 import { copyTextToClipboard } from './lib/clipboard';
 import { PinLockScreen } from './components/PinLockScreen';
@@ -7371,7 +7370,9 @@ export default function App() {
                       : 'Rede local conectada'
                     : isNativeCapacitorRuntime() && !isRelayServerAvailable()
                     ? 'APK offline (sem servidor)'
-                    : 'Modo offline puro'}
+                    : connectionState === 'connecting'
+                    ? 'Conectando à rede...'
+                    : 'Reconectando à rede...'}
                 </span>
               </div>
               {connectionState !== 'connected' &&
@@ -8992,7 +8993,9 @@ export default function App() {
                       : 'Rede local conectada'
                     : isNativeCapacitorRuntime() && !isRelayServerAvailable()
                     ? 'Offline (sem servidor)'
-                    : 'Modo offline'}
+                    : connectionState === 'connecting'
+                    ? 'Conectando à rede...'
+                    : 'Reconectando...'}
                 </p>
               </div>
 
@@ -9458,7 +9461,6 @@ export default function App() {
       )}
 
       <GlobalSeloKeyboardHost />
-      <OfflineIndicator onOpenSettings={() => setShowSettingsModal(true)} />
     </div>
   );
 }

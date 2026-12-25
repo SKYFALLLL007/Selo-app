@@ -7,6 +7,9 @@ import android.content.SharedPreferences;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -42,6 +45,8 @@ public class MainActivity extends BridgeActivity {
     private final Runnable launchOverlayFailsafe = this::dismissLaunchOverlay;
 
     private boolean isUsbReceiverRegistered = false;
+    private ConnectivityManager connectivityManager = null;
+    private ConnectivityManager.NetworkCallback networkCallback = null;
     private final BroadcastReceiver usbSecurityReceiver = new BroadcastReceiver() {
         @Override
         public void onReceive(Context context, Intent intent) {
@@ -90,6 +95,7 @@ public class MainActivity extends BridgeActivity {
             isUsbReceiverRegistered = true;
         } catch (Throwable ignored) {
         }
+        registerNetworkMonitor();
     }
 
     private void attachLaunchOverlay() {
@@ -312,6 +318,7 @@ public class MainActivity extends BridgeActivity {
         if (SeloNotificationHelper.hasNotificationPermission(getApplicationContext())) {
             dispatchNotificationPermissionResult("granted");
         }
+        syncWebViewNetworkState();
         try {
             if (this.bridge != null && this.bridge.getWebView() != null) {
                 InputMethodManager imm =
@@ -339,6 +346,7 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onDestroy() {
         SeloNativeBridge.isForegroundActive = false;
+        unregisterNetworkMonitor();
         if (isUsbReceiverRegistered) {
             try {
                 unregisterReceiver(usbSecurityReceiver);
@@ -347,6 +355,84 @@ public class MainActivity extends BridgeActivity {
             isUsbReceiverRegistered = false;
         }
         super.onDestroy();
+    }
+
+    private void registerNetworkMonitor() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return;
+        try {
+            connectivityManager = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (connectivityManager == null) return;
+            networkCallback = new ConnectivityManager.NetworkCallback() {
+                @Override
+                public void onAvailable(Network network) {
+                    syncWebViewNetworkState();
+                }
+
+                @Override
+                public void onCapabilitiesChanged(Network network, NetworkCapabilities caps) {
+                    if (caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
+                        syncWebViewNetworkState();
+                    }
+                }
+
+                @Override
+                public void onLost(Network network) {
+                    launchOverlayHandler.postDelayed(() -> syncWebViewNetworkState(), 350L);
+                }
+            };
+            connectivityManager.registerDefaultNetworkCallback(networkCallback);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void unregisterNetworkMonitor() {
+        if (connectivityManager != null && networkCallback != null) {
+            try {
+                connectivityManager.unregisterNetworkCallback(networkCallback);
+            } catch (Throwable ignored) {
+            }
+        }
+        networkCallback = null;
+        connectivityManager = null;
+    }
+
+    private boolean hasActiveInternetConnection() {
+        try {
+            ConnectivityManager cm =
+                (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return true;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                Network active = cm.getActiveNetwork();
+                if (active == null) return false;
+                NetworkCapabilities caps = cm.getNetworkCapabilities(active);
+                return caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET);
+            }
+            android.net.NetworkInfo info = cm.getActiveNetworkInfo();
+            return info != null && info.isConnected();
+        } catch (Throwable ignored) {
+            return true;
+        }
+    }
+
+    private void syncWebViewNetworkState() {
+        try {
+            if (this.bridge == null || this.bridge.getWebView() == null) return;
+            final WebView webView = this.bridge.getWebView();
+            final boolean hasNet = hasActiveInternetConnection();
+            webView.post(() -> {
+                try {
+                    webView.setNetworkAvailable(hasNet);
+                    if (hasNet) {
+                        webView.evaluateJavascript(
+                            "window.dispatchEvent(new CustomEvent('selo:network-online'));",
+                            null
+                        );
+                    }
+                } catch (Throwable ignored) {
+                }
+            });
+        } catch (Throwable ignored) {
+        }
     }
 
     public void checkAndNotifyUsbSecurityThreat() {

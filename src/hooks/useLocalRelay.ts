@@ -97,8 +97,12 @@ export function useLocalRelay({
   const wsRef = useRef<WebSocket | null>(null);
   const anonWsRef = useRef<WebSocket | null>(null);
   const anonReadyRef = useRef<boolean>(false);
+  const connectStartedAtRef = useRef<number>(0);
+  const anonConnectStartedAtRef = useRef<number>(0);
   const reconnectTimerRef = useRef<number | null>(null);
   const anonReconnectTimerRef = useRef<number | null>(null);
+  const connectTimeoutTimerRef = useRef<number | null>(null);
+  const anonConnectTimeoutTimerRef = useRef<number | null>(null);
   const pongTimerRef = useRef<number | null>(null);
   const anonPongTimerRef = useRef<number | null>(null);
   const bgCloseTimerRef = useRef<number | null>(null);
@@ -186,7 +190,10 @@ export function useLocalRelay({
     if (!identityRef.current) return;
     if (!isRelayServerAvailable()) return;
     if (isNativeHiddenWithoutCall()) return;
-    if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+    if (anonReconnectTimerRef.current) {
+      window.clearTimeout(anonReconnectTimerRef.current);
+      anonReconnectTimerRef.current = null;
+    }
     if (
       anonWsRef.current &&
       (anonWsRef.current.readyState === WebSocket.OPEN ||
@@ -201,12 +208,34 @@ export function useLocalRelay({
     try {
       anonSocket = new WebSocket(wsUrl);
     } catch {
+      if (!isNativeHiddenWithoutCall()) {
+        anonReconnectTimerRef.current = window.setTimeout(() => {
+          anonReconnectTimerRef.current = null;
+          if (identityRef.current && !isNativeHiddenWithoutCall()) connectAnonSender();
+        }, 1500);
+      }
       return;
     }
     anonWsRef.current = anonSocket;
     anonReadyRef.current = false;
+    anonConnectStartedAtRef.current = Date.now();
+    if (anonConnectTimeoutTimerRef.current) window.clearTimeout(anonConnectTimeoutTimerRef.current);
+    anonConnectTimeoutTimerRef.current = window.setTimeout(() => {
+      anonConnectTimeoutTimerRef.current = null;
+      if (anonWsRef.current === anonSocket && !anonReadyRef.current) {
+        try {
+          anonSocket.close();
+        } catch {
+          // Ignore
+        }
+      }
+    }, 4500);
 
     anonSocket.onmessage = (event) => {
+      if (anonConnectTimeoutTimerRef.current) {
+        window.clearTimeout(anonConnectTimeoutTimerRef.current);
+        anonConnectTimeoutTimerRef.current = null;
+      }
       if (anonPongTimerRef.current) {
         window.clearTimeout(anonPongTimerRef.current);
         anonPongTimerRef.current = null;
@@ -231,6 +260,10 @@ export function useLocalRelay({
     };
 
     anonSocket.onclose = () => {
+      if (anonConnectTimeoutTimerRef.current) {
+        window.clearTimeout(anonConnectTimeoutTimerRef.current);
+        anonConnectTimeoutTimerRef.current = null;
+      }
       if (anonPongTimerRef.current) {
         window.clearTimeout(anonPongTimerRef.current);
         anonPongTimerRef.current = null;
@@ -242,13 +275,18 @@ export function useLocalRelay({
       if (anonReconnectTimerRef.current) window.clearTimeout(anonReconnectTimerRef.current);
       if (!isNativeHiddenWithoutCall()) {
         anonReconnectTimerRef.current = window.setTimeout(() => {
+          anonReconnectTimerRef.current = null;
           if (identityRef.current && !isNativeHiddenWithoutCall()) connectAnonSender();
-        }, 1800);
+        }, 1400);
       }
     };
 
     anonSocket.onerror = () => {
-      anonSocket.close();
+      try {
+        anonSocket.close();
+      } catch {
+        // Ignore
+      }
     };
   }, []);
 
@@ -256,16 +294,18 @@ export function useLocalRelay({
     const id = identityRef.current;
     if (!id) return;
     if (isNativeHiddenWithoutCall()) return;
-    if (!isRelayServerAvailable() || (typeof navigator !== 'undefined' && !navigator.onLine)) {
+    if (reconnectTimerRef.current) {
+      window.clearTimeout(reconnectTimerRef.current);
+      reconnectTimerRef.current = null;
+    }
+    if (!isRelayServerAvailable()) {
       setConnectionState('disconnected');
-      if (reconnectTimerRef.current) window.clearTimeout(reconnectTimerRef.current);
-      if (!isNativeHiddenWithoutCall()) {
-        reconnectTimerRef.current = window.setTimeout(() => {
-          if (identityRef.current && !isNativeHiddenWithoutCall()) {
-            connect();
-          }
-        }, 2500);
-      }
+      reconnectTimerRef.current = window.setTimeout(() => {
+        reconnectTimerRef.current = null;
+        if (identityRef.current && !isNativeHiddenWithoutCall()) {
+          connect();
+        }
+      }, 2500);
       return;
     }
 
@@ -287,12 +327,37 @@ export function useLocalRelay({
       socket = new WebSocket(wsUrl);
     } catch {
       setConnectionState('disconnected');
+      if (!isNativeHiddenWithoutCall()) {
+        reconnectTimerRef.current = window.setTimeout(() => {
+          reconnectTimerRef.current = null;
+          if (identityRef.current && !isNativeHiddenWithoutCall()) connect();
+        }, 1200);
+      }
       return;
     }
 
     wsRef.current = socket;
     challengeRef.current = null;
     registeredSocketRef.current = null;
+    connectStartedAtRef.current = Date.now();
+    if (connectTimeoutTimerRef.current) window.clearTimeout(connectTimeoutTimerRef.current);
+    connectTimeoutTimerRef.current = window.setTimeout(() => {
+      connectTimeoutTimerRef.current = null;
+      if (wsRef.current === socket && registeredSocketRef.current !== socket) {
+        try {
+          socket.close();
+        } catch {
+          // Ignore
+        }
+        if (wsRef.current === socket) {
+          wsRef.current = null;
+          challengeRef.current = null;
+          registeredSocketRef.current = null;
+          setConnectionState('disconnected');
+          if (!isNativeHiddenWithoutCall()) connect();
+        }
+      }
+    }, 4500);
 
     socket.onopen = () => {
       // Wait for relay:challenge from server to authenticate peer:register before entering 'connected'
@@ -346,6 +411,10 @@ export function useLocalRelay({
               });
           }
         } else if (data.type === 'peer:registered') {
+          if (connectTimeoutTimerRef.current) {
+            window.clearTimeout(connectTimeoutTimerRef.current);
+            connectTimeoutTimerRef.current = null;
+          }
           if (wsRef.current === socket) {
             registeredSocketRef.current = socket;
             setConnectionState('connected');
@@ -521,6 +590,10 @@ export function useLocalRelay({
     };
 
     socket.onclose = () => {
+      if (connectTimeoutTimerRef.current) {
+        window.clearTimeout(connectTimeoutTimerRef.current);
+        connectTimeoutTimerRef.current = null;
+      }
       if (pongTimerRef.current) {
         window.clearTimeout(pongTimerRef.current);
         pongTimerRef.current = null;
@@ -540,13 +613,18 @@ export function useLocalRelay({
       if (reconnectTimerRef.current) window.clearTimeout(reconnectTimerRef.current);
       if (!isNativeHiddenWithoutCall()) {
         reconnectTimerRef.current = window.setTimeout(() => {
+          reconnectTimerRef.current = null;
           if (identityRef.current && !isNativeHiddenWithoutCall()) connect();
-        }, 1200);
+        }, 1000);
       }
     };
 
     socket.onerror = () => {
-      socket.close();
+      try {
+        socket.close();
+      } catch {
+        // Ignore
+      }
     };
   }, [buildAuthenticatedMailboxPayload, connectAnonSender]);
 
@@ -558,17 +636,52 @@ export function useLocalRelay({
     }
     connect();
 
-    const verifyOrReconnect = () => {
+    const verifyOrReconnect = (forceStaleConnect = false) => {
       if (isNativeHiddenWithoutCall()) return;
       if (bgCloseTimerRef.current) {
         window.clearTimeout(bgCloseTimerRef.current);
         bgCloseTimerRef.current = null;
       }
+      if (reconnectTimerRef.current) {
+        window.clearTimeout(reconnectTimerRef.current);
+        reconnectTimerRef.current = null;
+      }
+      if (anonReconnectTimerRef.current) {
+        window.clearTimeout(anonReconnectTimerRef.current);
+        anonReconnectTimerRef.current = null;
+      }
+
+      const now = Date.now();
       const socket = wsRef.current;
-      if (!socket || socket.readyState === WebSocket.CLOSED || socket.readyState === WebSocket.CLOSING) {
+      const isHungConnecting = Boolean(
+        socket &&
+          (socket.readyState === WebSocket.CONNECTING ||
+            (socket.readyState === WebSocket.OPEN && registeredSocketRef.current !== socket)) &&
+          (forceStaleConnect || now - connectStartedAtRef.current >= 1200)
+      );
+
+      if (
+        !socket ||
+        socket.readyState === WebSocket.CLOSED ||
+        socket.readyState === WebSocket.CLOSING ||
+        isHungConnecting
+      ) {
+        if (socket && isHungConnecting) {
+          try {
+            socket.close();
+          } catch {
+            // Ignore
+          }
+          if (wsRef.current === socket) {
+            wsRef.current = null;
+            registeredSocketRef.current = null;
+            challengeRef.current = null;
+          }
+        }
         connect();
         return;
       }
+
       if (socket.readyState === WebSocket.OPEN) {
         try {
           socket.send(JSON.stringify({ type: 'ping' }));
@@ -576,20 +689,52 @@ export function useLocalRelay({
           pongTimerRef.current = window.setTimeout(() => {
             pongTimerRef.current = null;
             if (wsRef.current === socket) {
-              socket.close();
+              try {
+                socket.close();
+              } catch {
+                // Ignore
+              }
               wsRef.current = null;
+              registeredSocketRef.current = null;
               setConnectionState('disconnected');
               connect();
             }
-          }, 3500);
+          }, 1800);
         } catch {
-          socket.close();
+          try {
+            socket.close();
+          } catch {
+            // Ignore
+          }
           wsRef.current = null;
+          registeredSocketRef.current = null;
           connect();
         }
       }
+
       const anonSocket = anonWsRef.current;
-      if (!anonSocket || anonSocket.readyState === WebSocket.CLOSED || anonSocket.readyState === WebSocket.CLOSING) {
+      const isHungAnon = Boolean(
+        anonSocket &&
+          anonSocket.readyState === WebSocket.CONNECTING &&
+          (forceStaleConnect || now - anonConnectStartedAtRef.current >= 1500)
+      );
+      if (
+        !anonSocket ||
+        anonSocket.readyState === WebSocket.CLOSED ||
+        anonSocket.readyState === WebSocket.CLOSING ||
+        isHungAnon
+      ) {
+        if (anonSocket && isHungAnon) {
+          try {
+            anonSocket.close();
+          } catch {
+            // Ignore
+          }
+          if (anonWsRef.current === anonSocket) {
+            anonWsRef.current = null;
+            anonReadyRef.current = false;
+          }
+        }
         connectAnonSender();
       } else if (anonSocket.readyState === WebSocket.OPEN) {
         try {
@@ -599,14 +744,22 @@ export function useLocalRelay({
             anonPongTimerRef.current = null;
             if (anonWsRef.current === anonSocket) {
               anonReadyRef.current = false;
-              anonSocket.close();
+              try {
+                anonSocket.close();
+              } catch {
+                // Ignore
+              }
               anonWsRef.current = null;
               connectAnonSender();
             }
-          }, 3500);
+          }, 2200);
         } catch {
           anonReadyRef.current = false;
-          anonSocket.close();
+          try {
+            anonSocket.close();
+          } catch {
+            // Ignore
+          }
           anonWsRef.current = null;
           connectAnonSender();
         }
@@ -615,7 +768,7 @@ export function useLocalRelay({
 
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'visible') {
-        verifyOrReconnect();
+        verifyOrReconnect(true);
         return;
       }
       if (isNativeCapacitorRuntime()) {
@@ -623,12 +776,33 @@ export function useLocalRelay({
         bgCloseTimerRef.current = window.setTimeout(() => {
           bgCloseTimerRef.current = null;
           if (!isNativeHiddenWithoutCall()) return;
-          if (reconnectTimerRef.current) window.clearTimeout(reconnectTimerRef.current);
-          if (anonReconnectTimerRef.current) window.clearTimeout(anonReconnectTimerRef.current);
-          if (pongTimerRef.current) window.clearTimeout(pongTimerRef.current);
-          if (anonPongTimerRef.current) window.clearTimeout(anonPongTimerRef.current);
+          if (reconnectTimerRef.current) {
+            window.clearTimeout(reconnectTimerRef.current);
+            reconnectTimerRef.current = null;
+          }
+          if (anonReconnectTimerRef.current) {
+            window.clearTimeout(anonReconnectTimerRef.current);
+            anonReconnectTimerRef.current = null;
+          }
+          if (connectTimeoutTimerRef.current) {
+            window.clearTimeout(connectTimeoutTimerRef.current);
+            connectTimeoutTimerRef.current = null;
+          }
+          if (anonConnectTimeoutTimerRef.current) {
+            window.clearTimeout(anonConnectTimeoutTimerRef.current);
+            anonConnectTimeoutTimerRef.current = null;
+          }
+          if (pongTimerRef.current) {
+            window.clearTimeout(pongTimerRef.current);
+            pongTimerRef.current = null;
+          }
+          if (anonPongTimerRef.current) {
+            window.clearTimeout(anonPongTimerRef.current);
+            anonPongTimerRef.current = null;
+          }
           wsRef.current?.close();
           wsRef.current = null;
+          registeredSocketRef.current = null;
           anonReadyRef.current = false;
           anonWsRef.current?.close();
           anonWsRef.current = null;
@@ -637,12 +811,11 @@ export function useLocalRelay({
       }
     };
 
-    const handleOnline = () => verifyOrReconnect();
+    const handleNetworkRestored = () => verifyOrReconnect(true);
+    const handleResumeCheck = () => verifyOrReconnect(false);
     const handleOffline = () => {
-      wsRef.current?.close();
-      anonReadyRef.current = false;
-      anonWsRef.current?.close();
-      setConnectionState('disconnected');
+      // Do not permanently tear down — allow watchdog/reconnect loop to probe immediately if VPN switches interfaces
+      verifyOrReconnect(false);
     };
 
     let lastPingSentAt = 0;
@@ -650,23 +823,55 @@ export function useLocalRelay({
       if (isNativeHiddenWithoutCall()) return;
       const inCall = Boolean((window as unknown as { __seloActiveVoiceCall?: boolean }).__seloActiveVoiceCall);
       const now = Date.now();
+
+      const socket = wsRef.current;
+      if (
+        !socket ||
+        socket.readyState === WebSocket.CLOSED ||
+        socket.readyState === WebSocket.CLOSING
+      ) {
+        if (!reconnectTimerRef.current) {
+          connect();
+        }
+        return;
+      }
+
+      if (
+        (socket.readyState === WebSocket.CONNECTING ||
+          (socket.readyState === WebSocket.OPEN && registeredSocketRef.current !== socket)) &&
+        now - connectStartedAtRef.current > 5000
+      ) {
+        verifyOrReconnect(true);
+        return;
+      }
+
       const intervalMs = inCall ? 5000 : 7_000;
       if (now - lastPingSentAt < intervalMs - 150) return;
       lastPingSentAt = now;
 
-      const socket = wsRef.current;
-      if (socket && socket.readyState === WebSocket.OPEN) {
-        socket.send(JSON.stringify({ type: 'ping' }));
-        if (pongTimerRef.current) window.clearTimeout(pongTimerRef.current);
-        pongTimerRef.current = window.setTimeout(() => {
-          pongTimerRef.current = null;
-          if (wsRef.current === socket) {
-            socket.close();
-            wsRef.current = null;
-            setConnectionState('disconnected');
-            connect();
-          }
-        }, inCall ? 6500 : 3500);
+      if (socket.readyState === WebSocket.OPEN) {
+        try {
+          socket.send(JSON.stringify({ type: 'ping' }));
+          if (pongTimerRef.current) window.clearTimeout(pongTimerRef.current);
+          pongTimerRef.current = window.setTimeout(() => {
+            pongTimerRef.current = null;
+            if (wsRef.current === socket) {
+              try {
+                socket.close();
+              } catch {
+                // Ignore
+              }
+              wsRef.current = null;
+              registeredSocketRef.current = null;
+              setConnectionState('disconnected');
+              connect();
+            }
+          }, inCall ? 6500 : 2800);
+        } catch {
+          wsRef.current = null;
+          registeredSocketRef.current = null;
+          connect();
+        }
       }
       const anonSocket = anonWsRef.current;
       if (!inCall && anonSocket && anonSocket.readyState === WebSocket.OPEN) {
@@ -677,26 +882,51 @@ export function useLocalRelay({
             anonPongTimerRef.current = null;
             if (anonWsRef.current === anonSocket) {
               anonReadyRef.current = false;
-              anonSocket.close();
+              try {
+                anonSocket.close();
+              } catch {
+                // Ignore
+              }
               anonWsRef.current = null;
               connectAnonSender();
             }
-          }, 4000);
+          }, 3500);
         } catch {
           anonReadyRef.current = false;
           anonSocket.close();
           anonWsRef.current = null;
         }
       }
-    }, 1750);
+    }, 1500);
 
     const handleEndpointChanged = () => {
-      if (reconnectTimerRef.current) window.clearTimeout(reconnectTimerRef.current);
-      if (anonReconnectTimerRef.current) window.clearTimeout(anonReconnectTimerRef.current);
-      if (pongTimerRef.current) window.clearTimeout(pongTimerRef.current);
-      if (anonPongTimerRef.current) window.clearTimeout(anonPongTimerRef.current);
+      if (reconnectTimerRef.current) {
+        window.clearTimeout(reconnectTimerRef.current);
+        reconnectTimerRef.current = null;
+      }
+      if (anonReconnectTimerRef.current) {
+        window.clearTimeout(anonReconnectTimerRef.current);
+        anonReconnectTimerRef.current = null;
+      }
+      if (connectTimeoutTimerRef.current) {
+        window.clearTimeout(connectTimeoutTimerRef.current);
+        connectTimeoutTimerRef.current = null;
+      }
+      if (anonConnectTimeoutTimerRef.current) {
+        window.clearTimeout(anonConnectTimeoutTimerRef.current);
+        anonConnectTimeoutTimerRef.current = null;
+      }
+      if (pongTimerRef.current) {
+        window.clearTimeout(pongTimerRef.current);
+        pongTimerRef.current = null;
+      }
+      if (anonPongTimerRef.current) {
+        window.clearTimeout(anonPongTimerRef.current);
+        anonPongTimerRef.current = null;
+      }
       wsRef.current?.close();
       wsRef.current = null;
+      registeredSocketRef.current = null;
       anonReadyRef.current = false;
       anonWsRef.current?.close();
       anonWsRef.current = null;
@@ -704,32 +934,43 @@ export function useLocalRelay({
       connect();
     };
 
-    window.addEventListener('online', handleOnline);
+    const navConn = (navigator as unknown as { connection?: EventTarget })?.connection;
+    if (navConn && typeof navConn.addEventListener === 'function') {
+      navConn.addEventListener('change', handleNetworkRestored);
+    }
+
+    window.addEventListener('online', handleNetworkRestored);
     window.addEventListener('offline', handleOffline);
-    window.addEventListener('selo:network-online', verifyOrReconnect);
+    window.addEventListener('selo:network-online', handleNetworkRestored);
     window.addEventListener('selo:network-offline', handleOffline);
-    window.addEventListener('focus', verifyOrReconnect);
-    window.addEventListener('pageshow', verifyOrReconnect);
+    window.addEventListener('focus', handleResumeCheck);
+    window.addEventListener('pageshow', handleResumeCheck);
     document.addEventListener('visibilitychange', handleVisibilityChange);
     window.addEventListener(SERVER_ENDPOINT_CHANGED_EVENT, handleEndpointChanged);
 
     return () => {
       window.clearInterval(pingInterval);
-      window.removeEventListener('online', handleOnline);
+      if (navConn && typeof navConn.removeEventListener === 'function') {
+        navConn.removeEventListener('change', handleNetworkRestored);
+      }
+      window.removeEventListener('online', handleNetworkRestored);
       window.removeEventListener('offline', handleOffline);
-      window.removeEventListener('selo:network-online', verifyOrReconnect);
+      window.removeEventListener('selo:network-online', handleNetworkRestored);
       window.removeEventListener('selo:network-offline', handleOffline);
-      window.removeEventListener('focus', verifyOrReconnect);
-      window.removeEventListener('pageshow', verifyOrReconnect);
+      window.removeEventListener('focus', handleResumeCheck);
+      window.removeEventListener('pageshow', handleResumeCheck);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       window.removeEventListener(SERVER_ENDPOINT_CHANGED_EVENT, handleEndpointChanged);
       if (reconnectTimerRef.current) window.clearTimeout(reconnectTimerRef.current);
       if (anonReconnectTimerRef.current) window.clearTimeout(anonReconnectTimerRef.current);
+      if (connectTimeoutTimerRef.current) window.clearTimeout(connectTimeoutTimerRef.current);
+      if (anonConnectTimeoutTimerRef.current) window.clearTimeout(anonConnectTimeoutTimerRef.current);
       if (pongTimerRef.current) window.clearTimeout(pongTimerRef.current);
       if (anonPongTimerRef.current) window.clearTimeout(anonPongTimerRef.current);
       if (bgCloseTimerRef.current) window.clearTimeout(bgCloseTimerRef.current);
       wsRef.current?.close();
       wsRef.current = null;
+      registeredSocketRef.current = null;
       anonReadyRef.current = false;
       anonWsRef.current?.close();
       anonWsRef.current = null;
