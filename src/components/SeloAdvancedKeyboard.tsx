@@ -4,7 +4,7 @@ import {
   Delete,
   CornerDownLeft,
   ChevronDown,
-  Globe,
+  Smile,
 } from 'lucide-react';
 import { seloSpellEngine, type SpellCheckResult } from '../lib/seloSpellEngine';
 
@@ -18,7 +18,7 @@ interface SeloAdvancedKeyboardProps {
   privacyLabel?: string;
 }
 
-type KeyboardMode = 'letters' | 'symbols_1' | 'symbols_2';
+type KeyboardMode = 'letters' | 'symbols_1' | 'symbols_2' | 'emojis';
 
 const ACCENT_MAP: Record<string, string[]> = {
   a: ['á', 'à', 'ã', 'â', 'a'],
@@ -47,6 +47,17 @@ const SYMBOLS_1_ROW_4 = ['<', '>', '=', '{', '}', '[', ']'];
 const SYMBOLS_2_ROW_2 = ['~', '`', '|', '•', '√', 'π', '÷', '×', '¶', '∆'];
 const SYMBOLS_2_ROW_3 = ['£', '¢', '€', '¥', '^', '°', '=', '{', '}'];
 const SYMBOLS_2_ROW_4 = ['\\', '©', '®', '™', '✓', '[', ']'];
+
+const POPULAR_EMOJIS = [
+  '😂', '❤️', '😍', '🤣', '😊', '😭', '🙏', '😘',
+  '👍', '🥰', '😁', '🔥', '🎉', '✨', '👏', '🙌',
+  '😅', '😉', '😎', '🤔', '😢', '😡', '😱', '🥳',
+  '🤩', '😇', '🤗', '🤝', '👌', '✌️', '🤞', '💪',
+  '💔', '💕', '💖', '💯', '✅', '❌', '⭐', '⚡',
+  '👀', '🙈', '🙊', '💀', '🤯', '😴', '🤢', '🤧',
+  '☕', '🍺', '🍻', '🍕', '🎂', '🌹', '🎁', '🏆',
+  '🚀', '📱', '🔒', '🔑', '💬', '📍', '⏰', '🎵',
+];
 
 const SeloAdvancedKeyboardInner: React.FC<SeloAdvancedKeyboardProps> = ({
   value,
@@ -173,16 +184,31 @@ const SeloAdvancedKeyboardInner: React.FC<SeloAdvancedKeyboardProps> = ({
     [onChange, showSuggestions]
   );
 
-  // Apaga 1 caractere (seguro contra closures antigas durante repetição contínua)
+  // Apaga 1 caractere ou emoji completo (seguro contra closures antigas e pares substitutos UTF-16)
   const performDelete = useCallback(() => {
     const currentVal = valueRef.current;
     const currentPos = Math.min(Math.max(0, cursorRef.current), currentVal.length);
     if (currentPos <= 0 || currentVal.length === 0) return;
 
-    const before = currentVal.slice(0, currentPos - 1);
+    const codeUnits = Array.from(currentVal.slice(0, currentPos));
+    let removed = codeUnits.pop();
+    while (removed === '\uFE0F' && codeUnits.length > 0) {
+      removed = codeUnits.pop();
+    }
+    while (codeUnits.length > 0 && codeUnits[codeUnits.length - 1] === '\u200D') {
+      codeUnits.pop();
+      if (codeUnits.length > 0) {
+        let prev = codeUnits.pop();
+        while (prev === '\uFE0F' && codeUnits.length > 0) {
+          prev = codeUnits.pop();
+        }
+      }
+    }
+
+    const before = codeUnits.join('');
     const after = currentVal.slice(currentPos);
     const nextVal = before + after;
-    const nextPos = currentPos - 1;
+    const nextPos = before.length;
 
     valueRef.current = nextVal;
     cursorRef.current = nextPos;
@@ -613,6 +639,46 @@ const SeloAdvancedKeyboardInner: React.FC<SeloAdvancedKeyboardProps> = ({
               </button>
             </div>
           </>
+        ) : mode === 'emojis' ? (
+          /* Painel de Emojis Mais Usados */
+          <div className="h-[207px] flex flex-col gap-[6px]">
+            <div className="h-[30px] flex items-center justify-between px-1">
+              <span className="text-[12px] font-medium text-[#555558]">
+                Emojis mais usados
+              </span>
+              <button
+                type="button"
+                onPointerDown={startBackspace}
+                onPointerUp={stopBackspace}
+                onPointerCancel={stopBackspace}
+                onLostPointerCapture={stopBackspace}
+                className={`px-3 h-[28px] rounded-[6px] text-[#111111] flex items-center justify-center cursor-pointer shadow-[0_1px_1px_rgba(0,0,0,0.2)] transition-colors ${
+                  pressedKey === 'BACKSPACE' ? 'bg-[#b9babf]' : 'bg-[#d0d1d4]'
+                }`}
+                title="Apagar"
+                aria-label="Apagar"
+              >
+                <Delete className="w-[18px] h-[18px] stroke-[1.7]" />
+              </button>
+            </div>
+
+            <div className="flex-1 min-h-0 overflow-y-auto grid grid-cols-8 gap-[5px] pr-0.5 content-start">
+              {POPULAR_EMOJIS.map((emoji) => (
+                <button
+                  key={emoji}
+                  type="button"
+                  onPointerDown={(e) => handleInstantKeyDown(`em-${emoji}`, emoji, e)}
+                  onPointerUp={() => setPressedKey(null)}
+                  onPointerCancel={() => setPressedKey(null)}
+                  className={`h-[40px] rounded-[6px] text-[24px] leading-none flex items-center justify-center cursor-pointer shadow-[0_1px_1px_rgba(0,0,0,0.16)] transition-colors ${
+                    pressedKey === `em-${emoji}` ? 'bg-[#dedee1]' : 'bg-white'
+                  }`}
+                >
+                  <span>{emoji}</span>
+                </button>
+              ))}
+            </div>
+          </div>
         ) : (
           /* Modo Símbolos (!#1) */
           <>
@@ -713,18 +779,20 @@ const SeloAdvancedKeyboardInner: React.FC<SeloAdvancedKeyboardProps> = ({
           </>
         )}
 
-        {/* Linha 5 (Idêntica à foto): !#1, 🌐, ,, [ Português (BR) ], ., ↵ */}
+        {/* Linha 5 (Idêntica à foto): !#1, 🙂, ,, [ Português (BR) ], ., ↵ */}
         <div className="flex justify-center items-center gap-[5px]">
           <button
             type="button"
             onPointerDown={(e) => {
               e.preventDefault();
               triggerHapticLight();
-              setMode((prev) => (prev === 'letters' ? 'symbols_1' : 'letters'));
+              setMode((prev) =>
+                prev === 'symbols_1' || prev === 'symbols_2' ? 'letters' : 'symbols_1'
+              );
             }}
             className="w-[13.5%] min-w-[44px] h-[47px] rounded-[6px] bg-[#d0d1d4] active:bg-[#b9babf] text-[#111111] font-normal text-[16px] flex items-center justify-center cursor-pointer shadow-[0_1px_1px_rgba(0,0,0,0.2)]"
           >
-            {mode === 'letters' ? '!#1' : 'ABC'}
+            {mode === 'symbols_1' || mode === 'symbols_2' ? 'ABC' : '!#1'}
           </button>
 
           <button
@@ -732,13 +800,15 @@ const SeloAdvancedKeyboardInner: React.FC<SeloAdvancedKeyboardProps> = ({
             onPointerDown={(e) => {
               e.preventDefault();
               triggerHapticLight();
-              setMode((prev) => (prev === 'letters' ? 'symbols_1' : 'letters'));
+              setMode((prev) => (prev === 'emojis' ? 'letters' : 'emojis'));
             }}
-            className="w-[10.5%] min-w-[36px] h-[47px] rounded-[6px] bg-[#d0d1d4] active:bg-[#b9babf] text-[#111111] flex items-center justify-center cursor-pointer shadow-[0_1px_1px_rgba(0,0,0,0.2)]"
-            title="Símbolos e acentos"
-            aria-label="Símbolos"
+            className={`w-[10.5%] min-w-[36px] h-[47px] rounded-[6px] active:bg-[#b9babf] text-[#111111] flex items-center justify-center cursor-pointer shadow-[0_1px_1px_rgba(0,0,0,0.2)] transition-colors ${
+              mode === 'emojis' ? 'bg-[#bcbdc2]' : 'bg-[#d0d1d4]'
+            }`}
+            title={mode === 'emojis' ? 'Voltar às letras' : 'Emojis'}
+            aria-label={mode === 'emojis' ? 'Voltar às letras' : 'Emojis'}
           >
-            <Globe className="w-[21px] h-[21px] stroke-[1.6]" />
+            <Smile className="w-[21px] h-[21px] stroke-[1.7]" />
           </button>
 
           <button
