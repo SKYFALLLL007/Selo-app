@@ -73,10 +73,25 @@ applyAppearancePreferences(loadAppearancePreferences());
 
 // Enforce incognito / no-suggestions / no-personalized-learning across all inputs & keyboards
 if (typeof document !== 'undefined') {
+  const NON_TEXT_INPUT_TYPES = new Set([
+    'checkbox',
+    'radio',
+    'file',
+    'submit',
+    'button',
+    'reset',
+    'image',
+    'hidden',
+    'range',
+    'color',
+  ]);
   const enforceIncognitoKeyboard = (el: Element | null) => {
     if (!el) return;
     if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
       const input = el as HTMLInputElement | HTMLTextAreaElement;
+      const inputType = el.tagName === 'INPUT' ? ((el as HTMLInputElement).type || 'text').toLowerCase() : 'textarea';
+      if (el.tagName === 'INPUT' && NON_TEXT_INPUT_TYPES.has(inputType)) return;
+      input.setAttribute('inputmode', 'none');
       input.setAttribute('autocomplete', 'off');
       input.setAttribute('autocorrect', 'off');
       input.setAttribute('autocapitalize', 'off');
@@ -86,6 +101,7 @@ if (typeof document !== 'undefined') {
     }
   };
 
+  document.addEventListener('pointerdown', (e) => enforceIncognitoKeyboard(e.target as Element), true);
   document.addEventListener('focusin', (e) => enforceIncognitoKeyboard(e.target as Element), true);
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', () => {

@@ -17,6 +17,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowManager;
+import android.view.inputmethod.InputMethodManager;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.widget.FrameLayout;
@@ -53,10 +54,12 @@ public class MainActivity extends BridgeActivity {
         SplashScreen.installSplashScreen(this);
         SeloOtaManager.validateSavedPathBeforeLaunch(getApplicationContext());
         super.onCreate(savedInstanceState);
-        // Bloqueio nativo de capturas de tela e prévia na troca de aplicativos
+        // Bloqueio nativo de capturas de tela, prévia na troca de aplicativos e teclado externo do sistema (IME)
         getWindow().setFlags(
-            WindowManager.LayoutParams.FLAG_SECURE,
-            WindowManager.LayoutParams.FLAG_SECURE
+            WindowManager.LayoutParams.FLAG_SECURE |
+            WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM,
+            WindowManager.LayoutParams.FLAG_SECURE |
+            WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM
         );
         handleIncomingCallWakeIntent(getIntent());
 
@@ -308,6 +311,16 @@ public class MainActivity extends BridgeActivity {
         checkAndNotifyUsbSecurityThreat();
         if (SeloNotificationHelper.hasNotificationPermission(getApplicationContext())) {
             dispatchNotificationPermissionResult("granted");
+        }
+        try {
+            if (this.bridge != null && this.bridge.getWebView() != null) {
+                InputMethodManager imm =
+                    (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+                if (imm != null) {
+                    imm.hideSoftInputFromWindow(this.bridge.getWebView().getWindowToken(), 0);
+                }
+            }
+        } catch (Throwable ignored) {
         }
     }
 

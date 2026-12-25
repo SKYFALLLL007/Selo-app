@@ -571,12 +571,21 @@ class SeloSpellEngine {
   private unaccentedMap = new Map<string, { word: string; score: number }[]>();
   private wordSet = new Set<string>();
   private entries: PrecomputedEntry[] = [];
+  private entryIndexByWord = new Map<string, number>();
+  private learnedScores = new Map<string, number>();
+  private avoidedSuggestions = new Map<string, Set<string>>();
 
   constructor() {
     this.init();
   }
 
   private init() {
+    this.strippedTrie = new PrefixIndex();
+    this.unaccentedMap = new Map();
+    this.wordSet = new Set();
+    this.entries = [];
+    this.entryIndexByWord = new Map();
+
     const bestScores = new Map<string, number>();
     for (const [w, score] of CORE_PT_BR_WORDS) {
       const lower = w.toLowerCase();
@@ -584,16 +593,88 @@ class SeloSpellEngine {
     }
 
     for (const [lower, score] of bestScores) {
-      const stripped = stripAccents(lower);
-      this.wordSet.add(lower);
-      this.strippedTrie.insert(stripped, lower, score);
-      this.entries.push({ word: lower, stripped, len: stripped.length, freq: score });
-
-      const existing = this.unaccentedMap.get(stripped) || [];
-      existing.push({ word: lower, score });
-      existing.sort((a, b) => b.score - a.score);
-      this.unaccentedMap.set(stripped, existing);
+      this.upsertWord(lower, score);
     }
+  }
+
+  private upsertWord(lower: string, score: number) {
+    const stripped = stripAccents(lower);
+    this.wordSet.add(lower);
+    this.strippedTrie.insert(stripped, lower, score);
+
+    const existingIdx = this.entryIndexByWord.get(lower);
+    if (existingIdx !== undefined) {
+      if (score > this.entries[existingIdx].freq) {
+        this.entries[existingIdx].freq = score;
+      }
+    } else {
+      this.entryIndexByWord.set(lower, this.entries.length);
+      this.entries.push({ word: lower, stripped, len: stripped.length, freq: score });
+    }
+
+    const existing = this.unaccentedMap.get(stripped) || [];
+    const found = existing.find((item) => item.word === lower);
+    if (found) {
+      if (score > found.score) found.score = score;
+    } else {
+      existing.push({ word: lower, score });
+    }
+    existing.sort((a, b) => b.score - a.score);
+    this.unaccentedMap.set(stripped, existing);
+  }
+
+  /**
+   * Aprende palavras digitadas pelo usuário APENAS em memória RAM efêmera da sessão
+   * (zero escrita em disco/localStorage) para melhorar sugestões futuras e respeitar seu vocabulário.
+   */
+  learnWord(rawWord: string, explicitConfirm = false) {
+    if (!rawWord) return;
+    const cleaned = rawWord.replace(/^[^a-zA-ZÀ-ÿ]+|[^a-zA-ZÀ-ÿ-]+$/g, '').trim();
+    if (cleaned.length < 2 || cleaned.length > 32) return;
+    if (/^https?:\/\/|\d|@/i.test(cleaned)) return;
+
+    const lower = cleaned.toLowerCase();
+    const stripped = stripAccents(lower);
+
+    // Nunca polui o dicionário com erros óbvios ou abreviações, a menos que confirmado explicitamente
+    if (!explicitConfirm) {
+      if (CHAT_ABBREVIATIONS[lower] || COMMON_TYPO_FIXES[lower]) return;
+      const accentCandidates = this.unaccentedMap.get(stripped);
+      if (accentCandidates && accentCandidates.length > 0 && accentCandidates[0].word !== lower) {
+        return;
+      }
+    }
+
+    const prevLearned = this.learnedScores.get(lower);
+    const baseScore = this.wordSet.has(lower) ? 880 : 790;
+    const nextScore = Math.min(1080, (prevLearned ?? baseScore) + (explicitConfirm ? 90 : 45));
+    this.learnedScores.set(lower, nextScore);
+    this.upsertWord(lower, nextScore);
+  }
+
+  learnFromText(text: string) {
+    if (!text || !text.trim()) return;
+    const tokens = text.split(/\s+/);
+    for (const token of tokens) {
+      this.learnWord(token, false);
+    }
+  }
+
+  avoidCorrection(rawWord: string, unwantedSuggestion: string) {
+    if (!rawWord || !unwantedSuggestion) return;
+    const key = rawWord.toLowerCase();
+    let set = this.avoidedSuggestions.get(key);
+    if (!set) {
+      set = new Set();
+      this.avoidedSuggestions.set(key, set);
+    }
+    set.add(unwantedSuggestion.toLowerCase());
+  }
+
+  forgetLearnedMemory() {
+    this.learnedScores.clear();
+    this.avoidedSuggestions.clear();
+    this.init();
   }
 
   extractWordAtCursor(text: string, cursorIndex: number): { word: string; start: number; end: number } {
@@ -624,21 +705,30 @@ class SeloSpellEngine {
     const lower = word.toLowerCase();
     const unaccented = stripAccents(lower);
 
+    const avoided = this.avoidedSuggestions.get(lower);
+    const filterAvoided = (list: string[]) => {
+      if (!avoided || avoided.size === 0) return list;
+      return list.filter((s) => !avoided.has(s.toLowerCase()));
+    };
+
     // 1. Abreviações comuns de conversa
     const abbrevFix = CHAT_ABBREVIATIONS[lower];
     if (abbrevFix) {
       const cased = matchCasing(abbrevFix, word);
-      return {
-        rawWord: word,
-        normalizedWord: lower,
-        hasError: true,
-        isValid: false,
-        isPrefix: false,
-        primarySuggestion: cased,
-        suggestions: [cased, matchCasing('vocês', word)],
-        startIndex: start,
-        endIndex: end,
-      };
+      const sugs = filterAvoided([cased, matchCasing('vocês', word)]);
+      if (sugs.length > 0) {
+        return {
+          rawWord: word,
+          normalizedWord: lower,
+          hasError: true,
+          isValid: false,
+          isPrefix: false,
+          primarySuggestion: sugs[0],
+          suggestions: sugs,
+          startIndex: start,
+          endIndex: end,
+        };
+      }
     }
 
     // 2. Erros ortográficos/fonéticos diretos
@@ -649,17 +739,20 @@ class SeloSpellEngine {
         .findPrefix(unaccented, 3)
         .filter((w) => w !== directFix && w !== lower)
         .map((w) => matchCasing(w, word));
-      return {
-        rawWord: word,
-        normalizedWord: lower,
-        hasError: true,
-        isValid: false,
-        isPrefix: false,
-        primarySuggestion: cased,
-        suggestions: [cased, ...prefixMatches].slice(0, 3),
-        startIndex: start,
-        endIndex: end,
-      };
+      const sugs = filterAvoided([cased, ...prefixMatches]).slice(0, 3);
+      if (sugs.length > 0) {
+        return {
+          rawWord: word,
+          normalizedWord: lower,
+          hasError: true,
+          isValid: false,
+          isPrefix: false,
+          primarySuggestion: sugs[0],
+          suggestions: sugs,
+          startIndex: start,
+          endIndex: end,
+        };
+      }
     }
 
     // 3. Falta de acento exata
@@ -673,26 +766,31 @@ class SeloSpellEngine {
           .findPrefix(unaccented, 4)
           .filter((w) => w !== topAccent && w !== lower)
           .map((w) => matchCasing(w, word));
-        return {
-          rawWord: word,
-          normalizedWord: lower,
-          hasError: true,
-          isValid: false,
-          isPrefix: false,
-          primarySuggestion: cased,
-          suggestions: [cased, ...(alt ? [alt] : []), ...prefixCompletions].slice(0, 3),
-          startIndex: start,
-          endIndex: end,
-        };
+        const sugs = filterAvoided([cased, ...(alt ? [alt] : []), ...prefixCompletions]).slice(0, 3);
+        if (sugs.length > 0) {
+          return {
+            rawWord: word,
+            normalizedWord: lower,
+            hasError: true,
+            isValid: false,
+            isPrefix: false,
+            primarySuggestion: sugs[0],
+            suggestions: sugs,
+            startIndex: start,
+            endIndex: end,
+          };
+        }
       }
     }
 
     // 4. Palavra válida no dicionário -> sugere continuações úteis
     if (this.wordSet.has(lower)) {
-      const prefixCompletions = this.strippedTrie
-        .findPrefix(unaccented, 4)
-        .filter((w) => w !== lower)
-        .map((w) => matchCasing(w, word));
+      const prefixCompletions = filterAvoided(
+        this.strippedTrie
+          .findPrefix(unaccented, 4)
+          .filter((w) => w !== lower)
+          .map((w) => matchCasing(w, word))
+      );
 
       return {
         rawWord: word,
@@ -708,9 +806,11 @@ class SeloSpellEngine {
     }
 
     // 5. Prefixo (busca ignorando acentos, ex: "ot" -> "ótimo", "ob" -> "obrigado")
-    const prefixMatches = this.strippedTrie
-      .findPrefix(unaccented, 4)
-      .map((w) => matchCasing(w, word));
+    const prefixMatches = filterAvoided(
+      this.strippedTrie
+        .findPrefix(unaccented, 4)
+        .map((w) => matchCasing(w, word))
+    );
     if (prefixMatches.length > 0) {
       return {
         rawWord: word,
@@ -742,7 +842,9 @@ class SeloSpellEngine {
     }
 
     bestCandidates.sort((a, b) => b.score - a.score);
-    const topSuggestions = bestCandidates.slice(0, 3).map((c) => matchCasing(c.word, word));
+    const topSuggestions = filterAvoided(
+      bestCandidates.slice(0, 4).map((c) => matchCasing(c.word, word))
+    ).slice(0, 3);
 
     if (topSuggestions.length > 0) {
       return {

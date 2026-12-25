@@ -5,7 +5,6 @@ import {
   Cloud,
   FileCheck2,
   FolderOpen,
-  Keyboard,
   KeyRound,
   Lock,
   ShieldAlert,
@@ -180,7 +179,7 @@ export const VaultModal: React.FC<VaultModalProps> = ({
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  const [vaultKeyboardOpen, setVaultKeyboardOpen] = useState(true);
+  const [vaultKeyboardOpen, setVaultKeyboardOpen] = useState(false);
   const [activeVaultField, setActiveVaultField] = useState<VaultFieldId>(() =>
     !identity ? 'zkRestoreName' : initialTab === 'import' ? 'zkRestoreName' : 'zkSavePass'
   );
@@ -534,6 +533,15 @@ export const VaultModal: React.FC<VaultModalProps> = ({
   }, [activateVaultField]);
 
   const handleVaultKeyboardClose = useCallback(() => {
+    const activeEl = vaultFieldRefs.current[vaultMetaRef.current.activeField];
+    if (activeEl && document.activeElement === activeEl) {
+      activeEl.blur();
+    } else if (
+      document.activeElement instanceof HTMLInputElement ||
+      document.activeElement instanceof HTMLTextAreaElement
+    ) {
+      document.activeElement.blur();
+    }
     setVaultKeyboardOpen(false);
   }, []);
 
@@ -623,35 +631,14 @@ export const VaultModal: React.FC<VaultModalProps> = ({
             </p>
           </div>
         </div>
-        <div className="flex items-center gap-1.5 shrink-0">
-          {!unlockedPayload && (
-            <button
-              type="button"
-              onClick={() => setVaultKeyboardOpen((prev) => !prev)}
-              title={
-                vaultKeyboardOpen
-                  ? 'Teclado Seguro Ativo (Toque para ocultar)'
-                  : 'Abrir Teclado Seguro SeloChat'
-              }
-              aria-label="Alternar teclado seguro"
-              className={`min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-xl border transition-colors cursor-pointer ${
-                vaultKeyboardOpen
-                  ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-400 border-emerald-400 dark:border-emerald-600'
-                  : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300'
-              }`}
-            >
-              <Keyboard className="w-5 h-5" />
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={onClose}
-            className="min-h-[44px] min-w-[44px] -mr-2 flex items-center justify-center rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
-            aria-label="Fechar cofre"
-          >
-            <X className="w-5 h-5" />
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={onClose}
+          className="min-h-[44px] min-w-[44px] -mr-2 flex items-center justify-center rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
+          aria-label="Fechar cofre"
+        >
+          <X className="w-5 h-5" />
+        </button>
       </header>
 
       {/* Scrollable body */}
@@ -671,7 +658,6 @@ export const VaultModal: React.FC<VaultModalProps> = ({
                 setExportSuccess('');
                 setZkSaveError('');
                 setZkSaveSuccess('');
-                activateVaultField('zkSavePass', zkSavePass.length);
               }}
               className={`min-h-[42px] flex items-center justify-center gap-2 rounded-lg text-xs sm:text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed ${
                 tab === 'export'
@@ -688,10 +674,6 @@ export const VaultModal: React.FC<VaultModalProps> = ({
                 setTab('import');
                 setImportError('');
                 setZkRestoreError('');
-                activateVaultField(
-                  restoreSource === 'cloud' ? 'zkRestoreName' : 'importPass',
-                  restoreSource === 'cloud' ? zkRestoreName.length : importPass.length
-                );
               }}
               className={`min-h-[42px] flex items-center justify-center gap-2 rounded-lg text-xs sm:text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                 tab === 'import'
@@ -783,7 +765,8 @@ export const VaultModal: React.FC<VaultModalProps> = ({
                       }}
                       type="text"
                       value={zkSaveName}
-                      inputMode={vaultKeyboardOpen ? 'none' : 'text'}
+                      inputMode="none"
+                      data-selo-local-kb="true"
                       autoComplete="off"
                       autoCorrect="off"
                       autoCapitalize="off"
@@ -813,7 +796,8 @@ export const VaultModal: React.FC<VaultModalProps> = ({
                       }}
                       type="password"
                       value={zkSavePass}
-                      inputMode={vaultKeyboardOpen ? 'none' : 'text'}
+                      inputMode="none"
+                      data-selo-local-kb="true"
                       autoComplete="off"
                       autoCorrect="off"
                       autoCapitalize="off"
@@ -867,7 +851,8 @@ export const VaultModal: React.FC<VaultModalProps> = ({
                       }}
                       type="password"
                       value={zkSaveConfirmPass}
-                      inputMode={vaultKeyboardOpen ? 'none' : 'text'}
+                      inputMode="none"
+                      data-selo-local-kb="true"
                       autoComplete="off"
                       autoCorrect="off"
                       autoCapitalize="off"
@@ -957,7 +942,8 @@ export const VaultModal: React.FC<VaultModalProps> = ({
                         }}
                         type="text"
                         value={zkDelName}
-                        inputMode={vaultKeyboardOpen ? 'none' : 'text'}
+                        inputMode="none"
+                      data-selo-local-kb="true"
                         autoComplete="off"
                         autoCorrect="off"
                         autoCapitalize="off"
@@ -981,7 +967,8 @@ export const VaultModal: React.FC<VaultModalProps> = ({
                         }}
                         type="password"
                         value={zkDelPass}
-                        inputMode={vaultKeyboardOpen ? 'none' : 'text'}
+                        inputMode="none"
+                      data-selo-local-kb="true"
                         autoComplete="off"
                         autoCorrect="off"
                         autoCapitalize="off"
@@ -1049,7 +1036,8 @@ export const VaultModal: React.FC<VaultModalProps> = ({
                       }}
                       type="password"
                       value={exportPass}
-                      inputMode={vaultKeyboardOpen ? 'none' : 'text'}
+                      inputMode="none"
+                      data-selo-local-kb="true"
                       autoComplete="off"
                       autoCorrect="off"
                       autoCapitalize="off"
@@ -1078,7 +1066,8 @@ export const VaultModal: React.FC<VaultModalProps> = ({
                       }}
                       type="password"
                       value={exportConfirmPass}
-                      inputMode={vaultKeyboardOpen ? 'none' : 'text'}
+                      inputMode="none"
+                      data-selo-local-kb="true"
                       autoComplete="off"
                       autoCorrect="off"
                       autoCapitalize="off"
@@ -1145,7 +1134,6 @@ export const VaultModal: React.FC<VaultModalProps> = ({
                       onClick={() => {
                         setRestoreSource('cloud');
                         setImportError('');
-                        activateVaultField('zkRestoreName', zkRestoreName.length);
                       }}
                       className={`min-h-[38px] flex items-center justify-center gap-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
                         restoreSource === 'cloud'
@@ -1161,7 +1149,6 @@ export const VaultModal: React.FC<VaultModalProps> = ({
                       onClick={() => {
                         setRestoreSource('file');
                         setZkRestoreError('');
-                        activateVaultField('importPass', importPass.length);
                       }}
                       className={`min-h-[38px] flex items-center justify-center gap-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
                         restoreSource === 'file'
@@ -1189,7 +1176,8 @@ export const VaultModal: React.FC<VaultModalProps> = ({
                           }}
                           type="text"
                           value={zkRestoreName}
-                          inputMode={vaultKeyboardOpen ? 'none' : 'text'}
+                          inputMode="none"
+                      data-selo-local-kb="true"
                           autoComplete="off"
                           autoCorrect="off"
                           autoCapitalize="off"
@@ -1222,7 +1210,8 @@ export const VaultModal: React.FC<VaultModalProps> = ({
                           }}
                           type="password"
                           value={zkRestorePass}
-                          inputMode={vaultKeyboardOpen ? 'none' : 'text'}
+                          inputMode="none"
+                      data-selo-local-kb="true"
                           autoComplete="off"
                           autoCorrect="off"
                           autoCapitalize="off"
@@ -1316,7 +1305,8 @@ export const VaultModal: React.FC<VaultModalProps> = ({
                           }}
                           type="password"
                           value={importPass}
-                          inputMode={vaultKeyboardOpen ? 'none' : 'text'}
+                          inputMode="none"
+                      data-selo-local-kb="true"
                           autoComplete="off"
                           autoCorrect="off"
                           autoCapitalize="off"

@@ -238,9 +238,9 @@ import { SeloSentinelModal } from './components/SeloSentinelModal';
 import { SeloMotorDigitalModal } from './components/SeloMotorDigitalModal';
 import { VoiceCallBar, type VoiceCallStatus } from './components/VoiceCallBar';
 import { YouTubeWatchPanel, type WatchTogetherState } from './components/YouTubeWatchPanel';
-import { SeloSpellSuggestionBar } from './components/SeloSpellSuggestionBar';
 import { SeloAdvancedKeyboard } from './components/SeloAdvancedKeyboard';
-import { seloSpellEngine, type SpellCheckResult } from './lib/seloSpellEngine';
+import { GlobalSeloKeyboardHost } from './components/GlobalSeloKeyboardHost';
+import { seloSpellEngine } from './lib/seloSpellEngine';
 import {
   checkUniqueNameAvailability,
   registerUniqueNameOnServer,
@@ -328,7 +328,7 @@ export default function App() {
   const [autoVaultCreds, setAutoVaultCreds] = useState<AutoVaultCredentials | null>(() =>
     loadAutoVaultCredentials()
   );
-  const [onboardingKeyboardOpen, setOnboardingKeyboardOpen] = useState(true);
+  const [onboardingKeyboardOpen, setOnboardingKeyboardOpen] = useState(false);
   const [activeOnboardingField, setActiveOnboardingField] = useState<
     'onboardingName' | 'onboardingPass' | 'onboardingConfirmPass' | 'restoreName' | 'restorePass'
   >('onboardingName');
@@ -449,12 +449,10 @@ export default function App() {
   const [searchingDirectory, setSearchingDirectory] = useState(false);
   const [composerMode, setComposerMode] = useState<MessageTransport>('local-network');
   const [draftText, setDraftText] = useState('');
-  const [showInAppKeyboard, setShowInAppKeyboard] = useState(true);
+  const [showInAppKeyboard, setShowInAppKeyboard] = useState(false);
   const [keyboardCursorPos, setKeyboardCursorPos] = useState(0);
   const [showSearchKeyboard, setShowSearchKeyboard] = useState(false);
   const [searchCursorPos, setSearchCursorPos] = useState(0);
-  const [spellResult, setSpellResult] = useState<SpellCheckResult | null>(null);
-  const [composerFocused, setComposerFocused] = useState(false);
   const composerTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const handleSendMessageRef = useRef<((e?: React.FormEvent) => Promise<void>) | null>(null);
@@ -467,36 +465,6 @@ export default function App() {
     peerId: string | null;
     hasError: boolean;
   }>({ composerMode, peerId: null, hasError: false });
-  const spellDebounceRef = useRef<number | null>(null);
-
-  const triggerSpellCheck = useCallback((text: string, cursorIndex: number) => {
-    if (spellDebounceRef.current) window.clearTimeout(spellDebounceRef.current);
-    spellDebounceRef.current = window.setTimeout(() => {
-      const res = seloSpellEngine.analyze(text, cursorIndex);
-      setSpellResult(res);
-    }, 35);
-  }, []);
-
-  const handleApplySpellSuggestion = useCallback((replacement: string, start: number, end: number) => {
-    setDraftText((prev) => {
-      const before = prev.slice(0, start);
-      const after = prev.slice(end);
-      const needsSpace = after.length === 0 || !/^\s/.test(after);
-      const nextVal = `${before}${replacement}${needsSpace ? ' ' : ''}${after}`;
-      const nextCaret = before.length + replacement.length + (needsSpace ? 1 : 0);
-
-      window.requestAnimationFrame(() => {
-        const textarea = composerTextareaRef.current;
-        if (textarea) {
-          textarea.focus();
-          textarea.setSelectionRange(nextCaret, nextCaret);
-        }
-      });
-
-      return nextVal;
-    });
-    setSpellResult(null);
-  }, []);
 
   const [composerError, setComposerError] = useState('');
   const [sending, setSending] = useState(false);
@@ -3419,6 +3387,7 @@ export default function App() {
         dedupeMs: 15_000,
       });
       if (pinConfigRef.current?.enabled) {
+        seloSpellEngine.forgetLearnedMemory();
         setIsAppLocked(true);
       }
     };
@@ -3789,6 +3758,7 @@ export default function App() {
         const elapsed = Date.now() - hiddenAt;
         const threshold = cfg.autoLockMinutes === 0 ? 1500 : cfg.autoLockMinutes * 60_000;
         if (elapsed >= threshold) {
+          seloSpellEngine.forgetLearnedMemory();
           setIsAppLocked(true);
         }
       }
@@ -3822,6 +3792,7 @@ export default function App() {
 
   useEffect(() => {
     setShowChatManageMenu(false);
+    setShowInAppKeyboard(false);
   }, [selectedPeerId]);
 
   useEffect(() => {
@@ -4091,10 +4062,6 @@ export default function App() {
   );
 
   const lastActiveMsgId = activeThread.length > 0 ? activeThread[activeThread.length - 1].id : null;
-
-  useEffect(() => {
-    setSpellResult(null);
-  }, [selectedPeerId]);
 
   const pinThreadToBottomNow = useCallback((smooth = false) => {
     const container = threadScrollContainerRef.current;
@@ -4534,6 +4501,15 @@ export default function App() {
   }, [activateOnboardingField]);
 
   const handleOnboardingKeyboardClose = useCallback(() => {
+    const activeEl = onboardingFieldRefs.current[onboardingMetaRef.current.activeField];
+    if (activeEl && document.activeElement === activeEl) {
+      activeEl.blur();
+    } else if (
+      document.activeElement instanceof HTMLInputElement ||
+      document.activeElement instanceof HTMLTextAreaElement
+    ) {
+      document.activeElement.blur();
+    }
     setOnboardingKeyboardOpen(false);
   }, []);
 
@@ -4587,7 +4563,7 @@ export default function App() {
     }
 
     const text = draftText.trim();
-    setSpellResult(null);
+    seloSpellEngine.learnFromText(text);
     if (localTypingStopTimerRef.current !== null) {
       window.clearTimeout(localTypingStopTimerRef.current);
       localTypingStopTimerRef.current = null;
@@ -4713,6 +4689,14 @@ export default function App() {
   }, []);
 
   const handleInAppKeyboardClose = useCallback(() => {
+    if (composerTextareaRef.current && document.activeElement === composerTextareaRef.current) {
+      composerTextareaRef.current.blur();
+    } else if (
+      document.activeElement instanceof HTMLInputElement ||
+      document.activeElement instanceof HTMLTextAreaElement
+    ) {
+      document.activeElement.blur();
+    }
     setShowInAppKeyboard(false);
   }, []);
 
@@ -4727,10 +4711,21 @@ export default function App() {
     if (q.length >= 2) {
       saveSearchHistoryTerm(q);
     }
+    if (searchInputRef.current && document.activeElement === searchInputRef.current) {
+      searchInputRef.current.blur();
+    }
     setShowSearchKeyboard(false);
   }, [saveSearchHistoryTerm]);
 
   const handleSearchKeyboardClose = useCallback(() => {
+    if (searchInputRef.current && document.activeElement === searchInputRef.current) {
+      searchInputRef.current.blur();
+    } else if (
+      document.activeElement instanceof HTMLInputElement ||
+      document.activeElement instanceof HTMLTextAreaElement
+    ) {
+      document.activeElement.blur();
+    }
     setShowSearchKeyboard(false);
   }, []);
 
@@ -6336,6 +6331,7 @@ export default function App() {
   );
 
   const handleWipeAll = () => {
+    seloSpellEngine.forgetLearnedMemory();
     cleanupVoiceCall();
     cleanupAudioRecorder();
     void disableBlindPush();
@@ -6371,6 +6367,7 @@ export default function App() {
   };
 
   const handleDuressUnlock = useCallback(async () => {
+    seloSpellEngine.forgetLearnedMemory();
     cleanupVoiceCall();
     cleanupAudioRecorder();
     void disableBlindPush();
@@ -6533,23 +6530,6 @@ export default function App() {
               </div>
               <p className="text-sm font-medium text-slate-500 dark:text-slate-400 mt-0.5">Mensagens Privadas Anônimas</p>
             </div>
-            <button
-              type="button"
-              onClick={() => setOnboardingKeyboardOpen((prev) => !prev)}
-              title={
-                onboardingKeyboardOpen
-                  ? 'Teclado Seguro Ativo (Toque para ocultar)'
-                  : 'Abrir Teclado Seguro SeloChat'
-              }
-              aria-label="Alternar teclado seguro"
-              className={`min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-xl border transition-colors cursor-pointer shrink-0 ${
-                onboardingKeyboardOpen
-                  ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-400 border-emerald-400 dark:border-emerald-600'
-                  : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300'
-              }`}
-            >
-              <Keyboard className="w-5 h-5" />
-            </button>
           </div>
 
           <div className="grid grid-cols-2 gap-1 rounded-xl bg-slate-100 dark:bg-slate-800 p-1">
@@ -6558,7 +6538,6 @@ export default function App() {
               onClick={() => {
                 setOnboardingMode('create');
                 setRestoreError('');
-                activateOnboardingField('onboardingName', onboardingName.length);
               }}
               className={`min-h-[44px] rounded-lg text-sm font-semibold transition-colors cursor-pointer ${
                 onboardingMode === 'create'
@@ -6573,7 +6552,6 @@ export default function App() {
               onClick={() => {
                 setOnboardingMode('restore');
                 setRestoreError('');
-                activateOnboardingField('restoreName', restoreName.length);
               }}
               className={`min-h-[44px] rounded-lg text-sm font-semibold transition-colors cursor-pointer ${
                 onboardingMode === 'restore'
@@ -6611,7 +6589,8 @@ export default function App() {
                     minLength={2}
                     maxLength={32}
                     value={onboardingName}
-                    inputMode={onboardingKeyboardOpen ? 'none' : 'text'}
+                    inputMode="none"
+                    data-selo-local-kb="true"
                     autoComplete="off"
                     autoCorrect="off"
                     autoCapitalize="off"
@@ -6718,7 +6697,8 @@ export default function App() {
                         id="onboarding-pass-input"
                         type="password"
                         value={onboardingPass}
-                        inputMode={onboardingKeyboardOpen ? 'none' : 'text'}
+                        inputMode="none"
+                    data-selo-local-kb="true"
                         autoComplete="off"
                         autoCorrect="off"
                         autoCapitalize="off"
@@ -6755,7 +6735,8 @@ export default function App() {
                         id="onboarding-confirm-pass-input"
                         type="password"
                         value={onboardingConfirmPass}
-                        inputMode={onboardingKeyboardOpen ? 'none' : 'text'}
+                        inputMode="none"
+                    data-selo-local-kb="true"
                         autoComplete="off"
                         autoCorrect="off"
                         autoCapitalize="off"
@@ -6839,7 +6820,8 @@ export default function App() {
                     type="text"
                     required
                     value={restoreName}
-                    inputMode={onboardingKeyboardOpen ? 'none' : 'text'}
+                    inputMode="none"
+                    data-selo-local-kb="true"
                     autoComplete="off"
                     autoCorrect="off"
                     autoCapitalize="off"
@@ -6875,7 +6857,8 @@ export default function App() {
                     type="password"
                     required
                     value={restorePass}
-                    inputMode={onboardingKeyboardOpen ? 'none' : 'text'}
+                    inputMode="none"
+                    data-selo-local-kb="true"
                     autoComplete="off"
                     autoCorrect="off"
                     autoCapitalize="off"
@@ -6988,7 +6971,11 @@ export default function App() {
             onChangeAppearance={setAppearance}
             pinConfig={pinConfig}
             onPinConfigChange={setPinConfig}
-            onLockNow={() => setIsAppLocked(true)}
+            onLockNow={() => {
+              seloSpellEngine.forgetLearnedMemory();
+              setOnboardingKeyboardOpen(false);
+              setIsAppLocked(true);
+            }}
             notifPermission={notifPermission}
             blindPushEnabled={blindPushEnabled}
             blindPushSupported={isBlindPushSupported()}
@@ -7021,6 +7008,8 @@ export default function App() {
             initialTab="import"
           />
         )}
+
+        <GlobalSeloKeyboardHost />
       </div>
     );
   }
@@ -7272,7 +7261,12 @@ export default function App() {
                 {pinConfig && (
                   <button
                     type="button"
-                    onClick={() => setIsAppLocked(true)}
+                    onClick={() => {
+                      seloSpellEngine.forgetLearnedMemory();
+                      setShowInAppKeyboard(false);
+                      setShowSearchKeyboard(false);
+                      setIsAppLocked(true);
+                    }}
                     title="Bloquear Selo agora"
                     aria-label="Bloquear Selo agora"
                     className="h-9 w-9 inline-flex items-center justify-center rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors cursor-pointer"
@@ -7402,7 +7396,7 @@ export default function App() {
               type="button"
               onClick={() => {
                 setIsSearchOpen(true);
-                setShowSearchKeyboard(true);
+                setShowSearchKeyboard(false);
                 setSearchCursorPos(searchQuery.length);
               }}
               className="w-full h-9 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 flex items-center gap-2 text-left text-sm text-slate-400 dark:text-slate-500 hover:bg-slate-100/80 dark:hover:bg-slate-900 transition-colors cursor-pointer"
@@ -8625,19 +8619,13 @@ export default function App() {
                   </div>
                 ) : (
                   <div className="flex flex-col w-full gap-1">
-                    {!showInAppKeyboard && (
-                      <SeloSpellSuggestionBar
-                        result={spellResult}
-                        visible={composerFocused && Boolean(spellResult)}
-                        onApply={handleApplySpellSuggestion}
-                      />
-                    )}
                     <form onSubmit={handleSendMessage} className="flex items-end gap-2">
                       <textarea
                         ref={composerTextareaRef}
                         rows={1}
                         value={draftText}
-                        inputMode={showInAppKeyboard ? 'none' : 'text'}
+                        inputMode="none"
+                        data-selo-local-kb="true"
                         autoComplete="off"
                         autoCorrect="off"
                         autoCapitalize="off"
@@ -8645,13 +8633,9 @@ export default function App() {
                         data-form-type="other"
                         data-lpignore="true"
                         onFocus={() => {
-                          setComposerFocused(true);
                           const pos = composerTextareaRef.current?.selectionEnd ?? draftText.length;
                           setKeyboardCursorPos(pos);
-                          triggerSpellCheck(draftText, pos);
-                        }}
-                        onBlur={() => {
-                          window.setTimeout(() => setComposerFocused(false), 250);
+                          setShowInAppKeyboard(true);
                         }}
                         onChange={(e) => {
                           const nextVal = e.target.value;
@@ -8662,12 +8646,10 @@ export default function App() {
                           if (composerMode === 'local-network' && activeContact) {
                             notifyTypingActivity(activeContact.peerId, nextVal.trim().length > 0);
                           }
-                          triggerSpellCheck(nextVal, nextPos);
                         }}
                         onKeyUp={(e) => {
                           const pos = (e.target as HTMLTextAreaElement).selectionEnd ?? draftText.length;
                           setKeyboardCursorPos(pos);
-                          triggerSpellCheck(draftText, pos);
                         }}
                         onSelect={(e) => {
                           const pos = (e.target as HTMLTextAreaElement).selectionEnd ?? draftText.length;
@@ -8677,7 +8659,6 @@ export default function App() {
                           const pos = (e.target as HTMLTextAreaElement).selectionEnd ?? draftText.length;
                           setKeyboardCursorPos(pos);
                           setShowInAppKeyboard(true);
-                          triggerSpellCheck(draftText, pos);
                         }}
                         onKeyDown={(e) => {
                           if (e.key === 'Enter' && !e.shiftKey) {
@@ -8696,19 +8677,6 @@ export default function App() {
                         }
                         className="flex-1 min-h-[48px] max-h-32 overflow-y-auto leading-[1.35] rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3.5 py-2.5 text-[16px] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:bg-white dark:focus:bg-slate-950 resize-none"
                       />
-                    <button
-                      type="button"
-                      onClick={() => setShowInAppKeyboard((prev) => !prev)}
-                      title={showInAppKeyboard ? 'Teclado Seguro Ativo (Toque para usar teclado do celular)' : 'Ativar Teclado Seguro SeloChat'}
-                      aria-label="Alternar teclado seguro"
-                      className={`min-h-[48px] min-w-[48px] inline-flex items-center justify-center rounded-xl border transition-colors cursor-pointer shrink-0 ${
-                        showInAppKeyboard
-                          ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-400 border-emerald-400 dark:border-emerald-600'
-                          : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700'
-                      }`}
-                    >
-                      <Keyboard className="w-5 h-5" />
-                    </button>
                     <button
                       type="button"
                       disabled={sending}
@@ -8914,7 +8882,8 @@ export default function App() {
                   ref={searchInputRef}
                   type="search"
                   value={searchQuery}
-                  inputMode={showSearchKeyboard ? 'none' : 'search'}
+                  inputMode="none"
+                  data-selo-local-kb="true"
                   autoComplete="off"
                   autoCorrect="off"
                   autoCapitalize="off"
@@ -8963,19 +8932,6 @@ export default function App() {
                   </button>
                 )}
               </div>
-              <button
-                type="button"
-                onClick={() => setShowSearchKeyboard((prev) => !prev)}
-                title={showSearchKeyboard ? 'Ocultar Teclado Seguro' : 'Abrir Teclado Seguro'}
-                aria-label="Alternar teclado na busca"
-                className={`h-10 w-10 inline-flex items-center justify-center rounded-xl border transition-colors cursor-pointer shrink-0 ${
-                  showSearchKeyboard
-                    ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-400 border-emerald-400 dark:border-emerald-600'
-                    : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300'
-                }`}
-              >
-                <Keyboard className="w-5 h-5" />
-              </button>
             </div>
 
             {/* Network Signal & Single Oculto / Visível Toggle */}
@@ -9273,7 +9229,12 @@ export default function App() {
           onChangeAppearance={setAppearance}
           pinConfig={pinConfig}
           onPinConfigChange={setPinConfig}
-          onLockNow={() => setIsAppLocked(true)}
+          onLockNow={() => {
+            seloSpellEngine.forgetLearnedMemory();
+            setShowInAppKeyboard(false);
+            setShowSearchKeyboard(false);
+            setIsAppLocked(true);
+          }}
           notifPermission={notifPermission}
           blindPushEnabled={blindPushEnabled}
           blindPushSupported={isBlindPushSupported()}
@@ -9453,6 +9414,7 @@ export default function App() {
         />
       )}
 
+      <GlobalSeloKeyboardHost />
       <OfflineIndicator onOpenSettings={() => setShowSettingsModal(true)} />
     </div>
   );

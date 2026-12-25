@@ -1006,7 +1006,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               {pinConfig && (
                 <input
                   type="password"
-                  inputMode="numeric"
+                  inputMode="none"
                   maxLength={8}
                   value={currentPin}
                   onChange={(e) => setCurrentPin(e.target.value.replace(/\D/g, '').slice(0, 8))}
@@ -1017,18 +1017,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               )}
               <input
                 type="password"
-                inputMode="numeric"
+                inputMode="none"
                 maxLength={8}
                 value={newPin}
                 onChange={(e) => setNewPin(e.target.value.replace(/\D/g, '').slice(0, 8))}
                 placeholder="Novo PIN (4 a 8 dígitos)"
                 className="w-full h-11 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 text-base text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-teal-600"
                 required
-                autoFocus
               />
               <input
                 type="password"
-                inputMode="numeric"
+                inputMode="none"
                 maxLength={8}
                 value={confirmPin}
                 onChange={(e) => setConfirmPin(e.target.value.replace(/\D/g, '').slice(0, 8))}
@@ -1062,14 +1061,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <form onSubmit={handleDisablePin} className="space-y-3">
               <input
                 type="password"
-                inputMode="numeric"
+                inputMode="none"
                 maxLength={8}
                 value={currentPin}
                 onChange={(e) => setCurrentPin(e.target.value.replace(/\D/g, '').slice(0, 8))}
                 placeholder="Digite o PIN atual para remover"
                 className="w-full h-11 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 text-base text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-teal-600"
                 required
-                autoFocus
               />
               <div className="flex gap-2">
                 <button
@@ -1100,18 +1098,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </p>
               <input
                 type="password"
-                inputMode="numeric"
+                inputMode="none"
                 maxLength={8}
                 value={currentPin}
                 onChange={(e) => setCurrentPin(e.target.value.replace(/\D/g, '').slice(0, 8))}
                 placeholder="Confirme seu PIN principal atual"
                 className="w-full h-11 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 text-base text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-teal-600"
                 required
-                autoFocus
               />
               <input
                 type="password"
-                inputMode="numeric"
+                inputMode="none"
                 maxLength={8}
                 value={newPin}
                 onChange={(e) => setNewPin(e.target.value.replace(/\D/g, '').slice(0, 8))}
@@ -1121,7 +1118,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               />
               <input
                 type="password"
-                inputMode="numeric"
+                inputMode="none"
                 maxLength={8}
                 value={confirmPin}
                 onChange={(e) => setConfirmPin(e.target.value.replace(/\D/g, '').slice(0, 8))}
@@ -1155,14 +1152,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <form onSubmit={handleDisableDuressPin} className="space-y-3">
               <input
                 type="password"
-                inputMode="numeric"
+                inputMode="none"
                 maxLength={8}
                 value={currentPin}
                 onChange={(e) => setCurrentPin(e.target.value.replace(/\D/g, '').slice(0, 8))}
                 placeholder="Digite o PIN principal para remover o PIN de coação"
                 className="w-full h-11 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 text-base text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-teal-600"
                 required
-                autoFocus
               />
               <div className="flex gap-2">
                 <button

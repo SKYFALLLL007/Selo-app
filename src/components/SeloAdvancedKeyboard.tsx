@@ -114,6 +114,7 @@ const SeloAdvancedKeyboardInner: React.FC<SeloAdvancedKeyboardProps> = ({
   const applySuggestion = useCallback(
     (replacement: string, start: number, end: number) => {
       triggerHapticLight();
+      seloSpellEngine.learnWord(replacement, true);
       const currentVal = valueRef.current;
       const before = currentVal.slice(0, start);
       const after = currentVal.slice(end);
@@ -128,11 +129,34 @@ const SeloAdvancedKeyboardInner: React.FC<SeloAdvancedKeyboardProps> = ({
     [onChange, triggerHapticLight]
   );
 
+  // Mantém a palavra escrita pelo usuário, aprende na RAM da sessão e evita repetir correções indesejadas
+  const handleKeepAndLearnWord = useCallback(
+    (rawWord: string, unwantedSuggestion?: string) => {
+      triggerHapticLight();
+      seloSpellEngine.learnWord(rawWord, true);
+      if (unwantedSuggestion && unwantedSuggestion.toLowerCase() !== rawWord.toLowerCase()) {
+        seloSpellEngine.avoidCorrection(rawWord, unwantedSuggestion);
+      }
+      const res = seloSpellEngine.analyze(valueRef.current, cursorRef.current);
+      setSpellResult(res);
+    },
+    [triggerHapticLight]
+  );
+
   // Insere caractere na posição do cursor de forma instantânea
   const handleInsertChar = useCallback(
     (char: string) => {
       const currentVal = valueRef.current;
       const currentPos = Math.min(Math.max(0, cursorRef.current), currentVal.length);
+
+      // Ao finalizar uma palavra (espaço ou pontuação), aprende na RAM efêmera se não for erro conhecido
+      if (showSuggestions && (char === ' ' || char === ',' || char === '.' || char === '!' || char === '?')) {
+        const { word } = seloSpellEngine.extractWordAtCursor(currentVal, currentPos);
+        if (word.length >= 2) {
+          seloSpellEngine.learnWord(word, false);
+        }
+      }
+
       const before = currentVal.slice(0, currentPos);
       const after = currentVal.slice(currentPos);
       const nextVal = before + char + after;
@@ -146,7 +170,7 @@ const SeloAdvancedKeyboardInner: React.FC<SeloAdvancedKeyboardProps> = ({
         setShiftState('off');
       }
     },
-    [onChange]
+    [onChange, showSuggestions]
   );
 
   // Apaga 1 caractere (seguro contra closures antigas durante repetição contínua)
@@ -358,8 +382,11 @@ const SeloAdvancedKeyboardInner: React.FC<SeloAdvancedKeyboardProps> = ({
 
   return (
     <div
-      className="w-full shrink-0 bg-[#eaedf0] border-t border-[#d6dade] text-[#1c1e21] select-none pb-[max(0.5rem,env(safe-area-inset-bottom))] z-50 touch-manipulation"
-      style={{ touchAction: 'manipulation' }}
+      className="w-full shrink-0 bg-[#ececee] border-t border-[#d8d8db] text-[#111111] select-none pb-[max(0.5rem,env(safe-area-inset-bottom))] z-50 touch-manipulation font-sans"
+      style={{
+        touchAction: 'manipulation',
+        fontFamily: 'Roboto, "Noto Sans", system-ui, -apple-system, sans-serif',
+      }}
       role="region"
       aria-label="Teclado Seguro SeloChat"
       onPointerDown={(e) => {
@@ -369,30 +396,48 @@ const SeloAdvancedKeyboardInner: React.FC<SeloAdvancedKeyboardProps> = ({
         }
       }}
     >
-      {/* Barra de Sugestões Superior (Estilo Samsung/Gboard Branco - Apenas sugere sem interferir) */}
-      <div className="flex items-center justify-between border-b border-[#dcdfe4] bg-[#f4f5f7] h-10 px-1.5 gap-1">
-        <div className="flex items-center flex-1 min-w-0 h-full overflow-x-auto no-scrollbar divide-x divide-[#dfe2e7]">
+      {/* Barra de Sugestões Superior (Estilo Samsung Branco - Apenas sugere sem interferir) */}
+      <div className="flex items-center justify-between border-b border-[#dcdcdf] bg-[#f4f4f6] h-10 px-1.5 gap-1">
+        <div className="flex items-center flex-1 min-w-0 h-full overflow-x-auto no-scrollbar divide-x divide-[#dedee2]">
           {showSuggestions && visibleSuggestions.length > 0 && spellResult ? (
-            visibleSuggestions.slice(0, 3).map((sug, idx) => (
-              <button
-                key={`${sug}-${idx}`}
-                type="button"
-                onPointerDown={(e) => {
-                  e.preventDefault();
-                  applySuggestion(sug, spellResult.startIndex, spellResult.endIndex);
-                }}
-                className={`flex-1 min-w-[80px] h-full px-2 flex items-center justify-center text-[15px] cursor-pointer active:bg-[#e2e5ea] transition-colors truncate ${
-                  idx === 0 && spellResult.hasError
-                    ? 'font-semibold text-[#111315]'
-                    : 'font-normal text-[#3c4043]'
-                }`}
-                title={`Inserir "${sug}"`}
-              >
-                <span className="truncate">{sug}</span>
-              </button>
-            ))
+            <>
+              {visibleSuggestions.slice(0, spellResult.hasError ? 2 : 3).map((sug, idx) => (
+                <button
+                  key={`${sug}-${idx}`}
+                  type="button"
+                  onPointerDown={(e) => {
+                    e.preventDefault();
+                    applySuggestion(sug, spellResult.startIndex, spellResult.endIndex);
+                  }}
+                  className={`flex-1 min-w-[72px] h-full px-2 flex items-center justify-center text-[15px] cursor-pointer active:bg-[#e2e2e5] transition-colors truncate ${
+                    idx === 0 && spellResult.hasError
+                      ? 'font-semibold text-[#111111]'
+                      : 'font-normal text-[#2b2b2b]'
+                  }`}
+                  title={`Inserir "${sug}"`}
+                >
+                  <span className="truncate">{sug}</span>
+                </button>
+              ))}
+              {spellResult.hasError &&
+                !visibleSuggestions.some(
+                  (s) => s.toLowerCase() === spellResult.rawWord.toLowerCase()
+                ) && (
+                  <button
+                    type="button"
+                    onPointerDown={(e) => {
+                      e.preventDefault();
+                      handleKeepAndLearnWord(spellResult.rawWord, spellResult.primarySuggestion);
+                    }}
+                    className="min-w-[68px] max-w-[115px] h-full px-2 flex items-center justify-center text-[13px] font-medium text-[#555558] cursor-pointer active:bg-[#e2e2e5] transition-colors truncate"
+                    title={`Aprender "${spellResult.rawWord}" nesta sessão e evitar esta correção`}
+                  >
+                    <span className="truncate">+ {spellResult.rawWord}</span>
+                  </button>
+                )}
+            </>
           ) : (
-            <div className="flex-1 flex items-center px-2.5 text-[12px] text-[#70757a] font-normal">
+            <div className="flex-1 flex items-center px-2.5 text-[12px] text-[#6b6b70] font-normal">
               <span className="truncate">
                 {showSuggestions ? 'Sugestões em Português (BR)' : privacyLabel}
               </span>
@@ -400,17 +445,22 @@ const SeloAdvancedKeyboardInner: React.FC<SeloAdvancedKeyboardProps> = ({
           )}
         </div>
 
-        {/* Botão para ocultar teclado */}
+        {/* Botão para fechar teclado sem abrir teclado do sistema */}
         <button
           type="button"
           onPointerDown={(e) => {
             e.preventDefault();
+            e.stopPropagation();
             triggerHapticLight();
+            const active = document.activeElement as HTMLElement | null;
+            if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA')) {
+              active.blur();
+            }
             onClose();
           }}
-          className="w-9 h-8 rounded-md flex items-center justify-center text-[#5f6368] active:bg-[#dfe2e7] transition-colors cursor-pointer shrink-0"
-          title="Ocultar teclado"
-          aria-label="Ocultar teclado"
+          className="w-9 h-8 rounded-md flex items-center justify-center text-[#4a4a4e] active:bg-[#dedee2] transition-colors cursor-pointer shrink-0"
+          title="Fechar teclado"
+          aria-label="Fechar teclado"
         >
           <ChevronDown className="w-5 h-5" />
         </button>
@@ -418,7 +468,7 @@ const SeloAdvancedKeyboardInner: React.FC<SeloAdvancedKeyboardProps> = ({
 
       {/* Menu Flutuante de Acentuação (quando segura vogal ou C) */}
       {accentKey && (
-        <div className="flex items-center justify-center gap-1.5 px-2 py-1.5 bg-[#dfe3e7] border-b border-[#cfd4da] shadow-md">
+        <div className="flex items-center justify-center gap-1.5 px-2 py-1.5 bg-[#e2e2e5] border-b border-[#cfcfd4] shadow-md">
           {accentKey.options.map((acc) => (
             <button
               key={acc}
@@ -428,7 +478,7 @@ const SeloAdvancedKeyboardInner: React.FC<SeloAdvancedKeyboardProps> = ({
                 handleInsertChar(acc);
                 setAccentKey(null);
               }}
-              className="min-w-[38px] h-10 px-2.5 rounded-[7px] bg-white active:bg-[#e8f5e9] text-[#1c1e21] font-normal text-lg flex items-center justify-center cursor-pointer shadow-[0_1px_1.5px_rgba(0,0,0,0.2)]"
+              className="min-w-[40px] h-11 px-2.5 rounded-[6px] bg-white active:bg-[#e3e3e6] text-[#111111] font-normal text-[22px] flex items-center justify-center cursor-pointer shadow-[0_1px_1.5px_rgba(0,0,0,0.24)]"
             >
               {acc}
             </button>
@@ -439,15 +489,15 @@ const SeloAdvancedKeyboardInner: React.FC<SeloAdvancedKeyboardProps> = ({
               e.preventDefault();
               setAccentKey(null);
             }}
-            className="px-3 h-10 rounded-[7px] bg-[#cdd2d9] text-[#3c4043] text-xs font-semibold cursor-pointer"
+            className="px-3 h-11 rounded-[6px] bg-[#d0d1d4] text-[#111111] text-xs font-semibold cursor-pointer shadow-[0_1px_1.2px_rgba(0,0,0,0.2)]"
           >
             ✕
           </button>
         </div>
       )}
 
-      {/* Corpo das Teclas — Modelo Branco da Foto */}
-      <div className="flex flex-col gap-[7px] px-1 pt-2 pb-1 max-w-xl mx-auto">
+      {/* Corpo das Teclas — Modelo Branco idêntico à foto */}
+      <div className="flex flex-col gap-[8px] px-1 pt-2 pb-1 max-w-xl mx-auto">
         {mode === 'letters' ? (
           <>
             {/* Linha 1: 1 2 3 4 5 6 7 8 9 0 */}
@@ -459,8 +509,8 @@ const SeloAdvancedKeyboardInner: React.FC<SeloAdvancedKeyboardProps> = ({
                   onPointerDown={(e) => handleInstantKeyDown(`n-${n}`, n, e)}
                   onPointerUp={() => setPressedKey(null)}
                   onPointerCancel={() => setPressedKey(null)}
-                  className={`flex-1 min-w-0 h-[40px] rounded-[7px] text-[#1c1e21] font-normal text-[19px] leading-none shadow-[0_1px_1.2px_rgba(0,0,0,0.22)] flex items-center justify-center cursor-pointer transition-colors ${
-                    pressedKey === `n-${n}` ? 'bg-[#dde1e6]' : 'bg-white'
+                  className={`flex-1 min-w-0 h-[42px] rounded-[6px] text-[#111111] font-normal text-[22px] leading-none shadow-[0_1px_1px_rgba(0,0,0,0.24)] flex items-center justify-center cursor-pointer transition-colors ${
+                    pressedKey === `n-${n}` ? 'bg-[#dedee1]' : 'bg-white'
                   }`}
                 >
                   <span>{n}</span>
@@ -479,8 +529,8 @@ const SeloAdvancedKeyboardInner: React.FC<SeloAdvancedKeyboardProps> = ({
                     onPointerDown={(e) => handleLetterPointerDown(k, e)}
                     onPointerUp={(e) => handleLetterPointerUp(k, e)}
                     onPointerCancel={(e) => handleLetterPointerCancel(k, e)}
-                    className={`flex-1 min-w-0 h-[44px] rounded-[7px] text-[#1c1e21] font-normal text-[21px] leading-none shadow-[0_1px_1.2px_rgba(0,0,0,0.22)] flex items-center justify-center cursor-pointer transition-colors ${
-                      pressedKey === k ? 'bg-[#dde1e6]' : 'bg-white'
+                    className={`flex-1 min-w-0 h-[47px] rounded-[6px] text-[#111111] font-normal text-[24px] leading-none shadow-[0_1px_1px_rgba(0,0,0,0.24)] flex items-center justify-center cursor-pointer transition-colors ${
+                      pressedKey === k ? 'bg-[#dedee1]' : 'bg-white'
                     }`}
                   >
                     <span>{displayChar}</span>
@@ -500,8 +550,8 @@ const SeloAdvancedKeyboardInner: React.FC<SeloAdvancedKeyboardProps> = ({
                     onPointerDown={(e) => handleLetterPointerDown(k, e)}
                     onPointerUp={(e) => handleLetterPointerUp(k, e)}
                     onPointerCancel={(e) => handleLetterPointerCancel(k, e)}
-                    className={`flex-1 min-w-0 h-[44px] rounded-[7px] text-[#1c1e21] font-normal text-[21px] leading-none shadow-[0_1px_1.2px_rgba(0,0,0,0.22)] flex items-center justify-center cursor-pointer transition-colors ${
-                      pressedKey === k ? 'bg-[#dde1e6]' : 'bg-white'
+                    className={`flex-1 min-w-0 h-[47px] rounded-[6px] text-[#111111] font-normal text-[24px] leading-none shadow-[0_1px_1px_rgba(0,0,0,0.24)] flex items-center justify-center cursor-pointer transition-colors ${
+                      pressedKey === k ? 'bg-[#dedee1]' : 'bg-white'
                     }`}
                   >
                     <span>{displayChar}</span>
@@ -515,17 +565,17 @@ const SeloAdvancedKeyboardInner: React.FC<SeloAdvancedKeyboardProps> = ({
               <button
                 type="button"
                 onPointerDown={handleShiftPress}
-                className={`w-[13%] min-w-[42px] h-[44px] rounded-[7px] flex items-center justify-center cursor-pointer shadow-[0_1px_1.2px_rgba(0,0,0,0.18)] transition-colors ${
+                className={`w-[13.2%] min-w-[42px] h-[47px] rounded-[6px] flex items-center justify-center cursor-pointer shadow-[0_1px_1px_rgba(0,0,0,0.2)] transition-colors ${
                   shiftState === 'caps'
-                    ? 'bg-[#1c1e21] text-white'
+                    ? 'bg-[#111111] text-white'
                     : shiftState === 'once'
-                    ? 'bg-[#b7bdc6] text-[#1c1e21]'
-                    : 'bg-[#cdd2d9] text-[#1c1e21]'
+                    ? 'bg-[#bcbdc2] text-[#111111]'
+                    : 'bg-[#d0d1d4] text-[#111111]'
                 }`}
                 title="Shift"
                 aria-label="Shift / Maiúsculas"
               >
-                <ArrowUp className={`w-5 h-5 ${shiftState !== 'off' ? 'stroke-[2.5]' : 'stroke-[1.9]'}`} />
+                <ArrowUp className={`w-[22px] h-[22px] ${shiftState !== 'off' ? 'stroke-[2.4]' : 'stroke-[1.7]'}`} />
               </button>
 
               {LETTER_ROW_3.map((k) => {
@@ -537,8 +587,8 @@ const SeloAdvancedKeyboardInner: React.FC<SeloAdvancedKeyboardProps> = ({
                     onPointerDown={(e) => handleLetterPointerDown(k, e)}
                     onPointerUp={(e) => handleLetterPointerUp(k, e)}
                     onPointerCancel={(e) => handleLetterPointerCancel(k, e)}
-                    className={`flex-1 min-w-0 h-[44px] rounded-[7px] text-[#1c1e21] font-normal text-[21px] leading-none shadow-[0_1px_1.2px_rgba(0,0,0,0.22)] flex items-center justify-center cursor-pointer transition-colors ${
-                      pressedKey === k ? 'bg-[#dde1e6]' : 'bg-white'
+                    className={`flex-1 min-w-0 h-[47px] rounded-[6px] text-[#111111] font-normal text-[24px] leading-none shadow-[0_1px_1px_rgba(0,0,0,0.24)] flex items-center justify-center cursor-pointer transition-colors ${
+                      pressedKey === k ? 'bg-[#dedee1]' : 'bg-white'
                     }`}
                   >
                     <span>{displayChar}</span>
@@ -553,13 +603,13 @@ const SeloAdvancedKeyboardInner: React.FC<SeloAdvancedKeyboardProps> = ({
                 onPointerUp={stopBackspace}
                 onPointerCancel={stopBackspace}
                 onLostPointerCapture={stopBackspace}
-                className={`w-[13%] min-w-[42px] h-[44px] rounded-[7px] text-[#1c1e21] flex items-center justify-center cursor-pointer shadow-[0_1px_1.2px_rgba(0,0,0,0.18)] transition-colors ${
-                  pressedKey === 'BACKSPACE' ? 'bg-[#b4bac2]' : 'bg-[#cdd2d9]'
+                className={`w-[13.2%] min-w-[42px] h-[47px] rounded-[6px] text-[#111111] flex items-center justify-center cursor-pointer shadow-[0_1px_1px_rgba(0,0,0,0.2)] transition-colors ${
+                  pressedKey === 'BACKSPACE' ? 'bg-[#b9babf]' : 'bg-[#d0d1d4]'
                 }`}
                 title="Apagar"
                 aria-label="Apagar"
               >
-                <Delete className="w-[21px] h-[21px] stroke-[1.8]" />
+                <Delete className="w-[22px] h-[22px] stroke-[1.7]" />
               </button>
             </div>
           </>
@@ -574,8 +624,8 @@ const SeloAdvancedKeyboardInner: React.FC<SeloAdvancedKeyboardProps> = ({
                   onPointerDown={(e) => handleInstantKeyDown(`sn-${n}`, n, e)}
                   onPointerUp={() => setPressedKey(null)}
                   onPointerCancel={() => setPressedKey(null)}
-                  className={`flex-1 min-w-0 h-[40px] rounded-[7px] text-[#1c1e21] font-normal text-[19px] shadow-[0_1px_1.2px_rgba(0,0,0,0.22)] flex items-center justify-center cursor-pointer ${
-                    pressedKey === `sn-${n}` ? 'bg-[#dde1e6]' : 'bg-white'
+                  className={`flex-1 min-w-0 h-[42px] rounded-[6px] text-[#111111] font-normal text-[22px] leading-none shadow-[0_1px_1px_rgba(0,0,0,0.24)] flex items-center justify-center cursor-pointer ${
+                    pressedKey === `sn-${n}` ? 'bg-[#dedee1]' : 'bg-white'
                   }`}
                 >
                   {n}
@@ -591,8 +641,8 @@ const SeloAdvancedKeyboardInner: React.FC<SeloAdvancedKeyboardProps> = ({
                   onPointerDown={(e) => handleInstantKeyDown(`s2-${s}`, s, e)}
                   onPointerUp={() => setPressedKey(null)}
                   onPointerCancel={() => setPressedKey(null)}
-                  className={`flex-1 min-w-0 h-[44px] rounded-[7px] text-[#1c1e21] font-normal text-[19px] shadow-[0_1px_1.2px_rgba(0,0,0,0.22)] flex items-center justify-center cursor-pointer ${
-                    pressedKey === `s2-${s}` ? 'bg-[#dde1e6]' : 'bg-white'
+                  className={`flex-1 min-w-0 h-[47px] rounded-[6px] text-[#111111] font-normal text-[22px] leading-none shadow-[0_1px_1px_rgba(0,0,0,0.24)] flex items-center justify-center cursor-pointer ${
+                    pressedKey === `s2-${s}` ? 'bg-[#dedee1]' : 'bg-white'
                   }`}
                 >
                   {s}
@@ -608,8 +658,8 @@ const SeloAdvancedKeyboardInner: React.FC<SeloAdvancedKeyboardProps> = ({
                   onPointerDown={(e) => handleInstantKeyDown(`s3-${s}`, s, e)}
                   onPointerUp={() => setPressedKey(null)}
                   onPointerCancel={() => setPressedKey(null)}
-                  className={`flex-1 min-w-0 h-[44px] rounded-[7px] text-[#1c1e21] font-normal text-[19px] shadow-[0_1px_1.2px_rgba(0,0,0,0.22)] flex items-center justify-center cursor-pointer ${
-                    pressedKey === `s3-${s}` ? 'bg-[#dde1e6]' : 'bg-white'
+                  className={`flex-1 min-w-0 h-[47px] rounded-[6px] text-[#111111] font-normal text-[22px] leading-none shadow-[0_1px_1px_rgba(0,0,0,0.24)] flex items-center justify-center cursor-pointer ${
+                    pressedKey === `s3-${s}` ? 'bg-[#dedee1]' : 'bg-white'
                   }`}
                 >
                   {s}
@@ -625,7 +675,7 @@ const SeloAdvancedKeyboardInner: React.FC<SeloAdvancedKeyboardProps> = ({
                   triggerHapticLight();
                   setMode((prev) => (prev === 'symbols_1' ? 'symbols_2' : 'symbols_1'));
                 }}
-                className="w-[13%] min-w-[42px] h-[44px] rounded-[7px] bg-[#cdd2d9] active:bg-[#b4bac2] text-[#1c1e21] font-medium text-xs flex items-center justify-center cursor-pointer shadow-[0_1px_1.2px_rgba(0,0,0,0.18)]"
+                className="w-[13.2%] min-w-[42px] h-[47px] rounded-[6px] bg-[#d0d1d4] active:bg-[#b9babf] text-[#111111] font-normal text-[14px] flex items-center justify-center cursor-pointer shadow-[0_1px_1px_rgba(0,0,0,0.2)]"
               >
                 {mode === 'symbols_1' ? '1/2' : '2/2'}
               </button>
@@ -637,8 +687,8 @@ const SeloAdvancedKeyboardInner: React.FC<SeloAdvancedKeyboardProps> = ({
                   onPointerDown={(e) => handleInstantKeyDown(`s4-${s}`, s, e)}
                   onPointerUp={() => setPressedKey(null)}
                   onPointerCancel={() => setPressedKey(null)}
-                  className={`flex-1 min-w-0 h-[44px] rounded-[7px] text-[#1c1e21] font-normal text-[19px] shadow-[0_1px_1.2px_rgba(0,0,0,0.22)] flex items-center justify-center cursor-pointer ${
-                    pressedKey === `s4-${s}` ? 'bg-[#dde1e6]' : 'bg-white'
+                  className={`flex-1 min-w-0 h-[47px] rounded-[6px] text-[#111111] font-normal text-[22px] leading-none shadow-[0_1px_1px_rgba(0,0,0,0.24)] flex items-center justify-center cursor-pointer ${
+                    pressedKey === `s4-${s}` ? 'bg-[#dedee1]' : 'bg-white'
                   }`}
                 >
                   {s}
@@ -651,13 +701,13 @@ const SeloAdvancedKeyboardInner: React.FC<SeloAdvancedKeyboardProps> = ({
                 onPointerUp={stopBackspace}
                 onPointerCancel={stopBackspace}
                 onLostPointerCapture={stopBackspace}
-                className={`w-[13%] min-w-[42px] h-[44px] rounded-[7px] text-[#1c1e21] flex items-center justify-center cursor-pointer shadow-[0_1px_1.2px_rgba(0,0,0,0.18)] ${
-                  pressedKey === 'BACKSPACE' ? 'bg-[#b4bac2]' : 'bg-[#cdd2d9]'
+                className={`w-[13.2%] min-w-[42px] h-[47px] rounded-[6px] text-[#111111] flex items-center justify-center cursor-pointer shadow-[0_1px_1px_rgba(0,0,0,0.2)] ${
+                  pressedKey === 'BACKSPACE' ? 'bg-[#b9babf]' : 'bg-[#d0d1d4]'
                 }`}
                 title="Apagar"
                 aria-label="Apagar"
               >
-                <Delete className="w-[21px] h-[21px] stroke-[1.8]" />
+                <Delete className="w-[22px] h-[22px] stroke-[1.7]" />
               </button>
             </div>
           </>
@@ -672,7 +722,7 @@ const SeloAdvancedKeyboardInner: React.FC<SeloAdvancedKeyboardProps> = ({
               triggerHapticLight();
               setMode((prev) => (prev === 'letters' ? 'symbols_1' : 'letters'));
             }}
-            className="w-[13%] min-w-[44px] h-[44px] rounded-[7px] bg-[#cdd2d9] active:bg-[#b4bac2] text-[#1c1e21] font-medium text-[14px] flex items-center justify-center cursor-pointer shadow-[0_1px_1.2px_rgba(0,0,0,0.18)]"
+            className="w-[13.5%] min-w-[44px] h-[47px] rounded-[6px] bg-[#d0d1d4] active:bg-[#b9babf] text-[#111111] font-normal text-[16px] flex items-center justify-center cursor-pointer shadow-[0_1px_1px_rgba(0,0,0,0.2)]"
           >
             {mode === 'letters' ? '!#1' : 'ABC'}
           </button>
@@ -684,11 +734,11 @@ const SeloAdvancedKeyboardInner: React.FC<SeloAdvancedKeyboardProps> = ({
               triggerHapticLight();
               setMode((prev) => (prev === 'letters' ? 'symbols_1' : 'letters'));
             }}
-            className="w-[10.5%] min-w-[36px] h-[44px] rounded-[7px] bg-[#cdd2d9] active:bg-[#b4bac2] text-[#1c1e21] flex items-center justify-center cursor-pointer shadow-[0_1px_1.2px_rgba(0,0,0,0.18)]"
+            className="w-[10.5%] min-w-[36px] h-[47px] rounded-[6px] bg-[#d0d1d4] active:bg-[#b9babf] text-[#111111] flex items-center justify-center cursor-pointer shadow-[0_1px_1px_rgba(0,0,0,0.2)]"
             title="Símbolos e acentos"
             aria-label="Símbolos"
           >
-            <Globe className="w-[19px] h-[19px] stroke-[1.7]" />
+            <Globe className="w-[21px] h-[21px] stroke-[1.6]" />
           </button>
 
           <button
@@ -696,8 +746,8 @@ const SeloAdvancedKeyboardInner: React.FC<SeloAdvancedKeyboardProps> = ({
             onPointerDown={(e) => handleInstantKeyDown('COMMA', ',', e)}
             onPointerUp={() => setPressedKey(null)}
             onPointerCancel={() => setPressedKey(null)}
-            className={`w-[9.5%] min-w-[34px] h-[44px] rounded-[7px] text-[#1c1e21] font-normal text-[20px] flex items-center justify-center cursor-pointer shadow-[0_1px_1.2px_rgba(0,0,0,0.22)] ${
-              pressedKey === 'COMMA' ? 'bg-[#dde1e6]' : 'bg-white'
+            className={`w-[9.5%] min-w-[34px] h-[47px] rounded-[6px] text-[#111111] font-normal text-[23px] leading-none flex items-center justify-center cursor-pointer shadow-[0_1px_1px_rgba(0,0,0,0.24)] ${
+              pressedKey === 'COMMA' ? 'bg-[#dedee1]' : 'bg-white'
             }`}
           >
             ,
@@ -708,8 +758,8 @@ const SeloAdvancedKeyboardInner: React.FC<SeloAdvancedKeyboardProps> = ({
             onPointerDown={(e) => handleInstantKeyDown('SPACE', ' ', e)}
             onPointerUp={() => setPressedKey(null)}
             onPointerCancel={() => setPressedKey(null)}
-            className={`flex-1 h-[44px] rounded-[7px] text-[#3c4043] font-normal text-[13px] flex items-center justify-center cursor-pointer shadow-[0_1px_1.2px_rgba(0,0,0,0.22)] ${
-              pressedKey === 'SPACE' ? 'bg-[#dde1e6]' : 'bg-white'
+            className={`flex-1 h-[47px] rounded-[6px] text-[#111111] font-normal text-[14px] flex items-center justify-center cursor-pointer shadow-[0_1px_1px_rgba(0,0,0,0.24)] ${
+              pressedKey === 'SPACE' ? 'bg-[#dedee1]' : 'bg-white'
             }`}
           >
             <span>Português (BR)</span>
@@ -720,8 +770,8 @@ const SeloAdvancedKeyboardInner: React.FC<SeloAdvancedKeyboardProps> = ({
             onPointerDown={(e) => handleInstantKeyDown('DOT', '.', e)}
             onPointerUp={() => setPressedKey(null)}
             onPointerCancel={() => setPressedKey(null)}
-            className={`w-[9.5%] min-w-[34px] h-[44px] rounded-[7px] text-[#1c1e21] font-normal text-[20px] flex items-center justify-center cursor-pointer shadow-[0_1px_1.2px_rgba(0,0,0,0.22)] ${
-              pressedKey === 'DOT' ? 'bg-[#dde1e6]' : 'bg-white'
+            className={`w-[9.5%] min-w-[34px] h-[47px] rounded-[6px] text-[#111111] font-normal text-[23px] leading-none flex items-center justify-center cursor-pointer shadow-[0_1px_1px_rgba(0,0,0,0.24)] ${
+              pressedKey === 'DOT' ? 'bg-[#dedee1]' : 'bg-white'
             }`}
           >
             .
@@ -734,11 +784,11 @@ const SeloAdvancedKeyboardInner: React.FC<SeloAdvancedKeyboardProps> = ({
               triggerHapticLight();
               onSubmit();
             }}
-            className="w-[14.5%] min-w-[48px] h-[44px] rounded-[7px] bg-[#cdd2d9] active:bg-[#b4bac2] text-[#1c1e21] flex items-center justify-center cursor-pointer shadow-[0_1px_1.2px_rgba(0,0,0,0.18)]"
+            className="w-[14.5%] min-w-[48px] h-[47px] rounded-[6px] bg-[#d0d1d4] active:bg-[#b9babf] text-[#111111] flex items-center justify-center cursor-pointer shadow-[0_1px_1px_rgba(0,0,0,0.2)]"
             title="Enviar / Confirmar"
             aria-label="Enter ou Enviar"
           >
-            <CornerDownLeft className="w-5 h-5 stroke-[1.9]" />
+            <CornerDownLeft className="w-[22px] h-[22px] stroke-[1.7]" />
           </button>
         </div>
       </div>
