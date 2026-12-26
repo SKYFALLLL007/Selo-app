@@ -1,6 +1,7 @@
 const SERVER_URL_STORAGE_KEY = 'selo_server_url_v1';
 export const SERVER_ENDPOINT_CHANGED_EVENT = 'selo:server-url-changed';
-export const DEFAULT_PUBLIC_RELAY_URL = 'https://selo-studio-1.ai.studio';
+export const DEFAULT_PUBLIC_RELAY_URL = 'https://round-flower-89fa.sync-grid-090.workers.dev';
+const LEGACY_DIRECT_RELAY_URL = 'https://selo-studio-1.ai.studio';
 
 export function isNativeCapacitorRuntime(): boolean {
   if (typeof window === 'undefined') return false;
@@ -51,7 +52,11 @@ export function loadCustomServerUrl(): string {
   if (typeof localStorage === 'undefined') return '';
   try {
     const raw = localStorage.getItem(SERVER_URL_STORAGE_KEY) || '';
-    return normalizeServerUrl(raw);
+    const normalized = normalizeServerUrl(raw);
+    if (normalized === LEGACY_DIRECT_RELAY_URL) {
+      return '';
+    }
+    return normalized;
   } catch {
     return '';
   }
