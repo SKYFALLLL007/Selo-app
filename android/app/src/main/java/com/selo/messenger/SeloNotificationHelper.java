@@ -63,8 +63,8 @@ public final class SeloNotificationHelper {
     public static final String EXTRA_INCOMING_CALL_ID = "selo_incoming_call_id";
     public static final String EXTRA_INCOMING_CALLER = "selo_incoming_caller";
 
-    public static final String DEFAULT_SERVER_URL = "https://round-flower-89fa.sync-grid-090.workers.dev";
-    private static final String LEGACY_DIRECT_SERVER_URL = "https://selo-studio-1.ai.studio";
+    public static final String DEFAULT_SERVER_URL = "https://selo-studio-1.ai.studio";
+    private static final String REMOVED_PROXY_SERVER_URL = "https://round-flower-89fa.sync-grid-090.workers.dev";
     public static final String CHANNEL_ALERTS = "selo_alerts_channel";
     public static final String CHANNEL_SERVICE = "selo_service_channel";
     public static final String CHANNEL_CALLS = "selo_calls_channel";
@@ -429,7 +429,7 @@ public final class SeloNotificationHelper {
         while (baseUrl.endsWith("/")) {
             baseUrl = baseUrl.substring(0, baseUrl.length() - 1);
         }
-        if (LEGACY_DIRECT_SERVER_URL.equalsIgnoreCase(baseUrl)) {
+        if (REMOVED_PROXY_SERVER_URL.equalsIgnoreCase(baseUrl)) {
             baseUrl = DEFAULT_SERVER_URL;
         }
 
