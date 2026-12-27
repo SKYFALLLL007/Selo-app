@@ -27,6 +27,7 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.OutputStream;
 import java.lang.ref.WeakReference;
+import java.util.ArrayList;
 import java.util.List;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -34,6 +35,7 @@ import org.json.JSONObject;
 public class SeloNativeBridge {
     public static final int REQ_POST_NOTIFICATIONS = 9042;
     public static final int REQ_RECORD_AUDIO = 9044;
+    public static final int REQ_CAMERA_AND_AUDIO = 9046;
     public static volatile boolean isForegroundActive = false;
     private static volatile WeakReference<MainActivity> activeActivityRef = null;
 
@@ -693,6 +695,50 @@ public class SeloNativeBridge {
                     );
                 } catch (Throwable ignored) {
                     activity.dispatchAudioPermissionResult("denied");
+                }
+            });
+        } catch (Throwable ignored) {
+        }
+    }
+
+    @JavascriptInterface
+    public boolean hasCameraAndAudioPermission() {
+        try {
+            boolean hasAudio = ContextCompat.checkSelfPermission(activity, Manifest.permission.RECORD_AUDIO)
+                == PackageManager.PERMISSION_GRANTED;
+            boolean hasCamera = ContextCompat.checkSelfPermission(activity, Manifest.permission.CAMERA)
+                == PackageManager.PERMISSION_GRANTED;
+            return hasAudio && hasCamera;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    @JavascriptInterface
+    public void requestCameraAndAudioPermission() {
+        try {
+            activity.runOnUiThread(() -> {
+                try {
+                    List<String> needPerms = new ArrayList<>();
+                    if (ContextCompat.checkSelfPermission(activity, Manifest.permission.RECORD_AUDIO)
+                        != PackageManager.PERMISSION_GRANTED) {
+                        needPerms.add(Manifest.permission.RECORD_AUDIO);
+                    }
+                    if (ContextCompat.checkSelfPermission(activity, Manifest.permission.CAMERA)
+                        != PackageManager.PERMISSION_GRANTED) {
+                        needPerms.add(Manifest.permission.CAMERA);
+                    }
+                    if (needPerms.isEmpty()) {
+                        activity.dispatchCameraAndAudioPermissionResult("granted");
+                        return;
+                    }
+                    ActivityCompat.requestPermissions(
+                        activity,
+                        needPerms.toArray(new String[0]),
+                        REQ_CAMERA_AND_AUDIO
+                    );
+                } catch (Throwable ignored) {
+                    activity.dispatchCameraAndAudioPermissionResult("denied");
                 }
             });
         } catch (Throwable ignored) {

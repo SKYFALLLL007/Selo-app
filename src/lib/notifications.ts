@@ -31,6 +31,8 @@ interface SeloAndroidNativeBridge {
   reassertVoiceCallAudioRouting?: () => void;
   hasRecordAudioPermission?: () => boolean;
   requestRecordAudioPermission?: () => void;
+  hasCameraAndAudioPermission?: () => boolean;
+  requestCameraAndAudioPermission?: () => void;
   isNativeVoiceEngineAvailable?: () => boolean;
   startNativeVoiceCall?: (
     callId: string,
@@ -191,6 +193,45 @@ export function ensureNativeRecordAudioPermission(): Promise<boolean> {
     window.addEventListener('selo:native-audio-perm', onResult);
     try {
       bridge.requestRecordAudioPermission?.();
+    } catch {
+      finish(false);
+    }
+  });
+}
+
+export function ensureNativeCameraAndAudioPermission(): Promise<boolean> {
+  const bridge = getNativeAndroidBridge();
+  if (!bridge || typeof bridge.hasCameraAndAudioPermission !== 'function') {
+    return Promise.resolve(true);
+  }
+  try {
+    if (bridge.hasCameraAndAudioPermission()) {
+      return Promise.resolve(true);
+    }
+  } catch {
+    return Promise.resolve(true);
+  }
+  if (typeof bridge.requestCameraAndAudioPermission !== 'function') {
+    return Promise.resolve(true);
+  }
+
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (granted: boolean) => {
+      if (settled) return;
+      settled = true;
+      window.removeEventListener('selo:native-camera-audio-perm', onResult);
+      window.clearTimeout(timer);
+      resolve(granted);
+    };
+    const onResult = (ev: Event) => {
+      const detail = (ev as CustomEvent<string>).detail;
+      finish(detail === 'granted');
+    };
+    const timer = window.setTimeout(() => finish(false), 30_000);
+    window.addEventListener('selo:native-camera-audio-perm', onResult);
+    try {
+      bridge.requestCameraAndAudioPermission?.();
     } catch {
       finish(false);
     }

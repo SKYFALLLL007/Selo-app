@@ -5075,6 +5075,7 @@ async function startServer() {
           ...(safeSdp ? { sdp: safeSdp } : {}),
           ...(safeCandidate ? { candidate: safeCandidate } : {}),
           ...(safeAudioData ? { audioData: safeAudioData } : {}),
+          ...(typeof msg.isVideo === 'boolean' ? { isVideo: msg.isVideo } : {}),
           timestamp: Date.now(),
         });
       }

@@ -8,6 +8,7 @@ import {
   X,
   CheckCircle2,
   Brain,
+  Keyboard,
 } from 'lucide-react';
 
 interface ProtectionSealProps {
@@ -159,6 +160,20 @@ export const ProtectionSeal: React.FC<ProtectionSealProps> = ({ compact = false 
                     </h4>
                     <p className="text-slate-600 dark:text-slate-400 mt-0.5">
                       Zero número de telefone, zero e-mail, zero rastreadores e zero metadados gravados.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-3 flex items-start gap-3">
+                  <div className="h-7 w-7 rounded-lg bg-teal-100 dark:bg-teal-950/80 text-teal-700 dark:text-teal-400 flex items-center justify-center shrink-0">
+                    <Keyboard className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <h4 className="font-semibold text-slate-900 dark:text-slate-100">
+                      Teclado Anônimo com Corretor Local
+                    </h4>
+                    <p className="text-slate-600 dark:text-slate-400 mt-0.5">
+                      Bloqueia histórico e envio do teclado externo. O corretor inteligente e o autocompletar rodam 100% na memória do SeloChat sem salvar rastros.
                     </p>
                   </div>
                 </div>

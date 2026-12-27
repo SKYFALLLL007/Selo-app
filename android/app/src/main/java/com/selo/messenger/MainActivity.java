@@ -530,6 +530,21 @@ public class MainActivity extends BridgeActivity {
             dispatchAudioPermissionResult(granted ? "granted" : "denied");
             return;
         }
+        if (requestCode == SeloNativeBridge.REQ_CAMERA_AND_AUDIO) {
+            boolean allGranted = true;
+            if (grantResults.length == 0) {
+                allGranted = false;
+            } else {
+                for (int res : grantResults) {
+                    if (res != PackageManager.PERMISSION_GRANTED) {
+                        allGranted = false;
+                        break;
+                    }
+                }
+            }
+            dispatchCameraAndAudioPermissionResult(allGranted ? "granted" : "denied");
+            return;
+        }
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
     }
 
@@ -554,6 +569,19 @@ public class MainActivity extends BridgeActivity {
         webView.post(() ->
             webView.evaluateJavascript(
                 "window.dispatchEvent(new CustomEvent('selo:native-audio-perm', { detail: '" + safeStatus + "' }));",
+                null
+            )
+        );
+    }
+
+    public void dispatchCameraAndAudioPermissionResult(String status) {
+        if (this.bridge == null) return;
+        WebView webView = this.bridge.getWebView();
+        if (webView == null) return;
+        String safeStatus = "granted".equals(status) ? "granted" : "denied";
+        webView.post(() ->
+            webView.evaluateJavascript(
+                "window.dispatchEvent(new CustomEvent('selo:native-camera-audio-perm', { detail: '" + safeStatus + "' }));",
                 null
             )
         );

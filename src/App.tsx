@@ -43,6 +43,8 @@ import {
   Unlink,
   UserPlus,
   Waves,
+  Video,
+  VideoOff,
   Wifi,
   WifiOff,
   X,
@@ -84,6 +86,7 @@ import {
   disableBlindPush,
   enableAndSyncBlindPush,
   endNativeVoiceCall,
+  ensureNativeCameraAndAudioPermission,
   getNotificationPermission,
   handleNativeVoiceCallAnswer,
   hasNativeAndroidNotifications,
@@ -237,6 +240,7 @@ import { VaultSafeIcon } from './components/VaultSafeIcon';
 import { SeloSentinelModal } from './components/SeloSentinelModal';
 import { SeloMotorDigitalModal } from './components/SeloMotorDigitalModal';
 import { VoiceCallBar, type VoiceCallStatus } from './components/VoiceCallBar';
+import { HoloVideoCallView } from './components/HoloVideoCallView';
 import { YouTubeWatchPanel, type WatchTogetherState } from './components/YouTubeWatchPanel';
 import { SeloAdvancedKeyboard } from './components/SeloAdvancedKeyboard';
 import { GlobalSeloKeyboardHost } from './components/GlobalSeloKeyboardHost';
@@ -542,8 +546,15 @@ export default function App() {
     status: VoiceCallStatus;
     startedAt: number | null;
     isMuted: boolean;
+    isVideo?: boolean;
     transportMode?: 'p2p' | 'relay';
   } | null>(null);
+  const [localVideoStream, setLocalVideoStream] = useState<MediaStream | null>(null);
+  const [remoteVideoStream, setRemoteVideoStream] = useState<MediaStream | null>(null);
+  const [cameraFacingMode, setCameraFacingMode] = useState<'user' | 'environment'>('user');
+  const [isLocalVideoPaused, setIsLocalVideoPaused] = useState(false);
+  const localVideoStreamRef = useRef<MediaStream | null>(null);
+  const remoteVideoStreamRef = useRef<MediaStream | null>(null);
   const [callDurationSec, setCallDurationSec] = useState(0);
   const [isSpeakerOn, setIsSpeakerOn] = useState(false);
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
@@ -624,6 +635,7 @@ export default function App() {
     peerName: string;
     status: VoiceCallStatus;
     remoteOfferSdp?: string;
+    isVideo?: boolean;
   } | null>(null);
   const tactilePlaybackRef = useRef<TactilePlaybackHandle | null>(null);
   const liveAudioPlayerRef = useRef<HTMLAudioElement | null>(null);
@@ -2458,6 +2470,7 @@ export default function App() {
         sdpMLineIndex: number | null;
       };
       audioData?: string;
+      isVideo?: boolean;
     }) => boolean
   >(() => false);
 
@@ -2571,6 +2584,14 @@ export default function App() {
       localCallStreamRef.current.getTracks().forEach((track) => track.stop());
       localCallStreamRef.current = null;
     }
+    if (localVideoStreamRef.current) {
+      localVideoStreamRef.current.getTracks().forEach((track) => track.stop());
+      localVideoStreamRef.current = null;
+    }
+    remoteVideoStreamRef.current = null;
+    setLocalVideoStream(null);
+    setRemoteVideoStream(null);
+    setIsLocalVideoPaused(false);
     closePeerConnectionSafely();
     pendingIceRef.current = [];
     activeCallRef.current = null;
@@ -2879,14 +2900,16 @@ export default function App() {
       });
       stream.getTracks().forEach((track) => {
         const sender = pc.addTrack(track, stream);
-        try {
-          const params = sender.getParameters();
-          if (params.encodings && params.encodings.length > 0) {
-            params.encodings[0].maxBitrate = 26000;
-            void sender.setParameters(params).catch(() => {});
+        if (track.kind === 'audio') {
+          try {
+            const params = sender.getParameters();
+            if (params.encodings && params.encodings.length > 0) {
+              params.encodings[0].maxBitrate = 26000;
+              void sender.setParameters(params).catch(() => {});
+            }
+          } catch {
+            // Ignore unsupported RTCRtpSender encoding parameters
           }
-        } catch {
-          // Ignore unsupported RTCRtpSender encoding parameters
         }
       });
 
@@ -3018,13 +3041,18 @@ export default function App() {
       pc.ontrack = (ev) => {
         if (relayActiveCallIdRef.current === callId) return;
         reassertNativeVoiceCallAudioRouting();
-        const audioEl = remoteAudioRef.current;
-        if (audioEl) {
-          audioEl.muted = false;
-          audioEl.volume = 1.0;
-          const remoteStream = ev.streams[0] || new MediaStream([ev.track]);
-          audioEl.srcObject = remoteStream;
-          void audioEl.play().catch(() => {});
+        const remoteStream = ev.streams[0] || new MediaStream([ev.track]);
+        if (ev.track.kind === 'video') {
+          remoteVideoStreamRef.current = remoteStream;
+          setRemoteVideoStream(remoteStream);
+        } else {
+          const audioEl = remoteAudioRef.current;
+          if (audioEl) {
+            audioEl.muted = false;
+            audioEl.volume = 1.0;
+            audioEl.srcObject = remoteStream;
+            void audioEl.play().catch(() => {});
+          }
         }
       };
 
@@ -3091,12 +3119,16 @@ export default function App() {
 
         pendingIceRef.current = [];
         callMutedRef.current = false;
+        const isVideoOffer = Boolean(
+          sig.isVideo || (sig.sdp && sig.sdp.includes('m=video') && !sig.sdp.includes('m=video 0'))
+        );
         activeCallRef.current = {
           callId: sig.callId,
           peerId: known.peerId,
           peerName: known.displayName,
           status: 'incoming',
           remoteOfferSdp: sig.sdp,
+          isVideo: isVideoOffer,
         };
         setCallState({
           callId: sig.callId,
@@ -3105,12 +3137,15 @@ export default function App() {
           status: 'incoming',
           startedAt: null,
           isMuted: false,
+          isVideo: isVideoOffer,
         });
 
         notifyIfNeeded(
           known.displayName,
           known.peerId,
-          'Chamada de voz criptografada recebida'
+          isVideoOffer
+            ? 'Chamada de vídeo holográfica recebida'
+            : 'Chamada de voz criptografada recebida'
         );
         return;
       }
@@ -6191,6 +6226,264 @@ export default function App() {
     cleanupVoiceCall();
   };
 
+  const handleStartHoloVideoCall = async (targetContactOverride?: Contact) => {
+    const targetContact = targetContactOverride || activeContact;
+    if (!identity || !targetContact || activeCallRef.current) return;
+    if (connectionState !== 'connected') {
+      setComposerError('Conecte-se à Rede Local para fazer chamada de vídeo holográfica.');
+      return;
+    }
+
+    if (!navigator.mediaDevices?.getUserMedia || typeof RTCPeerConnection === 'undefined') {
+      setComposerError('Seu navegador não suporta chamadas de vídeo WebRTC.');
+      return;
+    }
+
+    setComposerError('');
+    void remoteAudioRef.current?.play().catch(() => {});
+
+    try {
+      const permGranted = await ensureNativeCameraAndAudioPermission();
+      if (!permGranted && isNativeCapacitorRuntime()) {
+        setComposerError('Permita o acesso à câmera e microfone nas permissões do aplicativo.');
+        return;
+      }
+
+      setNativeVoiceCallAudioMode(true);
+      setIsSpeakerOn(true);
+      const [rawStream, iceServers] = await Promise.all([
+        navigator.mediaDevices.getUserMedia({
+          audio: {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+          },
+          video: {
+            facingMode: cameraFacingMode,
+            width: { ideal: 640 },
+            height: { ideal: 480 },
+          },
+        }),
+        fetchCallIceServers(),
+      ]);
+
+      if (activeCallRef.current) {
+        rawStream.getTracks().forEach((track) => track.stop());
+        setNativeVoiceCallAudioMode(false);
+        return;
+      }
+
+      localCallStreamRef.current = rawStream;
+      localVideoStreamRef.current = rawStream;
+      setLocalVideoStream(rawStream);
+      pendingIceRef.current = [];
+      callMutedRef.current = false;
+      setIsLocalVideoPaused(false);
+
+      const callId = crypto.randomUUID();
+      const targetPeerId = targetContact.peerId;
+      const targetRoutingId = targetContact.theirAliasId || targetContact.peerId;
+      const fallbackRoutingId = targetRoutingId !== targetPeerId ? targetPeerId : undefined;
+      const fromAlias = targetContact.myLocalIdentity?.peerId;
+      const targetName = targetContact.displayName;
+
+      activeCallRef.current = {
+        callId,
+        peerId: targetPeerId,
+        peerName: targetName,
+        status: 'outgoing',
+        isVideo: true,
+      };
+      setCallState({
+        callId,
+        peerId: targetPeerId,
+        peerName: targetName,
+        status: 'outgoing',
+        startedAt: null,
+        isMuted: false,
+        isVideo: true,
+      });
+
+      const pc = createVoicePeerConnection(
+        callId,
+        targetRoutingId,
+        rawStream,
+        fromAlias,
+        fallbackRoutingId,
+        iceServers
+      );
+      const offer = await pc.createOffer();
+      if (activeCallRef.current?.callId !== callId) return;
+      await pc.setLocalDescription(offer);
+      if (activeCallRef.current?.callId !== callId) return;
+
+      const ok = sendCallSignalRef.current({
+        callId,
+        toPeerId: targetRoutingId,
+        fallbackToPeerId: fallbackRoutingId,
+        fromAliasId: fromAlias,
+        signalType: 'call:offer',
+        sdp: offer.sdp,
+        isVideo: true,
+      });
+      if (!ok) {
+        cleanupVoiceCall();
+        setComposerError('Não foi possível sinalizar a chamada. Verifique a Rede Local.');
+      }
+    } catch {
+      cleanupVoiceCall();
+      setComposerError('Permita o uso de câmera e microfone para chamada de vídeo.');
+    }
+  };
+
+  const handleAcceptHoloVideoCall = async () => {
+    const active = activeCallRef.current;
+    if (!active || active.status !== 'incoming' || !active.remoteOfferSdp) return;
+    if (acceptingCallIdRef.current === active.callId) return;
+
+    if (!navigator.mediaDevices?.getUserMedia || typeof RTCPeerConnection === 'undefined') {
+      cleanupVoiceCall();
+      setComposerError('Seu navegador não suporta chamadas de vídeo WebRTC.');
+      return;
+    }
+
+    const contact = contactsRef.current.find((c) => c.peerId === active.peerId);
+    const targetRoutingId = contact?.theirAliasId || active.peerId;
+    const fallbackRoutingId = targetRoutingId !== active.peerId ? active.peerId : undefined;
+    const fromAlias = contact?.myLocalIdentity?.peerId;
+
+    acceptingCallIdRef.current = active.callId;
+    setComposerError('');
+    void remoteAudioRef.current?.play().catch(() => {});
+
+    try {
+      const permGranted = await ensureNativeCameraAndAudioPermission();
+      if (!permGranted && isNativeCapacitorRuntime()) {
+        setComposerError('Permita o acesso à câmera e microfone nas permissões do aplicativo.');
+        return;
+      }
+
+      setNativeVoiceCallAudioMode(true);
+      setIsSpeakerOn(true);
+      const [rawStream, iceServers] = await Promise.all([
+        navigator.mediaDevices.getUserMedia({
+          audio: {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+          },
+          video: {
+            facingMode: cameraFacingMode,
+            width: { ideal: 640 },
+            height: { ideal: 480 },
+          },
+        }),
+        fetchCallIceServers(),
+      ]);
+
+      if (activeCallRef.current?.callId !== active.callId) {
+        rawStream.getTracks().forEach((track) => track.stop());
+        setNativeVoiceCallAudioMode(false);
+        return;
+      }
+
+      localCallStreamRef.current = rawStream;
+      localVideoStreamRef.current = rawStream;
+      setLocalVideoStream(rawStream);
+      callMutedRef.current = false;
+      setIsLocalVideoPaused(false);
+
+      const pc = createVoicePeerConnection(
+        active.callId,
+        targetRoutingId,
+        rawStream,
+        fromAlias,
+        fallbackRoutingId,
+        iceServers
+      );
+      await pc.setRemoteDescription({ type: 'offer', sdp: active.remoteOfferSdp });
+      if (activeCallRef.current?.callId !== active.callId) return;
+
+      while (pendingIceRef.current.length > 0) {
+        const ice = pendingIceRef.current.shift();
+        if (ice) {
+          try {
+            await pc.addIceCandidate(ice);
+          } catch {
+            // ignore early candidate add failure
+          }
+        }
+      }
+
+      const answer = await pc.createAnswer();
+      if (activeCallRef.current?.callId !== active.callId) return;
+      await pc.setLocalDescription(answer);
+      if (activeCallRef.current?.callId !== active.callId) return;
+
+      active.status = 'connected';
+      setCallState((prev) =>
+        prev && prev.callId === active.callId
+          ? { ...prev, status: 'connected', startedAt: Date.now(), isVideo: true }
+          : prev
+      );
+
+      sendCallSignalRef.current({
+        callId: active.callId,
+        toPeerId: targetRoutingId,
+        fallbackToPeerId: fallbackRoutingId,
+        fromAliasId: fromAlias,
+        signalType: 'call:answer',
+        sdp: answer.sdp,
+        isVideo: true,
+      });
+    } catch {
+      cleanupVoiceCall();
+      setComposerError('Permita o acesso à câmera e microfone para atender a chamada de vídeo.');
+    } finally {
+      acceptingCallIdRef.current = null;
+    }
+  };
+
+  const handleToggleCameraFacing = async () => {
+    const nextMode = cameraFacingMode === 'user' ? 'environment' : 'user';
+    setCameraFacingMode(nextMode);
+    if (!localCallStreamRef.current) return;
+    try {
+      const newStream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: nextMode, width: { ideal: 640 }, height: { ideal: 480 } },
+      });
+      const newTrack = newStream.getVideoTracks()[0];
+      if (!newTrack) return;
+      const oldTrack = localCallStreamRef.current.getVideoTracks()[0];
+      if (oldTrack) {
+        localCallStreamRef.current.removeTrack(oldTrack);
+        oldTrack.stop();
+      }
+      localCallStreamRef.current.addTrack(newTrack);
+      localVideoStreamRef.current = localCallStreamRef.current;
+      setLocalVideoStream(new MediaStream(localCallStreamRef.current.getTracks()));
+
+      if (pcRef.current) {
+        const senders = pcRef.current.getSenders();
+        const videoSender = senders.find((s) => s.track && s.track.kind === 'video');
+        if (videoSender) {
+          void videoSender.replaceTrack(newTrack).catch(() => {});
+        }
+      }
+    } catch {
+      // ignore camera switch error
+    }
+  };
+
+  const handleToggleLocalVideo = () => {
+    if (!localCallStreamRef.current) return;
+    const videoTrack = localCallStreamRef.current.getVideoTracks()[0];
+    if (videoTrack) {
+      videoTrack.enabled = !videoTrack.enabled;
+      setIsLocalVideoPaused(!videoTrack.enabled);
+    }
+  };
+
   const handleToggleCallMute = () => {
     const nextMuted = !(callState?.isMuted ?? false);
     callMutedRef.current = nextMuted;
@@ -6509,7 +6802,24 @@ export default function App() {
     return (
       <div className="min-h-dvh flex flex-col">
         <audio ref={remoteAudioRef} autoPlay playsInline className="sr-only" />
-        {callState && (
+        {callState && callState.isVideo ? (
+          <HoloVideoCallView
+            peerName={callState.peerName}
+            status={callState.status}
+            durationSec={callDurationSec}
+            isMuted={callState.isMuted}
+            localStream={localVideoStream}
+            remoteStream={remoteVideoStream}
+            cameraFacingMode={cameraFacingMode}
+            onAccept={() => void handleAcceptHoloVideoCall()}
+            onReject={handleRejectVoiceCall}
+            onHangup={handleHangupVoiceCall}
+            onToggleMute={handleToggleCallMute}
+            onToggleCameraFacing={() => void handleToggleCameraFacing()}
+            onToggleLocalVideo={handleToggleLocalVideo}
+            isLocalVideoPaused={isLocalVideoPaused}
+          />
+        ) : callState ? (
           <VoiceCallBar
             peerName={callState.peerName}
             status={callState.status}
@@ -6523,7 +6833,7 @@ export default function App() {
             onToggleMute={handleToggleCallMute}
             onToggleSpeaker={hasNativeAndroidNotifications() ? handleToggleCallSpeaker : undefined}
           />
-        )}
+        ) : null}
         <div className="flex-1 min-h-0">
           <PinLockScreen
             onUnlock={() => setIsAppLocked(false)}
@@ -7241,7 +7551,24 @@ export default function App() {
           </div>
         )}
 
-      {callState && (
+      {callState && callState.isVideo ? (
+        <HoloVideoCallView
+          peerName={callState.peerName}
+          status={callState.status}
+          durationSec={callDurationSec}
+          isMuted={callState.isMuted}
+          localStream={localVideoStream}
+          remoteStream={remoteVideoStream}
+          cameraFacingMode={cameraFacingMode}
+          onAccept={() => void handleAcceptHoloVideoCall()}
+          onReject={handleRejectVoiceCall}
+          onHangup={handleHangupVoiceCall}
+          onToggleMute={handleToggleCallMute}
+          onToggleCameraFacing={() => void handleToggleCameraFacing()}
+          onToggleLocalVideo={handleToggleLocalVideo}
+          isLocalVideoPaused={isLocalVideoPaused}
+        />
+      ) : callState ? (
         <VoiceCallBar
           peerName={callState.peerName}
           status={callState.status}
@@ -7255,7 +7582,7 @@ export default function App() {
           onToggleMute={handleToggleCallMute}
           onToggleSpeaker={hasNativeAndroidNotifications() ? handleToggleCallSpeaker : undefined}
         />
-      )}
+      ) : null}
 
       {pendingRequests.length > 0 && (activeView !== 'chats' || showMobileChatOnly) && (
         <div className="shrink-0 border-b border-teal-200 dark:border-teal-800 bg-teal-50 dark:bg-teal-950/70 px-3 sm:px-4 py-2 flex items-center justify-between gap-2">
@@ -8701,75 +9028,93 @@ export default function App() {
                 ) : (
                   <div className="flex flex-col w-full gap-1">
                     <form onSubmit={handleSendMessage} className="flex items-end gap-2">
-                      <textarea
-                        ref={composerTextareaRef}
-                        rows={1}
-                        value={draftText}
-                        inputMode="none"
-                        data-selo-local-kb="true"
-                        autoComplete="off"
-                        autoCorrect="off"
-                        autoCapitalize="off"
-                        spellCheck={false}
-                        data-form-type="other"
-                        data-lpignore="true"
-                        onFocus={() => {
-                          const pos = composerTextareaRef.current?.selectionEnd ?? draftText.length;
-                          setKeyboardCursorPos(pos);
-                          setShowInAppKeyboard(true);
-                        }}
-                        onChange={(e) => {
-                          const nextVal = e.target.value;
-                          const nextPos = e.target.selectionEnd ?? nextVal.length;
-                          setDraftText(nextVal);
-                          setKeyboardCursorPos(nextPos);
-                          if (composerError) setComposerError('');
-                          if (composerMode === 'local-network' && activeContact) {
-                            notifyTypingActivity(activeContact.peerId, nextVal.trim().length > 0);
+                      <div className="flex-1 min-h-[48px] flex items-end rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 focus-within:ring-2 focus-within:ring-teal-600 focus-within:bg-white dark:focus-within:bg-slate-950">
+                        <textarea
+                          ref={composerTextareaRef}
+                          rows={1}
+                          value={draftText}
+                          inputMode="none"
+                          data-selo-local-kb="true"
+                          autoComplete="off"
+                          autoCorrect="off"
+                          autoCapitalize="off"
+                          spellCheck={false}
+                          data-form-type="other"
+                          data-lpignore="true"
+                          onFocus={() => {
+                            const pos = composerTextareaRef.current?.selectionEnd ?? draftText.length;
+                            setKeyboardCursorPos(pos);
+                            setShowInAppKeyboard(true);
+                          }}
+                          onChange={(e) => {
+                            const nextVal = e.target.value;
+                            const nextPos = e.target.selectionEnd ?? nextVal.length;
+                            setDraftText(nextVal);
+                            setKeyboardCursorPos(nextPos);
+                            if (composerError) setComposerError('');
+                            if (composerMode === 'local-network' && activeContact) {
+                              notifyTypingActivity(activeContact.peerId, nextVal.trim().length > 0);
+                            }
+                          }}
+                          onKeyUp={(e) => {
+                            const pos = (e.target as HTMLTextAreaElement).selectionEnd ?? draftText.length;
+                            setKeyboardCursorPos(pos);
+                          }}
+                          onSelect={(e) => {
+                            const pos = (e.target as HTMLTextAreaElement).selectionEnd ?? draftText.length;
+                            setKeyboardCursorPos(pos);
+                          }}
+                          onClick={(e) => {
+                            const pos = (e.target as HTMLTextAreaElement).selectionEnd ?? draftText.length;
+                            setKeyboardCursorPos(pos);
+                            setShowInAppKeyboard(true);
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' && !e.shiftKey) {
+                              e.preventDefault();
+                              void handleSendMessage(e);
+                            }
+                          }}
+                          placeholder={
+                            composerMode === 'local-network'
+                              ? isYoutubeOpen
+                                ? `Conversar com ${activeContact.displayName}...`
+                                : viewOnceDraft
+                                ? 'Mensagem cifrada (1x ativa)'
+                                : 'Mensagem cifrada'
+                              : 'Pacote offline: escreva para cifrar em texto...'
                           }
-                        }}
-                        onKeyUp={(e) => {
-                          const pos = (e.target as HTMLTextAreaElement).selectionEnd ?? draftText.length;
-                          setKeyboardCursorPos(pos);
-                        }}
-                        onSelect={(e) => {
-                          const pos = (e.target as HTMLTextAreaElement).selectionEnd ?? draftText.length;
-                          setKeyboardCursorPos(pos);
-                        }}
-                        onClick={(e) => {
-                          const pos = (e.target as HTMLTextAreaElement).selectionEnd ?? draftText.length;
-                          setKeyboardCursorPos(pos);
-                          setShowInAppKeyboard(true);
-                        }}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter' && !e.shiftKey) {
-                            e.preventDefault();
-                            void handleSendMessage(e);
+                          className="flex-1 min-w-0 min-h-[46px] max-h-32 overflow-y-auto bg-transparent leading-[1.35] pl-3.5 pr-1 py-2.5 text-[16px] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none resize-none"
+                        />
+                        <button
+                          type="button"
+                          disabled={sending}
+                          onClick={() => {
+                            fileAttachInputRef.current?.click();
+                          }}
+                          title="Enviar arquivo ou foto"
+                          aria-label="Enviar arquivo ou foto"
+                          className="h-[46px] w-10 inline-flex items-center justify-center rounded-r-xl text-teal-700 dark:text-teal-400 hover:bg-slate-100 dark:hover:bg-slate-800/70 transition-colors cursor-pointer shrink-0 disabled:opacity-45"
+                        >
+                          <Paperclip className="w-5 h-5 text-teal-700 dark:text-teal-400 -rotate-45" />
+                        </button>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={connectionState !== 'connected'}
+                        onClick={() => {
+                          if (composerMode !== 'local-network' || connectionState !== 'connected') {
+                            setComposerError('Conecte-se à Rede Local para fazer chamada de vídeo holográfica.');
+                            return;
                           }
+                          void handleStartHoloVideoCall();
                         }}
-                        placeholder={
-                          composerMode === 'local-network'
-                            ? isYoutubeOpen
-                              ? `Conversar com ${activeContact.displayName}...`
-                              : viewOnceDraft
-                              ? 'Mensagem cifrada (1x ativa)'
-                              : 'Mensagem cifrada'
-                            : 'Pacote offline: escreva para cifrar em texto...'
-                        }
-                        className="flex-1 min-h-[48px] max-h-32 overflow-y-auto leading-[1.35] rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3.5 py-2.5 text-[16px] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:bg-white dark:focus:bg-slate-950 resize-none"
-                      />
-                    <button
-                      type="button"
-                      disabled={sending}
-                      onClick={() => {
-                        fileAttachInputRef.current?.click();
-                      }}
-                      title="Enviar arquivo ou foto"
-                      aria-label="Enviar arquivo ou foto"
-                      className="min-h-[48px] min-w-[48px] inline-flex items-center justify-center rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors cursor-pointer shrink-0 disabled:opacity-45"
-                    >
-                      <Paperclip className="w-5 h-5 text-teal-700 dark:text-teal-400" />
-                    </button>
+                        title="Chamada de Vídeo Holográfica"
+                        aria-label="Iniciar chamada de vídeo holográfica"
+                        className="min-h-[48px] min-w-[48px] inline-flex items-center justify-center rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors cursor-pointer shrink-0 disabled:opacity-45"
+                      >
+                        <Video className="w-5 h-5 text-teal-700 dark:text-teal-400" />
+                      </button>
                     {draftText.trim().length > 0 ? (
                       <button
                         type="submit"

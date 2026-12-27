@@ -189,6 +189,7 @@ export interface IncomingCallSignal {
     sdpMLineIndex: number | null;
   };
   audioData?: string;
+  isVideo?: boolean;
   timestamp: number;
 }
 

@@ -567,6 +567,7 @@ export function useLocalRelay({
                 ? (data.candidate as IncomingCallSignal['candidate'])
                 : undefined,
             audioData: typeof data.audioData === 'string' ? data.audioData : undefined,
+            isVideo: typeof data.isVideo === 'boolean' ? data.isVideo : undefined,
             timestamp: Number(data.timestamp) || Date.now(),
           });
         } else if (data.type === 'peer:name_rejected') {
@@ -1162,6 +1163,7 @@ export function useLocalRelay({
         sdpMLineIndex: number | null;
       };
       audioData?: string;
+      isVideo?: boolean;
     }): boolean => {
       const socket = wsRef.current;
       if (!socket || socket.readyState !== WebSocket.OPEN) return false;
