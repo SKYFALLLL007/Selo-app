@@ -2602,6 +2602,7 @@ export default function App() {
   const activateRelayFallback = useCallback(
     async (callId: string, notifyPeer: boolean): Promise<void> => {
       if (!activeCallRef.current || activeCallRef.current.callId !== callId) return;
+      if (activeCallRef.current.isVideo) return;
       if (relayActiveCallIdRef.current === callId) {
         if (relayInitPromiseRef.current?.callId === callId) {
           await relayInitPromiseRef.current.promise;
@@ -2750,6 +2751,7 @@ export default function App() {
         p2pFallbackTimerRef.current = null;
         if (
           activeCallRef.current?.callId === callId &&
+          !activeCallRef.current.isVideo &&
           activeCallRef.current.status !== 'connected' &&
           relayActiveCallIdRef.current !== callId
         ) {
@@ -2969,7 +2971,10 @@ export default function App() {
                   highLossTicks = 0;
                 }
 
-                if (stallTicks >= 2 || highLossTicks >= 2) {
+                if (
+                  (stallTicks >= 2 || highLossTicks >= 2) &&
+                  !activeCallRef.current?.isVideo
+                ) {
                   // Seamless automatic failover to ADPCM encrypted relay when P2P chokes at distance
                   void activateRelayFallback(callId, true);
                   return;
@@ -3016,7 +3021,15 @@ export default function App() {
             pc.iceConnectionState !== 'connected' &&
             pc.iceConnectionState !== 'completed'
           ) {
-            void activateRelayFallback(callId, true);
+            if (activeCallRef.current.isVideo) {
+              try {
+                pc.restartIce?.();
+              } catch {
+                // Ignore unsupported restartIce
+              }
+            } else {
+              void activateRelayFallback(callId, true);
+            }
           }
         }, 1600);
       };
@@ -3041,16 +3054,26 @@ export default function App() {
       pc.ontrack = (ev) => {
         if (relayActiveCallIdRef.current === callId) return;
         reassertNativeVoiceCallAudioRouting();
-        const remoteStream = ev.streams[0] || new MediaStream([ev.track]);
         if (ev.track.kind === 'video') {
-          remoteVideoStreamRef.current = remoteStream;
-          setRemoteVideoStream(remoteStream);
+          const videoOnlyStream = new MediaStream([ev.track]);
+          remoteVideoStreamRef.current = videoOnlyStream;
+          setRemoteVideoStream(videoOnlyStream);
+          ev.track.onunmute = () => {
+            if (activeCallRef.current?.callId !== callId) return;
+            const refreshed = new MediaStream([ev.track]);
+            remoteVideoStreamRef.current = refreshed;
+            setRemoteVideoStream(refreshed);
+            markP2pConnected();
+          };
+          if (!ev.track.muted) {
+            markP2pConnected();
+          }
         } else {
           const audioEl = remoteAudioRef.current;
           if (audioEl) {
             audioEl.muted = false;
             audioEl.volume = 1.0;
-            audioEl.srcObject = remoteStream;
+            audioEl.srcObject = new MediaStream([ev.track]);
             void audioEl.play().catch(() => {});
           }
         }
@@ -3067,7 +3090,15 @@ export default function App() {
         ) {
           markP2pConnected();
         } else if (pc.connectionState === 'failed' || pc.iceConnectionState === 'failed') {
-          void activateRelayFallback(callId, true);
+          if (activeCallRef.current.isVideo) {
+            try {
+              pc.restartIce?.();
+            } catch {
+              // Ignore unsupported restartIce
+            }
+          } else {
+            void activateRelayFallback(callId, true);
+          }
         } else if (pc.connectionState === 'disconnected' || pc.iceConnectionState === 'disconnected') {
           scheduleDisconnectFallback();
         }
@@ -3080,7 +3111,15 @@ export default function App() {
         if (pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed') {
           markP2pConnected();
         } else if (pc.iceConnectionState === 'failed') {
-          void activateRelayFallback(callId, true);
+          if (activeCallRef.current.isVideo) {
+            try {
+              pc.restartIce?.();
+            } catch {
+              // Ignore unsupported restartIce
+            }
+          } else {
+            void activateRelayFallback(callId, true);
+          }
         } else if (pc.iceConnectionState === 'disconnected') {
           scheduleDisconnectFallback();
         }
@@ -3176,10 +3215,16 @@ export default function App() {
           for (const candidate of queued) {
             await pc.addIceCandidate(candidate).catch(() => {});
           }
-          if (activeCallRef.current?.callId === sig.callId && relayActiveCallIdRef.current !== sig.callId) {
+          if (
+            activeCallRef.current?.callId === sig.callId &&
+            activeCallRef.current.status !== 'connected' &&
+            relayActiveCallIdRef.current !== sig.callId
+          ) {
             activeCallRef.current.status = 'connecting';
             setCallState((prev) =>
-              prev && prev.callId === sig.callId ? { ...prev, status: 'connecting' } : prev
+              prev && prev.callId === sig.callId && prev.status !== 'connected'
+                ? { ...prev, status: 'connecting' }
+                : prev
             );
             scheduleP2pFallback(sig.callId);
           }
@@ -6420,12 +6465,14 @@ export default function App() {
       await pc.setLocalDescription(answer);
       if (activeCallRef.current?.callId !== active.callId) return;
 
-      active.status = 'connected';
-      setCallState((prev) =>
-        prev && prev.callId === active.callId
-          ? { ...prev, status: 'connected', startedAt: Date.now(), isVideo: true }
-          : prev
-      );
+      if (activeCallRef.current && activeCallRef.current.status !== 'connected') {
+        activeCallRef.current.status = 'connecting';
+        setCallState((prev) =>
+          prev && prev.callId === active.callId && prev.status !== 'connected'
+            ? { ...prev, status: 'connecting', isVideo: true }
+            : prev
+        );
+      }
 
       sendCallSignalRef.current({
         callId: active.callId,

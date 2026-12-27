@@ -58,40 +58,98 @@ export const HoloVideoCallView: React.FC<HoloVideoCallViewProps> = ({
   const localVideoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const animFrameIdRef = useRef<number | null>(null);
+  const videoConnectedRef = useRef<boolean>(false);
 
   const [isHoloCutoutActive, setIsHoloCutoutActive] = useState(true);
   const [isMinimized, setIsMinimized] = useState(false);
   const [videoConnected, setVideoConnected] = useState(false);
 
-  // Bind remote stream to hidden video element used for canvas cutout
+  const markVideoLive = useCallback(() => {
+    if (!videoConnectedRef.current) {
+      videoConnectedRef.current = true;
+      setVideoConnected(true);
+    }
+  }, []);
+
+  // Bind remote stream whenever either remoteStream OR status changes (critical: <video> mounts only in connected view)
   useEffect(() => {
     const video = remoteVideoRef.current;
     if (!video) return;
     if (remoteStream && remoteStream.getVideoTracks().length > 0) {
-      video.srcObject = remoteStream;
-      video.play().then(() => setVideoConnected(true)).catch(() => {});
+      if (video.srcObject !== remoteStream) {
+        video.srcObject = remoteStream;
+      }
+      const tryPlay = () => {
+        const p = video.play();
+        if (p && typeof p.then === 'function') {
+          p.then(() => {
+            if (video.readyState >= 2 && video.videoWidth > 0) {
+              markVideoLive();
+            }
+          }).catch(() => {});
+        }
+      };
+      tryPlay();
+
+      const onFrameReady = () => {
+        if (video.videoWidth > 0 && video.videoHeight > 0) {
+          markVideoLive();
+        }
+      };
+      const track = remoteStream.getVideoTracks()[0];
+      const onTrackUnmute = () => {
+        tryPlay();
+        onFrameReady();
+      };
+      video.addEventListener('loadeddata', onFrameReady);
+      video.addEventListener('canplay', onFrameReady);
+      video.addEventListener('playing', onFrameReady);
+      video.addEventListener('resize', onFrameReady);
+      track?.addEventListener('unmute', onTrackUnmute);
+
+      if (video.readyState >= 2 && video.videoWidth > 0) {
+        markVideoLive();
+      }
+
+      return () => {
+        video.removeEventListener('loadeddata', onFrameReady);
+        video.removeEventListener('canplay', onFrameReady);
+        video.removeEventListener('playing', onFrameReady);
+        video.removeEventListener('resize', onFrameReady);
+        track?.removeEventListener('unmute', onTrackUnmute);
+      };
     } else {
+      video.srcObject = null;
+      videoConnectedRef.current = false;
       setVideoConnected(false);
     }
-  }, [remoteStream]);
+  }, [remoteStream, status, markVideoLive]);
 
-  // Bind local stream to self-preview video element
+  // Bind local stream to self-preview video element whenever localStream OR status changes
   useEffect(() => {
     const video = localVideoRef.current;
     if (!video) return;
     if (localStream && localStream.getVideoTracks().length > 0) {
-      video.srcObject = localStream;
+      if (video.srcObject !== localStream) {
+        video.srcObject = localStream;
+      }
       video.play().catch(() => {});
+    } else {
+      video.srcObject = null;
     }
-  }, [localStream]);
+  }, [localStream, status]);
 
   // Real-time Holographic Background-Free Cutout Processing on Canvas (Modelo 3)
   const processHoloFrame = useCallback(() => {
     const video = remoteVideoRef.current;
     const canvas = canvasRef.current;
-    if (!video || !canvas || video.readyState < 2) {
+    if (!video || !canvas || video.readyState < 2 || video.videoWidth <= 0 || video.videoHeight <= 0) {
       animFrameIdRef.current = requestAnimationFrame(processHoloFrame);
       return;
+    }
+
+    if (!videoConnectedRef.current) {
+      markVideoLive();
     }
 
     const ctx = canvas.getContext('2d', { willReadFrequently: true });
@@ -100,12 +158,12 @@ export const HoloVideoCallView: React.FC<HoloVideoCallViewProps> = ({
       return;
     }
 
-    const vw = video.videoWidth || 640;
-    const vh = video.videoHeight || 480;
+    const vw = video.videoWidth;
+    const vh = video.videoHeight;
 
-    // Use a lightweight processing resolution for 60fps responsiveness on mobile
-    const targetW = 480;
-    const targetH = Math.round((vh / vw) * targetW) || 360;
+    // Lightweight resolution keeps frame cutout silky smooth on Android WebView
+    const targetW = isHoloCutoutActive ? 320 : Math.min(480, vw);
+    const targetH = Math.max(1, Math.round((vh / vw) * targetW));
 
     if (canvas.width !== targetW || canvas.height !== targetH) {
       canvas.width = targetW;
@@ -160,45 +218,42 @@ export const HoloVideoCallView: React.FC<HoloVideoCallViewProps> = ({
             const g = data[idx + 1];
             const b = data[idx + 2];
 
-            // Color distance to ambient background
+            // Squared color distance avoids costly sqrt per pixel
             const diffR = r - bgR;
             const diffG = g - bgG;
             const diffB = b - bgB;
-            const colorDist = Math.sqrt(diffR * diffR + diffG * diffG + diffB * diffB);
+            const colorDistSq = diffR * diffR + diffG * diffG + diffB * diffB;
 
             // Feathered elliptical body silhouette
             if (distSq > 1.0) {
-              // Soft falloff beyond outer oval to eliminate wall corners and room edges
               const falloff = Math.max(0, 1 - (distSq - 1.0) * 4.5);
-              data[idx + 3] = Math.round(data[idx + 3] * falloff);
-            } else if (colorDist < 38) {
-              // Fade background matching pixel
-              const bgFade = Math.min(1, Math.max(0, (colorDist - 18) / 20));
-              data[idx + 3] = Math.round(data[idx + 3] * bgFade);
+              data[idx + 3] = (data[idx + 3] * falloff) | 0;
+            } else if (colorDistSq < 1444) {
+              // 38^2 = 1444, 18^2 = 324
+              const bgFade = colorDistSq <= 324 ? 0 : Math.min(1, (Math.sqrt(colorDistSq) - 18) / 20);
+              data[idx + 3] = (data[idx + 3] * bgFade) | 0;
             }
 
             // Subtle futuristic holographic cyber-glow tint along luminance highlights
             if (data[idx + 3] > 30) {
-              // Subtle scanline rhythm every 4 lines
-              if (y % 4 === 0) {
-                data[idx + 3] = Math.round(data[idx + 3] * 0.88);
+              if ((y & 3) === 0) {
+                data[idx + 3] = (data[idx + 3] * 0.88) | 0;
               }
-              // Soft emerald/teal energy aura tint on bright contours
               if (r > 160 && g > 160) {
-                data[idx + 1] = Math.min(255, data[idx + 1] + 12); // subtle teal lift
-                data[idx + 2] = Math.min(255, data[idx + 2] + 14); // subtle cyan lift
+                data[idx + 1] = Math.min(255, g + 12);
+                data[idx + 2] = Math.min(255, b + 14);
               }
             }
           }
         }
         ctx.putImageData(imgData, 0, 0);
       } catch {
-        // Fallback to canvas render if image data read is constrained
+        // Fallback to raw canvas render if pixel read is unavailable
       }
     }
 
     animFrameIdRef.current = requestAnimationFrame(processHoloFrame);
-  }, [isHoloCutoutActive]);
+  }, [isHoloCutoutActive, markVideoLive]);
 
   useEffect(() => {
     if (status === 'connected') {
@@ -329,13 +384,14 @@ export const HoloVideoCallView: React.FC<HoloVideoCallViewProps> = ({
           : 'inset-x-2 sm:inset-x-auto sm:right-6 top-16 sm:top-20 bottom-24 sm:bottom-28 sm:w-[380px] md:w-[440px] pointer-events-none'
       }`}
     >
-      {/* Hidden background video element used for extraction */}
+      {/* Off-screen active video element (never display:none, so Android WebView always decodes frames) */}
       <video
         ref={remoteVideoRef}
         playsInline
         autoPlay
         muted
-        className="hidden"
+        aria-hidden="true"
+        className="fixed -left-[9999px] top-0 w-[16px] h-[16px] opacity-0 pointer-events-none"
       />
 
       <div className="relative w-full h-full flex flex-col items-center justify-center pointer-events-auto">
