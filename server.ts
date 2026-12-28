@@ -2377,9 +2377,9 @@ async function startServer() {
   interface ActiveRingingCall {
     callId: string;
     targets: string[];
-    fromPeerId: string;
-    fromName: string;
-    sdp: string;
+    toTargetId: string;
+    signalType?: 'vcall:offer';
+    sealedPayload: string;
     timestamp: number;
     expiresAt: number;
     deliveredSockets: WeakSet<WebSocket>;
@@ -3456,7 +3456,7 @@ async function startServer() {
     const now = Date.now();
     let totalPending = 0;
     let latestPendingTs = 0;
-    let incomingCall: { callId: string; fromPeerId: string; fromName: string; timestamp: number } | null = null;
+    let incomingCall: { callId: string; toTargetId: string; sealedPayload: string; timestamp: number } | null = null;
     const cleanTargets: string[] = [];
     const cleanSet = new Set<string>();
     for (const t of targets) {
@@ -3584,8 +3584,8 @@ async function startServer() {
       if (matchedTarget) {
         incomingCall = {
           callId: call.callId,
-          fromPeerId: call.fromPeerId,
-          fromName: call.fromName,
+          toTargetId: call.toTargetId,
+          sealedPayload: call.sealedPayload,
           timestamp: call.timestamp,
         };
         break;
@@ -4134,10 +4134,9 @@ async function startServer() {
       sendJson(ws, {
         type: 'relay:call',
         callId: call.callId,
-        fromPeerId: call.fromPeerId,
-        fromName: call.fromName,
-        signalType: 'call:offer',
-        sdp: call.sdp,
+        toTargetId: call.toTargetId,
+        sealedPayload: call.sealedPayload,
+        signalType: call.signalType || 'vcall:offer',
         timestamp: call.timestamp,
       });
     }
@@ -4175,16 +4174,17 @@ async function startServer() {
   }
 
   const VALID_CALL_SIGNALS = new Set([
-    'call:offer',
-    'call:answer',
-    'call:ice',
-    'call:hangup',
-    'call:reject',
-    'call:busy',
-    'call:relay-fallback',
-    'call:audio',
+    'vcall:offer',
+    'vcall:answer',
+    'vcall:ice',
+    'vcall:hangup',
+    'vcall:reject',
+    'vcall:busy',
+    'vcall:relay-fallback',
+    'vcall:frame',
+    'vcall:cam-state',
   ]);
-  const MAX_CALL_AUDIO_RELAY_BUFFERED_BYTES = 24_000;
+  const MAX_VCALL_FRAME_RELAY_BUFFERED_BYTES = 140_000;
 
   setInterval(() => {
     const now = Date.now();
@@ -4244,7 +4244,7 @@ async function startServer() {
         wsRateCount = 1;
       } else {
         wsRateCount += 1;
-        if (wsRateCount > 240) {
+        if (wsRateCount > 600) {
           const ip = getClientIp(req as unknown as express.Request);
           recordServerSecurityEvent(
             {
@@ -4473,6 +4473,130 @@ async function startServer() {
           type: 'relay:ack',
           messageId: msg.id,
           status: 'queued',
+        });
+        return;
+      }
+
+      // Blind Call Signaling: accepts anonymous sockets; carries only opaque SELO-SS* envelopes or AES-GCM video frames (no caller identity/name)
+      if (type === 'relay:call') {
+        const signalType = msg.signalType;
+        if (
+          !isValidPeerId(msg.toPeerId) ||
+          typeof msg.callId !== 'string' ||
+          msg.callId.length < 4 ||
+          msg.callId.length > 80 ||
+          typeof signalType !== 'string' ||
+          !VALID_CALL_SIGNALS.has(signalType)
+        ) {
+          return;
+        }
+
+        let safeSealedPayload: string | undefined;
+        let safeFrameData: string | undefined;
+        if (signalType === 'vcall:frame') {
+          if (
+            typeof msg.frameData !== 'string' ||
+            msg.frameData.length < 32 ||
+            msg.frameData.length > 120_000
+          ) {
+            return;
+          }
+          safeFrameData = msg.frameData;
+        } else {
+          if (
+            typeof msg.sealedPayload !== 'string' ||
+            (!msg.sealedPayload.startsWith('SELO-SS1:') &&
+              !msg.sealedPayload.startsWith('SELO-SS2:')) ||
+            msg.sealedPayload.length > 65_536
+          ) {
+            return;
+          }
+          safeSealedPayload = msg.sealedPayload;
+        }
+
+        const callTargets = Array.from(
+          new Set(
+            [msg.toPeerId, isValidPeerId(msg.fallbackToPeerId) ? msg.fallbackToPeerId : null].filter(
+              (x): x is string => Boolean(x)
+            )
+          )
+        );
+
+        const targetWs =
+          getTargetSocket(msg.toPeerId) ||
+          (isValidPeerId(msg.fallbackToPeerId) ? getTargetSocket(msg.fallbackToPeerId) : null);
+
+        if (signalType === 'vcall:offer' && safeSealedPayload) {
+          if (activeRingingCalls.size >= 500) {
+            const oldestCall = activeRingingCalls.keys().next().value;
+            if (oldestCall) activeRingingCalls.delete(oldestCall);
+          }
+          const deliveredSockets = new WeakSet<WebSocket>();
+          if (targetWs) deliveredSockets.add(targetWs);
+          activeRingingCalls.set(msg.callId, {
+            callId: msg.callId,
+            targets: callTargets,
+            toTargetId: msg.toPeerId,
+            signalType: 'vcall:offer',
+            sealedPayload: safeSealedPayload,
+            timestamp: Date.now(),
+            expiresAt: Date.now() + 28_000,
+            deliveredSockets,
+          });
+        } else if (
+          signalType === 'vcall:answer' ||
+          signalType === 'vcall:relay-fallback' ||
+          signalType === 'vcall:reject' ||
+          signalType === 'vcall:hangup' ||
+          signalType === 'vcall:busy'
+        ) {
+          const existingCall = activeRingingCalls.get(msg.callId);
+          const authedPeerId = socketToPeerId.get(ws);
+          if (
+            existingCall &&
+            (existingCall.targets.includes(msg.toPeerId) ||
+              (authedPeerId &&
+                existingCall.targets.some(
+                  (t) => t === authedPeerId || socketMailboxes.get(ws)?.has(t)
+                )))
+          ) {
+            activeRingingCalls.delete(msg.callId);
+          }
+        }
+
+        if (!targetWs) {
+          if (signalType === 'vcall:offer') {
+            triggerBlindPush(msg.toPeerId);
+            if (isValidPeerId(msg.fallbackToPeerId) && msg.fallbackToPeerId !== msg.toPeerId) {
+              triggerBlindPush(msg.fallbackToPeerId);
+            }
+            if (!hasBackgroundWakeCapableTarget(callTargets)) {
+              activeRingingCalls.delete(msg.callId);
+              sendJson(ws, {
+                type: 'relay:call',
+                callId: msg.callId,
+                signalType: 'vcall:hangup',
+                serverOffline: true,
+                timestamp: Date.now(),
+              });
+            }
+          }
+          return;
+        }
+
+        if (signalType === 'vcall:frame' && targetWs.bufferedAmount > MAX_VCALL_FRAME_RELAY_BUFFERED_BYTES) {
+          // Drop stale video frames so live video stays crisp and chat stays responsive
+          return;
+        }
+
+        sendJson(targetWs, {
+          type: 'relay:call',
+          callId: msg.callId,
+          toTargetId: msg.toPeerId,
+          signalType,
+          ...(safeSealedPayload ? { sealedPayload: safeSealedPayload } : {}),
+          ...(safeFrameData ? { frameData: safeFrameData } : {}),
+          timestamp: Date.now(),
         });
         return;
       }
@@ -4937,147 +5061,6 @@ async function startServer() {
           }
         );
         return;
-      }
-
-      if (type === 'relay:call') {
-        const signalType = msg.signalType;
-        if (
-          !isValidPeerId(msg.toPeerId) ||
-          typeof msg.callId !== 'string' ||
-          msg.callId.length < 4 ||
-          msg.callId.length > 80 ||
-          typeof signalType !== 'string' ||
-          !VALID_CALL_SIGNALS.has(signalType)
-        ) {
-          return;
-        }
-
-        let safeSdp: string | undefined;
-        if (signalType === 'call:offer' || signalType === 'call:answer') {
-          if (typeof msg.sdp !== 'string' || msg.sdp.length === 0 || msg.sdp.length > 32768) {
-            return;
-          }
-          safeSdp = msg.sdp;
-        }
-
-        let safeCandidate:
-          | { candidate: string; sdpMid: string | null; sdpMLineIndex: number | null }
-          | undefined;
-        if (signalType === 'call:ice') {
-          if (!msg.candidate || typeof msg.candidate !== 'object') return;
-          const candObj = msg.candidate as Record<string, unknown>;
-          if (typeof candObj.candidate !== 'string' || candObj.candidate.length > 2048) return;
-          safeCandidate = {
-            candidate: candObj.candidate,
-            sdpMid: typeof candObj.sdpMid === 'string' ? candObj.sdpMid.slice(0, 64) : null,
-            sdpMLineIndex:
-              typeof candObj.sdpMLineIndex === 'number' && Number.isInteger(candObj.sdpMLineIndex)
-                ? candObj.sdpMLineIndex
-                : null,
-          };
-        }
-
-        let safeAudioData: string | undefined;
-        if (signalType === 'call:audio') {
-          if (
-            typeof msg.audioData !== 'string' ||
-            msg.audioData.length < 16 ||
-            msg.audioData.length > 16384
-          ) {
-            return;
-          }
-          safeAudioData = msg.audioData;
-        }
-
-        const effectiveFromPeerId =
-          typeof msg.fromAliasId === 'string' && socketMailboxes.get(ws)?.has(msg.fromAliasId)
-            ? msg.fromAliasId
-            : sender.peerId;
-
-        const callTargets = Array.from(
-          new Set(
-            [msg.toPeerId, isValidPeerId(msg.fallbackToPeerId) ? msg.fallbackToPeerId : null].filter(
-              (x): x is string => Boolean(x)
-            )
-          )
-        );
-
-        const targetWs =
-          getTargetSocket(msg.toPeerId) ||
-          (isValidPeerId(msg.fallbackToPeerId) ? getTargetSocket(msg.fallbackToPeerId) : null);
-
-        if (signalType === 'call:offer' && safeSdp) {
-          if (activeRingingCalls.size >= 500) {
-            const oldestCall = activeRingingCalls.keys().next().value;
-            if (oldestCall) activeRingingCalls.delete(oldestCall);
-          }
-          const deliveredSockets = new WeakSet<WebSocket>();
-          if (targetWs) deliveredSockets.add(targetWs);
-          activeRingingCalls.set(msg.callId, {
-            callId: msg.callId,
-            targets: callTargets,
-            fromPeerId: effectiveFromPeerId,
-            fromName: sender.displayName,
-            sdp: safeSdp,
-            timestamp: Date.now(),
-            expiresAt: Date.now() + 28_000,
-            deliveredSockets,
-          });
-        } else if (
-          signalType === 'call:answer' ||
-          signalType === 'call:reject' ||
-          signalType === 'call:hangup' ||
-          signalType === 'call:busy'
-        ) {
-          const existingCall = activeRingingCalls.get(msg.callId);
-          if (
-            existingCall &&
-            (existingCall.fromPeerId === sender.peerId ||
-              existingCall.fromPeerId === effectiveFromPeerId ||
-              existingCall.targets.some((t) => t === sender.peerId || socketMailboxes.get(ws)?.has(t)))
-          ) {
-            activeRingingCalls.delete(msg.callId);
-          }
-        }
-
-        if (!targetWs) {
-          if (signalType === 'call:offer') {
-            triggerBlindPush(msg.toPeerId);
-            if (isValidPeerId(msg.fallbackToPeerId) && msg.fallbackToPeerId !== msg.toPeerId) {
-              triggerBlindPush(msg.fallbackToPeerId);
-            }
-            if (!hasBackgroundWakeCapableTarget(callTargets)) {
-              activeRingingCalls.delete(msg.callId);
-              sendJson(ws, {
-                type: 'relay:call',
-                callId: msg.callId,
-                fromPeerId: msg.toPeerId,
-                fromName: '',
-                signalType: 'call:hangup',
-                timestamp: Date.now(),
-              });
-            }
-          }
-          return;
-        }
-
-        if (signalType === 'call:audio' && targetWs.bufferedAmount > MAX_CALL_AUDIO_RELAY_BUFFERED_BYTES) {
-          // Drop stale real-time audio packets instead of building a multi-second TCP backlog
-          return;
-        }
-
-        sendJson(targetWs, {
-          type: 'relay:call',
-          callId: msg.callId,
-          fromPeerId: effectiveFromPeerId,
-          fromName: sender.displayName,
-          signalType,
-          ...(safeSdp ? { sdp: safeSdp } : {}),
-          ...(safeCandidate ? { candidate: safeCandidate } : {}),
-          ...(safeAudioData ? { audioData: safeAudioData } : {}),
-          ...(typeof msg.isVideo === 'boolean' ? { isVideo: msg.isVideo } : {}),
-          timestamp: Date.now(),
-        });
       }
     });
 

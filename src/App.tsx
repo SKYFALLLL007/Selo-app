@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   AudioWaveform,
   Bell,
+  Camera,
   Check,
   CheckCheck,
   CheckSquare,
@@ -26,8 +27,6 @@ import {
   MoreVertical,
   PackageCheck,
   Paperclip,
-  Phone,
-  PhoneOff,
   Play,
   Radio,
   RefreshCw,
@@ -42,9 +41,8 @@ import {
   Tv,
   Unlink,
   UserPlus,
-  Waves,
   Video,
-  VideoOff,
+  Waves,
   Wifi,
   WifiOff,
   X,
@@ -67,11 +65,14 @@ import {
   computeSafetyVerification,
   decryptMessageFromContact,
   derivePeerIdAndFingerprint,
-  deriveVoiceCallKey,
   generateDisposableMailboxId,
   generateIdentity,
 } from './lib/crypto';
-import { EncryptedVoiceRelay } from './lib/encryptedVoiceRelay';
+import {
+  acquireSilentVideoStream,
+  deriveSilentVideoCallKey,
+  EncryptedSilentVideoRelay,
+} from './lib/encryptedSilentVideo';
 import { deleteAttachmentBlob, saveAttachmentBlob } from './lib/fileStore';
 import {
   decryptLivePulseEnvelope,
@@ -80,26 +81,18 @@ import {
 } from './lib/livePulseCrypto';
 import { sanitizeFileMetadata } from './lib/metadataSanitizer';
 import {
-  addNativeVoiceCallIceCandidate,
   consumeNativePollTokenInvalid,
   syncNativeRevokedFilterConfig,
   disableBlindPush,
   enableAndSyncBlindPush,
-  endNativeVoiceCall,
   ensureNativeCameraAndAudioPermission,
   getNotificationPermission,
-  handleNativeVoiceCallAnswer,
   hasNativeAndroidNotifications,
   isBlindPushSupported,
   loadBlindPushEnabled,
   resetNativePendingBadge,
-  reassertNativeVoiceCallAudioRouting,
-  setNativeVoiceCallAudioMode,
-  setNativeVoiceCallMuted,
-  setNativeVoiceCallSpeakerphone,
   showSeloNotification,
   syncBlindPushTargets,
-  type NativeVoiceCallEvent,
   type SeloNotificationPermission,
 } from './lib/notifications';
 import {
@@ -239,8 +232,11 @@ import { VaultModal } from './components/VaultModal';
 import { VaultSafeIcon } from './components/VaultSafeIcon';
 import { SeloSentinelModal } from './components/SeloSentinelModal';
 import { SeloMotorDigitalModal } from './components/SeloMotorDigitalModal';
-import { VoiceCallBar, type VoiceCallStatus } from './components/VoiceCallBar';
-import { HoloVideoCallView } from './components/HoloVideoCallView';
+import {
+  SilentVideoCallPanel,
+  type SilentVideoCallStatus,
+} from './components/SilentVideoCallPanel';
+import { FullscreenVideoRecorder } from './components/FullscreenVideoRecorder';
 import { YouTubeWatchPanel, type WatchTogetherState } from './components/YouTubeWatchPanel';
 import { SeloAdvancedKeyboard } from './components/SeloAdvancedKeyboard';
 import { GlobalSeloKeyboardHost } from './components/GlobalSeloKeyboardHost';
@@ -539,24 +535,24 @@ export default function App() {
   const [checkingUpdates, setCheckingUpdates] = useState(false);
   const [updateBannerDismissed, setUpdateBannerDismissed] = useState(false);
 
-  const [callState, setCallState] = useState<{
+  const [isRecordingVideoNote, setIsRecordingVideoNote] = useState(false);
+
+  // Silent Video-Only Call state (NO microphone opened — fixed in top half of chat)
+  const [videoCallState, setVideoCallState] = useState<{
     callId: string;
     peerId: string;
     peerName: string;
-    status: VoiceCallStatus;
+    status: SilentVideoCallStatus;
     startedAt: number | null;
-    isMuted: boolean;
-    isVideo?: boolean;
-    transportMode?: 'p2p' | 'relay';
+    isCameraOn: boolean;
+    isRemoteCameraOn: boolean;
+    facingMode: 'user' | 'environment';
+    transportMode: 'p2p' | 'relay';
+    hasRemoteFrame: boolean;
   } | null>(null);
-  const [localVideoStream, setLocalVideoStream] = useState<MediaStream | null>(null);
-  const [remoteVideoStream, setRemoteVideoStream] = useState<MediaStream | null>(null);
-  const [cameraFacingMode, setCameraFacingMode] = useState<'user' | 'environment'>('user');
-  const [isLocalVideoPaused, setIsLocalVideoPaused] = useState(false);
-  const localVideoStreamRef = useRef<MediaStream | null>(null);
-  const remoteVideoStreamRef = useRef<MediaStream | null>(null);
-  const [callDurationSec, setCallDurationSec] = useState(0);
-  const [isSpeakerOn, setIsSpeakerOn] = useState(false);
+  const [videoCallDurationSec, setVideoCallDurationSec] = useState(0);
+  const [localVideoStreamState, setLocalVideoStreamState] = useState<MediaStream | null>(null);
+  const [remoteVideoStreamState, setRemoteVideoStreamState] = useState<MediaStream | null>(null);
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const [unreadDividerByPeer, setUnreadDividerByPeer] = useState<{
     peerId: string;
@@ -582,6 +578,10 @@ export default function App() {
   const localTypingStopTimerRef = useRef<number | null>(null);
   const lastTypingSentAtRef = useRef<Record<string, number>>({});
   const localTypingActivePeerRef = useRef<string | null>(null);
+  const [recordingAudioPeers, setRecordingAudioPeers] = useState<Record<string, boolean>>({});
+  const recordingAudioClearTimersRef = useRef<Map<string, number>>(new Map());
+  const localRecordingActivePeerRef = useRef<string | null>(null);
+  const localRecordingHeartbeatRef = useRef<number | null>(null);
   const onlinePeersRef = useRef<Record<string, boolean>>({});
   const prevThreadMetaRef = useRef<{
     peerId: string | null;
@@ -605,37 +605,32 @@ export default function App() {
   const recordingChunksRef = useRef<BlobPart[]>([]);
   const recordingTimerRef = useRef<number | null>(null);
 
-  const pcRef = useRef<RTCPeerConnection | null>(null);
-  const localCallStreamRef = useRef<MediaStream | null>(null);
-  const remoteAudioRef = useRef<HTMLAudioElement | null>(null);
-  const pendingIceRef = useRef<RTCIceCandidateInit[]>([]);
-  const voiceRelayRef = useRef<EncryptedVoiceRelay | null>(null);
-  const relayActiveCallIdRef = useRef<string | null>(null);
-  const relayInitPromiseRef = useRef<{ callId: string; promise: Promise<void> } | null>(null);
-  const callAudioCtxRef = useRef<AudioContext | null>(null);
-  const voiceMaskPipelineRef = useRef<VoiceMaskPipeline | null>(null);
   const recVoiceMaskPipelineRef = useRef<VoiceMaskPipeline | null>(null);
-  const p2pFallbackTimerRef = useRef<number | null>(null);
-  const p2pDisconnectTimerRef = useRef<number | null>(null);
-  const p2pQualityTimerRef = useRef<number | null>(null);
   const iceServersCacheRef = useRef<{ expiresAt: number; servers: RTCIceServer[] } | null>(null);
   const getRelayBufferedAmountRef = useRef<() => number>(() => 0);
-  const callMutedRef = useRef<boolean>(false);
-  const acceptingCallIdRef = useRef<string | null>(null);
-  const nativeVoiceCallIdRef = useRef<string | null>(null);
-  const nativeCallRoutingRef = useRef<{
-    callId: string;
-    toTargetId: string;
-    fallbackToTargetId?: string;
-    fromAliasId?: string;
-  } | null>(null);
-  const activeCallRef = useRef<{
+  const isRecordingVideoNoteRef = useRef<boolean>(false);
+  isRecordingVideoNoteRef.current = isRecordingVideoNote;
+
+  // Silent Video-Only Call refs
+  const vcallPcRef = useRef<RTCPeerConnection | null>(null);
+  const vcallLocalStreamRef = useRef<MediaStream | null>(null);
+  const vcallRemoteStreamRef = useRef<MediaStream | null>(null);
+  const vcallPendingIceRef = useRef<RTCIceCandidateInit[]>([]);
+  const vcallRelayRef = useRef<EncryptedSilentVideoRelay | null>(null);
+  const vcallRelayActiveIdRef = useRef<string | null>(null);
+  const vcallRelayInitRef = useRef<{ callId: string; promise: Promise<void> } | null>(null);
+  const vcallRelayKeyRef = useRef<{ callId: string; key: CryptoKey } | null>(null);
+  const vcallRemoteCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const vcallFallbackTimerRef = useRef<number | null>(null);
+  const vcallDisconnectTimerRef = useRef<number | null>(null);
+  const vcallCameraOnRef = useRef<boolean>(true);
+  const vcallFacingRef = useRef<'user' | 'environment'>('user');
+  const activeVideoCallRef = useRef<{
     callId: string;
     peerId: string;
     peerName: string;
-    status: VoiceCallStatus;
+    status: SilentVideoCallStatus;
     remoteOfferSdp?: string;
-    isVideo?: boolean;
   } | null>(null);
   const tactilePlaybackRef = useRef<TactilePlaybackHandle | null>(null);
   const liveAudioPlayerRef = useRef<HTMLAudioElement | null>(null);
@@ -650,46 +645,6 @@ export default function App() {
     applyAppearancePreferences(appearance);
     const nextMask: VoiceMaskPreset = appearance.voiceMask ?? 'off';
     recVoiceMaskPipelineRef.current?.setPreset(nextMask);
-
-    const rawStream = localCallStreamRef.current;
-    if (activeCallRef.current && rawStream) {
-      let nextOutboundStream: MediaStream = rawStream;
-      if (nextMask === 'off') {
-        if (voiceMaskPipelineRef.current) {
-          voiceMaskPipelineRef.current.cleanup();
-          voiceMaskPipelineRef.current = null;
-        }
-        nextOutboundStream = rawStream;
-      } else if (voiceMaskPipelineRef.current) {
-        voiceMaskPipelineRef.current.setPreset(nextMask);
-        nextOutboundStream = voiceMaskPipelineRef.current.maskedStream;
-      } else {
-        try {
-          const audioCtx = ensureUnlockedAudioContext();
-          const pipeline = createVoiceMaskPipeline(rawStream, nextMask, audioCtx);
-          voiceMaskPipelineRef.current = pipeline;
-          nextOutboundStream = pipeline.maskedStream;
-        } catch {
-          voiceMaskPipelineRef.current = null;
-          nextOutboundStream = rawStream;
-        }
-      }
-
-      nextOutboundStream.getAudioTracks().forEach((track) => {
-        track.enabled = !callMutedRef.current;
-      });
-      const nextTrack = nextOutboundStream.getAudioTracks()[0];
-      if (nextTrack && pcRef.current) {
-        pcRef.current.getSenders().forEach((sender) => {
-          if (sender.track?.kind === 'audio') {
-            void sender.replaceTrack(nextTrack).catch(() => {});
-          }
-        });
-      }
-      if (voiceRelayRef.current) {
-        voiceRelayRef.current.replaceInputStream(nextOutboundStream);
-      }
-    }
   }, [appearance]);
 
   useEffect(() => {
@@ -1327,10 +1282,39 @@ export default function App() {
     }
   }, []);
 
+  const setPeerRecordingAudio = useCallback((peerId: string, isRecording: boolean) => {
+    const existingTimer = recordingAudioClearTimersRef.current.get(peerId);
+    if (existingTimer !== undefined) {
+      window.clearTimeout(existingTimer);
+      recordingAudioClearTimersRef.current.delete(peerId);
+    }
+    if (isRecording) {
+      setRecordingAudioPeers((prev) => (prev[peerId] ? prev : { ...prev, [peerId]: true }));
+      const timeoutId = window.setTimeout(() => {
+        recordingAudioClearTimersRef.current.delete(peerId);
+        setRecordingAudioPeers((prev) => {
+          if (!prev[peerId]) return prev;
+          const next = { ...prev };
+          delete next[peerId];
+          return next;
+        });
+      }, 5500);
+      recordingAudioClearTimersRef.current.set(peerId, timeoutId);
+    } else {
+      setRecordingAudioPeers((prev) => {
+        if (!prev[peerId]) return prev;
+        const next = { ...prev };
+        delete next[peerId];
+        return next;
+      });
+    }
+  }, []);
+
   const appendMessageIdempotent = useCallback((msg: ChatMessage) => {
     const baseMsg: ChatMessage = msg;
     if (baseMsg.direction === 'incoming') {
       setPeerTyping(baseMsg.contactPeerId, false);
+      setPeerRecordingAudio(baseMsg.contactPeerId, false);
     }
 
     setMessages((prev) => {
@@ -1354,31 +1338,38 @@ export default function App() {
           : c
       )
     );
-  }, [setPeerTyping]);
+  }, [setPeerTyping, setPeerRecordingAudio]);
 
-  const notifyIfNeeded = useCallback((_senderName: string, peerId: string, _body: string) => {
-    if (typeof document === 'undefined') return;
-    const isHidden = document.visibilityState !== 'visible';
-    if (hasNativeAndroidNotifications()) {
-      // On Android APK, never pop an OS notification when the user is already inside the app.
-      if (!isHidden) return;
-      const explicitlyDisabled = localStorage.getItem('selo_blind_push_enabled_v1') === 'false';
-      const permGranted = getNotificationPermission() === 'granted';
-      if (!blindPushEnabledRef.current && (explicitlyDisabled || !permGranted)) return;
-    } else {
-      if (!blindPushEnabledRef.current) return;
-      const recentlyResumed = Date.now() - lastResumeAtRef.current < 3000;
-      if (recentlyResumed) return;
-      const isBackground = isHidden || !document.hasFocus();
-      const isDifferentChat = selectedPeerIdRef.current !== peerId;
-      if (!isBackground && !isDifferentChat) return;
-    }
-    void showSeloNotification({
-      title: 'Selo',
-      body: 'Nova atividade criptografada aguardando.',
-      tag: 'selo-blind-activity',
-    });
-  }, []);
+  const notifyIfNeeded = useCallback(
+    (_senderName: string, peerId: string, _body: string, blindSafeBody?: string) => {
+      if (typeof document === 'undefined') return;
+      const isHidden = document.visibilityState !== 'visible';
+      if (hasNativeAndroidNotifications()) {
+        // On Android APK, never pop an OS notification when the user is already inside the app.
+        if (!isHidden) return;
+        const explicitlyDisabled = localStorage.getItem('selo_blind_push_enabled_v1') === 'false';
+        const permGranted = getNotificationPermission() === 'granted';
+        if (!blindPushEnabledRef.current && (explicitlyDisabled || !permGranted)) return;
+      } else {
+        if (!blindPushEnabledRef.current) return;
+        const recentlyResumed = Date.now() - lastResumeAtRef.current < 3000;
+        if (recentlyResumed) return;
+        const isBackground = isHidden || !document.hasFocus();
+        const isDifferentChat = selectedPeerIdRef.current !== peerId;
+        if (!isBackground && !isDifferentChat) return;
+      }
+      const safeBody =
+        blindSafeBody === 'Chamada de vídeo criptografada no Selochat'
+          ? blindSafeBody
+          : 'Nova atividade criptografada aguardando.';
+      void showSeloNotification({
+        title: 'Selo',
+        body: safeBody,
+        tag: blindSafeBody ? 'selo-blind-video-call' : 'selo-blind-activity',
+      });
+    },
+    []
+  );
 
   const handleIncomingRelayMessage = useCallback(
     async (incoming: IncomingRelayMessage, matchedContactOverride?: Contact) => {
@@ -2044,6 +2035,9 @@ export default function App() {
               await saveAttachmentBlob(incoming.id, blob);
               const isAudio = decoded.meta.mimeType.toLowerCase().startsWith('audio/');
               const isVideo = isSafeVideoAttachment(decoded.meta.mimeType, decoded.meta.name);
+              const isVideoNote =
+                isVideo &&
+                (Boolean(decoded.meta.isVideoNote) || /^selo-videonote-/i.test(decoded.meta.name));
               const isViewOnce = Boolean(decoded.meta.viewOnce);
               appendMessageIdempotent({
                 id: incoming.id,
@@ -2052,11 +2046,15 @@ export default function App() {
                 plaintext: isViewOnce
                   ? isAudio
                     ? 'Áudio de visualização única recebido'
+                    : isVideoNote
+                    ? 'Vídeo circular de visualização única recebido'
                     : isVideo
                     ? 'Vídeo de visualização única recebido'
                     : 'Foto de visualização única recebida'
                   : isAudio
                   ? 'Mensagem de áudio recebida'
+                  : isVideoNote
+                  ? 'Vídeo circular recebido'
                   : isVideo
                   ? `Vídeo: ${decoded.meta.name}`
                   : `Arquivo: ${decoded.meta.name}`,
@@ -2068,6 +2066,7 @@ export default function App() {
                 isViewed: false,
                 attachment: {
                   ...decoded.meta,
+                  ...(isVideoNote ? { isVideoNote: true } : {}),
                   viewOnce: isViewOnce,
                   isViewed: false,
                 },
@@ -2083,6 +2082,8 @@ export default function App() {
                     : 'Enviou uma foto de visualização única (1x)'
                   : isAudio
                   ? 'Enviou uma mensagem de áudio'
+                  : isVideoNote
+                  ? 'Enviou um vídeo circular'
                   : isVideo
                   ? 'Enviou um vídeo cifrado'
                   : `Arquivo cifrado recebido: ${decoded.meta.name}`
@@ -2102,6 +2103,9 @@ export default function App() {
               }
               const isAudio = decoded.meta.mimeType.toLowerCase().startsWith('audio/');
               const isVideo = isSafeVideoAttachment(decoded.meta.mimeType, decoded.meta.name);
+              const isVideoNote =
+                isVideo &&
+                (Boolean(decoded.meta.isVideoNote) || /^selo-videonote-/i.test(decoded.meta.name));
               const isViewOnce = Boolean(decoded.meta.viewOnce);
               try {
                 const decryptedBytes = await downloadAndDecryptAttachment(decoded.pointer);
@@ -2116,11 +2120,15 @@ export default function App() {
                   plaintext: isViewOnce
                     ? isAudio
                       ? 'Áudio de visualização única recebido'
+                      : isVideoNote
+                      ? 'Vídeo circular de visualização única recebido'
                       : isVideo
                       ? 'Vídeo de visualização única recebido'
                       : 'Foto de visualização única recebida'
                     : isAudio
                     ? 'Mensagem de áudio recebida'
+                    : isVideoNote
+                    ? 'Vídeo circular recebido'
                     : isVideo
                     ? `Vídeo: ${decoded.meta.name}`
                     : `Arquivo: ${decoded.meta.name}`,
@@ -2132,6 +2140,7 @@ export default function App() {
                   isViewed: false,
                   attachment: {
                     ...decoded.meta,
+                    ...(isVideoNote ? { isVideoNote: true } : {}),
                     size: decryptedBytes.length,
                     viewOnce: isViewOnce,
                     isViewed: false,
@@ -2148,6 +2157,8 @@ export default function App() {
                       : 'Enviou uma foto de visualização única (1x)'
                     : isAudio
                     ? 'Enviou uma mensagem de áudio'
+                    : isVideoNote
+                    ? 'Enviou um vídeo circular'
                     : isVideo
                     ? 'Enviou um vídeo cifrado'
                     : `Arquivo cifrado recebido: ${decoded.meta.name}`
@@ -2461,389 +2472,78 @@ export default function App() {
       callId: string;
       toPeerId: string;
       fallbackToPeerId?: string;
-      fromAliasId?: string;
       signalType: IncomingCallSignal['signalType'];
+      sealedPayload?: string;
+      frameData?: string;
+    }) => boolean
+  >(() => false);
+  const vcallSignalQueueRef = useRef<Promise<boolean>>(Promise.resolve(true));
+
+  const sendSealedVideoSignal = useCallback(
+    async (params: {
+      contact: Contact;
+      callId: string;
+      signalType: Exclude<IncomingCallSignal['signalType'], 'vcall:frame'>;
       sdp?: string;
+      mode?: 'relay' | 'p2p';
       candidate?: {
         candidate: string;
         sdpMid: string | null;
         sdpMLineIndex: number | null;
       };
-      audioData?: string;
-      isVideo?: boolean;
-    }) => boolean
-  >(() => false);
+      camOn?: boolean;
+    }): Promise<boolean> => {
+      const execute = async (): Promise<boolean> => {
+        const myId = identityRef.current;
+        if (!myId) return false;
+        const routingTarget = params.contact.theirAliasId || params.contact.peerId;
+        const fallbackTarget =
+          routingTarget !== params.contact.peerId ? params.contact.peerId : undefined;
+        const senderIdentity = params.contact.myLocalIdentity || myId;
 
-  const clearP2pTimers = useCallback(() => {
-    if (p2pFallbackTimerRef.current !== null) {
-      window.clearTimeout(p2pFallbackTimerRef.current);
-      p2pFallbackTimerRef.current = null;
-    }
-    if (p2pDisconnectTimerRef.current !== null) {
-      window.clearTimeout(p2pDisconnectTimerRef.current);
-      p2pDisconnectTimerRef.current = null;
-    }
-    if (p2pQualityTimerRef.current !== null) {
-      window.clearInterval(p2pQualityTimerRef.current);
-      p2pQualityTimerRef.current = null;
-    }
-  }, []);
+        const sealedPayload = await sealMessageForRecipient({
+          recipientPublicKeyJwk: params.contact.publicKeyJwk,
+          recipientPqPublicKeyB64: params.contact.pqPublicKeyB64,
+          recipientRoutingId: routingTarget,
+          senderPeerId: senderIdentity.peerId,
+          senderPublicKeyJwk: senderIdentity.publicKeyJwk,
+          senderPqPublicKeyB64: senderIdentity.pqPublicKeyB64,
+          senderName: 'Selo',
+          innerId: params.callId,
+          iv: 'vcall1',
+          ciphertext: JSON.stringify({
+            kind: 'vcall',
+            callId: params.callId,
+            signalType: params.signalType,
+            ...(params.mode ? { mode: params.mode } : {}),
+            ...(params.sdp ? { sdp: params.sdp } : {}),
+            ...(params.candidate ? { candidate: params.candidate } : {}),
+            ...(typeof params.camOn === 'boolean' ? { camOn: params.camOn } : {}),
+          }),
+          timestamp: Date.now(),
+        });
 
-  const ensureUnlockedAudioContext = useCallback((): AudioContext => {
-    const AudioCtxCtor =
-      window.AudioContext ||
-      (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-    if (!callAudioCtxRef.current || callAudioCtxRef.current.state === 'closed') {
-      try {
-        callAudioCtxRef.current = new AudioCtxCtor({ latencyHint: 'interactive' });
-      } catch {
-        callAudioCtxRef.current = new AudioCtxCtor();
+        return sendCallSignalRef.current({
+          callId: params.callId,
+          toPeerId: routingTarget,
+          fallbackToPeerId: fallbackTarget,
+          signalType: params.signalType,
+          sealedPayload,
+        });
+      };
+
+      // Urgent call control signals bypass the ICE queue so offers, answers, relay start, and hangups transmit immediately
+      if (params.signalType !== 'vcall:ice') {
+        return execute();
       }
-    }
-    if (callAudioCtxRef.current.state === 'suspended') {
-      void callAudioCtxRef.current.resume().catch(() => {});
-    }
-    return callAudioCtxRef.current;
-  }, []);
-
-  const acquireCleanVoiceStream = useCallback(async (): Promise<MediaStream> => {
-    const richConstraints = {
-      echoCancellation: true,
-      noiseSuppression: true,
-      autoGainControl: true,
-      channelCount: 1,
-      sampleRate: { ideal: 48000 },
-      advanced: [
-        {
-          googEchoCancellation: true,
-          googEchoCancellation2: true,
-          googDAEchoCancellation: true,
-          googNoiseSuppression: true,
-          googNoiseSuppression2: true,
-          googHighpassFilter: true,
-          googTypingNoiseDetection: true,
-        } as unknown as MediaTrackConstraintSet,
-      ],
-    } satisfies MediaTrackConstraints;
-
-    try {
-      return await navigator.mediaDevices.getUserMedia({ audio: richConstraints });
-    } catch {
-      return await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
-          channelCount: 1,
-        },
-      });
-    }
-  }, []);
-
-  const closePeerConnectionSafely = useCallback(() => {
-    if (pcRef.current) {
-      pcRef.current.onicecandidate = null;
-      pcRef.current.ontrack = null;
-      pcRef.current.onconnectionstatechange = null;
-      pcRef.current.oniceconnectionstatechange = null;
-      pcRef.current.close();
-      pcRef.current = null;
-    }
-    if (remoteAudioRef.current) {
-      remoteAudioRef.current.srcObject = null;
-    }
-  }, []);
-
-  const cleanupVoiceCall = useCallback(() => {
-    clearP2pTimers();
-    acceptingCallIdRef.current = null;
-    relayActiveCallIdRef.current = null;
-    relayInitPromiseRef.current = null;
-    if (nativeVoiceCallIdRef.current) {
-      endNativeVoiceCall(nativeVoiceCallIdRef.current);
-      nativeVoiceCallIdRef.current = null;
-    }
-    nativeCallRoutingRef.current = null;
-    callMutedRef.current = false;
-    setIsSpeakerOn(false);
-    setNativeVoiceCallAudioMode(false);
-
-    if (voiceRelayRef.current) {
-      voiceRelayRef.current.stop();
-      voiceRelayRef.current = null;
-    }
-    if (voiceMaskPipelineRef.current) {
-      voiceMaskPipelineRef.current.cleanup();
-      voiceMaskPipelineRef.current = null;
-    }
-    if (callAudioCtxRef.current) {
-      void callAudioCtxRef.current.close().catch(() => {});
-      callAudioCtxRef.current = null;
-    }
-    if (localCallStreamRef.current) {
-      localCallStreamRef.current.getTracks().forEach((track) => track.stop());
-      localCallStreamRef.current = null;
-    }
-    if (localVideoStreamRef.current) {
-      localVideoStreamRef.current.getTracks().forEach((track) => track.stop());
-      localVideoStreamRef.current = null;
-    }
-    remoteVideoStreamRef.current = null;
-    setLocalVideoStream(null);
-    setRemoteVideoStream(null);
-    setIsLocalVideoPaused(false);
-    closePeerConnectionSafely();
-    pendingIceRef.current = [];
-    activeCallRef.current = null;
-    setCallState(null);
-    setCallDurationSec(0);
-  }, [clearP2pTimers, closePeerConnectionSafely]);
-
-  const activateRelayFallback = useCallback(
-    async (callId: string, notifyPeer: boolean): Promise<void> => {
-      if (!activeCallRef.current || activeCallRef.current.callId !== callId) return;
-      if (activeCallRef.current.isVideo) return;
-      if (relayActiveCallIdRef.current === callId) {
-        if (relayInitPromiseRef.current?.callId === callId) {
-          await relayInitPromiseRef.current.promise;
-        }
-        return;
-      }
-
-      const wasNativeEngine = nativeVoiceCallIdRef.current === callId;
-      if (wasNativeEngine) {
-        endNativeVoiceCall(callId);
-        nativeVoiceCallIdRef.current = null;
-      }
-      relayActiveCallIdRef.current = callId;
-      clearP2pTimers();
-      closePeerConnectionSafely();
-
-      const initPromise = (async () => {
-        try {
-          if (wasNativeEngine) {
-            await new Promise((resolve) => window.setTimeout(resolve, 150));
-          }
-          const currentIdentity = identityRef.current;
-          const active = activeCallRef.current;
-          if (!currentIdentity || !active || active.callId !== callId) return;
-
-          const contact = contactsRef.current.find((c) => c.peerId === active.peerId);
-          if (!contact) {
-            cleanupVoiceCall();
-            return;
-          }
-
-          let rawStream = localCallStreamRef.current;
-          if (!rawStream) {
-            setNativeVoiceCallAudioMode(true);
-            setIsSpeakerOn(false);
-            rawStream = await acquireCleanVoiceStream();
-            if (!activeCallRef.current || activeCallRef.current.callId !== callId) {
-              rawStream.getTracks().forEach((t) => t.stop());
-              return;
-            }
-            localCallStreamRef.current = rawStream;
-          }
-
-          const currentVoiceMask = appearanceRef.current.voiceMask ?? 'off';
-          const audioCtx = ensureUnlockedAudioContext();
-          let activeStream = rawStream;
-
-          if (currentVoiceMask !== 'off') {
-            if (!voiceMaskPipelineRef.current) {
-              voiceMaskPipelineRef.current = createVoiceMaskPipeline(
-                rawStream,
-                currentVoiceMask,
-                audioCtx
-              );
-            }
-            activeStream = voiceMaskPipelineRef.current.maskedStream;
-          } else {
-            if (voiceMaskPipelineRef.current) {
-              voiceMaskPipelineRef.current.cleanup();
-              voiceMaskPipelineRef.current = null;
-            }
-          }
-
-          activeStream.getAudioTracks().forEach((track) => {
-            track.enabled = !callMutedRef.current;
-          });
-
-          const effIdentity = contact.myLocalIdentity || currentIdentity;
-          const routingTarget = contact.theirAliasId || contact.peerId;
-          const fallbackTarget = routingTarget !== contact.peerId ? contact.peerId : undefined;
-          const fromAlias = contact.myLocalIdentity?.peerId;
-
-          const aesKey = await deriveVoiceCallKey(
-            effIdentity.privateKeyJwk,
-            contact.publicKeyJwk,
-            callId
-          );
-
-          if (!activeCallRef.current || activeCallRef.current.callId !== callId) return;
-
-          if (notifyPeer) {
-            sendCallSignalRef.current({
-              callId,
-              toPeerId: routingTarget,
-              fallbackToPeerId: fallbackTarget,
-              fromAliasId: fromAlias,
-              signalType: 'call:relay-fallback',
-            });
-          }
-
-          if (voiceRelayRef.current) {
-            voiceRelayRef.current.stop();
-          }
-          reassertNativeVoiceCallAudioRouting();
-          voiceRelayRef.current = new EncryptedVoiceRelay({
-            callId,
-            stream: activeStream,
-            aesKey,
-            audioCtx,
-            isMuted: () => callMutedRef.current,
-            getBufferedAmount: () => getRelayBufferedAmountRef.current(),
-            onSendEncryptedFrame: (audioData) => {
-              if (!activeCallRef.current || activeCallRef.current.callId !== callId) return;
-              sendCallSignalRef.current({
-                callId,
-                toPeerId: routingTarget,
-                fallbackToPeerId: fallbackTarget,
-                fromAliasId: fromAlias,
-                signalType: 'call:audio',
-                audioData,
-              });
-            },
-          });
-
-          activeCallRef.current.status = 'connected';
-          setCallState((prev) =>
-            prev && prev.callId === callId
-              ? {
-                  ...prev,
-                  status: 'connected',
-                  startedAt: prev.startedAt ?? Date.now(),
-                  transportMode: 'relay',
-                }
-              : prev
-          );
-        } catch {
-          if (activeCallRef.current?.callId === callId) {
-            cleanupVoiceCall();
-            setComposerError('Não foi possível iniciar o canal de áudio criptografado.');
-          }
-        }
-      })();
-
-      relayInitPromiseRef.current = { callId, promise: initPromise };
-      await initPromise;
+      const next = vcallSignalQueueRef.current
+        .catch(() => false)
+        .then(execute);
+      vcallSignalQueueRef.current = next;
+      return next;
     },
-    [acquireCleanVoiceStream, cleanupVoiceCall, clearP2pTimers, closePeerConnectionSafely, ensureUnlockedAudioContext]
+    []
   );
-
-  const scheduleP2pFallback = useCallback(
-    (callId: string) => {
-      if (p2pFallbackTimerRef.current !== null) {
-        window.clearTimeout(p2pFallbackTimerRef.current);
-      }
-      p2pFallbackTimerRef.current = window.setTimeout(() => {
-        p2pFallbackTimerRef.current = null;
-        if (
-          activeCallRef.current?.callId === callId &&
-          !activeCallRef.current.isVideo &&
-          activeCallRef.current.status !== 'connected' &&
-          relayActiveCallIdRef.current !== callId
-        ) {
-          void activateRelayFallback(callId, true);
-        }
-      }, 9000);
-    },
-    [activateRelayFallback]
-  );
-
-  useEffect(() => {
-    const onNativeCallEvent = (ev: Event) => {
-      const detail = (ev as CustomEvent<NativeVoiceCallEvent>).detail;
-      if (!detail || !detail.callId) return;
-      if (
-        activeCallRef.current?.callId !== detail.callId ||
-        nativeVoiceCallIdRef.current !== detail.callId ||
-        relayActiveCallIdRef.current === detail.callId
-      ) {
-        return;
-      }
-      const routing = nativeCallRoutingRef.current;
-      if (!routing || routing.callId !== detail.callId) return;
-
-      if (detail.type === 'offer') {
-        const ok = sendCallSignalRef.current({
-          callId: detail.callId,
-          toPeerId: routing.toTargetId,
-          fallbackToPeerId: routing.fallbackToTargetId,
-          fromAliasId: routing.fromAliasId,
-          signalType: 'call:offer',
-          sdp: detail.sdp,
-        });
-        if (!ok) {
-          cleanupVoiceCall();
-          setComposerError('Não foi possível sinalizar a chamada. Verifique a Rede Local.');
-        }
-        return;
-      }
-
-      if (detail.type === 'answer') {
-        sendCallSignalRef.current({
-          callId: detail.callId,
-          toPeerId: routing.toTargetId,
-          fallbackToPeerId: routing.fallbackToTargetId,
-          fromAliasId: routing.fromAliasId,
-          signalType: 'call:answer',
-          sdp: detail.sdp,
-        });
-        scheduleP2pFallback(detail.callId);
-        return;
-      }
-
-      if (detail.type === 'ice') {
-        sendCallSignalRef.current({
-          callId: detail.callId,
-          toPeerId: routing.toTargetId,
-          fallbackToPeerId: routing.fallbackToTargetId,
-          fromAliasId: routing.fromAliasId,
-          signalType: 'call:ice',
-          candidate: detail.candidate,
-        });
-        return;
-      }
-
-      if (detail.type === 'connected') {
-        clearP2pTimers();
-        reassertNativeVoiceCallAudioRouting();
-        activeCallRef.current.status = 'connected';
-        setCallState((prev) =>
-          prev && prev.callId === detail.callId
-            ? {
-                ...prev,
-                status: 'connected',
-                startedAt: prev.startedAt ?? Date.now(),
-                transportMode: 'p2p',
-              }
-            : prev
-        );
-        return;
-      }
-
-      if (detail.type === 'failed') {
-        void activateRelayFallback(detail.callId, true);
-      }
-    };
-
-    window.addEventListener('selo:native-call-event', onNativeCallEvent);
-    return () => {
-      window.removeEventListener('selo:native-call-event', onNativeCallEvent);
-    };
-  }, [activateRelayFallback, cleanupVoiceCall, clearP2pTimers, scheduleP2pFallback]);
 
   const fetchCallIceServers = useCallback(async (): Promise<RTCIceServer[]> => {
     const fallbackServers: RTCIceServer[] = [
@@ -2877,126 +2577,255 @@ export default function App() {
     return fallbackServers;
   }, []);
 
-  const createVoicePeerConnection = useCallback(
-    (
-      callId: string,
-      toTargetId: string,
-      stream: MediaStream,
-      fromAliasId?: string,
-      fallbackToTargetId?: string,
-      iceServersOverride?: RTCIceServer[]
-    ) => {
-      const iceServers: RTCIceServer[] =
-        iceServersOverride && iceServersOverride.length > 0
-          ? iceServersOverride
-          : [
-              { urls: 'stun:stun.l.google.com:19302' },
-              { urls: 'stun:stun1.l.google.com:19302' },
-              { urls: 'stun:stun.cloudflare.com:3478' },
-              { urls: 'stun:stun.nextcloud.com:443' },
-            ];
-      const pc = new RTCPeerConnection({
-        iceServers,
-        iceCandidatePoolSize: 4,
-        bundlePolicy: 'max-bundle',
-      });
-      stream.getTracks().forEach((track) => {
-        const sender = pc.addTrack(track, stream);
-        if (track.kind === 'audio') {
-          try {
-            const params = sender.getParameters();
-            if (params.encodings && params.encodings.length > 0) {
-              params.encodings[0].maxBitrate = 26000;
-              void sender.setParameters(params).catch(() => {});
-            }
-          } catch {
-            // Ignore unsupported RTCRtpSender encoding parameters
-          }
+
+
+  const clearVideoCallTimers = useCallback(() => {
+    if (vcallFallbackTimerRef.current !== null) {
+      window.clearTimeout(vcallFallbackTimerRef.current);
+      vcallFallbackTimerRef.current = null;
+    }
+    if (vcallDisconnectTimerRef.current !== null) {
+      window.clearTimeout(vcallDisconnectTimerRef.current);
+      vcallDisconnectTimerRef.current = null;
+    }
+  }, []);
+
+  const closeVideoPeerConnectionSafely = useCallback(() => {
+    const pc = vcallPcRef.current;
+    if (pc) {
+      pc.onicecandidate = null;
+      pc.ontrack = null;
+      pc.onconnectionstatechange = null;
+      pc.oniceconnectionstatechange = null;
+      try {
+        pc.close();
+      } catch {
+        // Ignore close errors
+      }
+      vcallPcRef.current = null;
+    }
+    vcallRemoteStreamRef.current = null;
+    setRemoteVideoStreamState(null);
+  }, []);
+
+  const cleanupVideoCall = useCallback(() => {
+    clearVideoCallTimers();
+    vcallRelayActiveIdRef.current = null;
+    vcallRelayInitRef.current = null;
+    vcallRelayKeyRef.current = null;
+    if (vcallRelayRef.current) {
+      vcallRelayRef.current.stop();
+      vcallRelayRef.current = null;
+    }
+    if (vcallLocalStreamRef.current) {
+      vcallLocalStreamRef.current.getTracks().forEach((t) => {
+        try {
+          t.stop();
+        } catch {
+          // Ignore
         }
       });
+      vcallLocalStreamRef.current = null;
+    }
+    closeVideoPeerConnectionSafely();
+    vcallPendingIceRef.current = [];
+    vcallCameraOnRef.current = true;
+    vcallFacingRef.current = 'user';
+    activeVideoCallRef.current = null;
+    setLocalVideoStreamState(null);
+    setVideoCallState(null);
+    setVideoCallDurationSec(0);
+  }, [clearVideoCallTimers, closeVideoPeerConnectionSafely]);
 
-      const startP2pQualityWatchdog = () => {
-        if (p2pQualityTimerRef.current !== null) {
-          window.clearInterval(p2pQualityTimerRef.current);
+  const handleSetRemoteVideoCanvas = useCallback((canvas: HTMLCanvasElement | null) => {
+    vcallRemoteCanvasRef.current = canvas;
+    if (vcallRelayRef.current) {
+      vcallRelayRef.current.setRemoteCanvas(canvas);
+    }
+  }, []);
+
+  const activateVideoRelayFallback = useCallback(
+    async (callId: string, notifyPeer: boolean): Promise<void> => {
+      if (!activeVideoCallRef.current || activeVideoCallRef.current.callId !== callId) return;
+      if (vcallRelayActiveIdRef.current === callId) {
+        if (vcallRelayInitRef.current?.callId === callId) {
+          await vcallRelayInitRef.current.promise;
         }
-        let lastBytesReceived = -1;
-        let lastPacketsLost = 0;
-        let lastPacketsRecv = 0;
-        let stallTicks = 0;
-        let highLossTicks = 0;
-        const connectedAt = Date.now();
+        return;
+      }
 
-        p2pQualityTimerRef.current = window.setInterval(async () => {
-          if (
-            relayActiveCallIdRef.current === callId ||
-            activeCallRef.current?.callId !== callId ||
-            pcRef.current !== pc
-          ) {
-            if (p2pQualityTimerRef.current !== null) {
-              window.clearInterval(p2pQualityTimerRef.current);
-              p2pQualityTimerRef.current = null;
-            }
+      vcallRelayActiveIdRef.current = callId;
+      clearVideoCallTimers();
+      closeVideoPeerConnectionSafely();
+
+      const initPromise = (async () => {
+        try {
+          const currentIdentity = identityRef.current;
+          const active = activeVideoCallRef.current;
+          if (!currentIdentity || !active || active.callId !== callId) return;
+          const contact = contactsRef.current.find((c) => c.peerId === active.peerId);
+          if (!contact) {
+            cleanupVideoCall();
             return;
           }
-          if (connectionStateRef.current !== 'connected') return;
 
-          try {
-            const stats = await pc.getStats();
-            let currentBytes = -1;
-            let currentLost = 0;
-            let currentRecv = 0;
-            stats.forEach((report) => {
-              if (report.type === 'inbound-rtp' && report.kind === 'audio') {
-                currentBytes = typeof report.bytesReceived === 'number' ? report.bytesReceived : currentBytes;
-                currentLost = typeof report.packetsLost === 'number' ? report.packetsLost : currentLost;
-                currentRecv = typeof report.packetsReceived === 'number' ? report.packetsReceived : currentRecv;
-              }
-            });
-
-            if (currentBytes >= 0) {
-              if (lastBytesReceived >= 0 && Date.now() - connectedAt > 3500) {
-                const deltaBytes = currentBytes - lastBytesReceived;
-                if (deltaBytes < 60) {
-                  stallTicks++;
-                } else {
-                  stallTicks = 0;
-                }
-
-                const deltaLost = Math.max(0, currentLost - lastPacketsLost);
-                const deltaRecv = Math.max(0, currentRecv - lastPacketsRecv);
-                const totalDelta = deltaLost + deltaRecv;
-                if (totalDelta >= 20 && deltaLost / totalDelta > 0.22) {
-                  highLossTicks++;
-                } else {
-                  highLossTicks = 0;
-                }
-
-                if (
-                  (stallTicks >= 2 || highLossTicks >= 2) &&
-                  !activeCallRef.current?.isVideo
-                ) {
-                  // Seamless automatic failover to ADPCM encrypted relay when P2P chokes at distance
-                  void activateRelayFallback(callId, true);
-                  return;
-                }
-              }
-              lastBytesReceived = currentBytes;
-              lastPacketsLost = currentLost;
-              lastPacketsRecv = currentRecv;
+          let localStream = vcallLocalStreamRef.current;
+          const hasLiveVideo =
+            localStream?.getVideoTracks().some((t) => t.readyState === 'live') ?? false;
+          if (!localStream || !hasLiveVideo) {
+            const fresh = await acquireSilentVideoStream(vcallFacingRef.current);
+            if (!activeVideoCallRef.current || activeVideoCallRef.current.callId !== callId) {
+              fresh.getTracks().forEach((t) => t.stop());
+              return;
             }
-          } catch {
-            // Ignore getStats error
+            localStream = fresh;
+            vcallLocalStreamRef.current = fresh;
+            setLocalVideoStreamState(fresh);
           }
-        }, 2000);
-      };
 
-      const markP2pConnected = () => {
-        if (relayActiveCallIdRef.current === callId) return;
-        if (activeCallRef.current?.callId !== callId) return;
-        clearP2pTimers();
-        reassertNativeVoiceCallAudioRouting();
-        activeCallRef.current.status = 'connected';
-        setCallState((prev) =>
+          const effIdentity = contact.myLocalIdentity || currentIdentity;
+          const routingTarget = contact.theirAliasId || contact.peerId;
+          const fallbackTarget = routingTarget !== contact.peerId ? contact.peerId : undefined;
+
+          if (notifyPeer) {
+            void sendSealedVideoSignal({
+              contact,
+              callId,
+              signalType: 'vcall:relay-fallback',
+            });
+          }
+
+          let aesKey: CryptoKey;
+          if (vcallRelayKeyRef.current?.callId === callId) {
+            aesKey = vcallRelayKeyRef.current.key;
+          } else {
+            aesKey = await deriveSilentVideoCallKey(
+              effIdentity.privateKeyJwk,
+              contact.publicKeyJwk,
+              callId
+            );
+            vcallRelayKeyRef.current = { callId, key: aesKey };
+          }
+          if (!activeVideoCallRef.current || activeVideoCallRef.current.callId !== callId) return;
+
+          if (vcallRelayRef.current) {
+            vcallRelayRef.current.stop();
+          }
+          const relay = new EncryptedSilentVideoRelay({
+            callId,
+            stream: localStream,
+            aesKey,
+            isCameraOn: () => vcallCameraOnRef.current,
+            isMirrored: () => vcallFacingRef.current === 'user',
+            getBufferedAmount: () => getRelayBufferedAmountRef.current(),
+            onSendEncryptedFrame: (frameData) => {
+              if (!activeVideoCallRef.current || activeVideoCallRef.current.callId !== callId) return;
+              sendCallSignalRef.current({
+                callId,
+                toPeerId: routingTarget,
+                fallbackToPeerId: fallbackTarget,
+                signalType: 'vcall:frame',
+                frameData,
+              });
+            },
+            onFirstRemoteFrame: () => {
+              setVideoCallState((prev) =>
+                prev && prev.callId === callId ? { ...prev, hasRemoteFrame: true } : prev
+              );
+            },
+          });
+          relay.setRemoteCanvas(vcallRemoteCanvasRef.current);
+          vcallRelayRef.current = relay;
+
+          activeVideoCallRef.current.status = 'connected';
+          setVideoCallState((prev) =>
+            prev && prev.callId === callId
+              ? {
+                  ...prev,
+                  status: 'connected',
+                  startedAt: prev.startedAt ?? Date.now(),
+                  transportMode: 'relay',
+                }
+              : prev
+          );
+        } catch {
+          if (activeVideoCallRef.current?.callId === callId) {
+            cleanupVideoCall();
+            setComposerError('Não foi possível abrir o vídeo cifrado sem áudio.');
+          }
+        }
+      })();
+
+      vcallRelayInitRef.current = { callId, promise: initPromise };
+      await initPromise;
+    },
+    [cleanupVideoCall, clearVideoCallTimers, closeVideoPeerConnectionSafely, sendSealedVideoSignal]
+  );
+
+  const scheduleVideoP2pFallback = useCallback(
+    (callId: string, delayMs = 1800) => {
+      if (vcallFallbackTimerRef.current !== null) {
+        window.clearTimeout(vcallFallbackTimerRef.current);
+      }
+      vcallFallbackTimerRef.current = window.setTimeout(() => {
+        vcallFallbackTimerRef.current = null;
+        if (
+          activeVideoCallRef.current?.callId === callId &&
+          activeVideoCallRef.current.status !== 'connected' &&
+          vcallRelayActiveIdRef.current !== callId
+        ) {
+          void activateVideoRelayFallback(callId, true);
+        }
+      }, delayMs);
+    },
+    [activateVideoRelayFallback]
+  );
+
+  const createSilentVideoPeerConnection = useCallback(
+    (
+      callId: string,
+      targetContact: Contact,
+      localStream: MediaStream,
+      iceServers?: RTCIceServer[]
+    ): RTCPeerConnection => {
+      closeVideoPeerConnectionSafely();
+      const pc = new RTCPeerConnection({
+        iceServers:
+          iceServers && iceServers.length > 0
+            ? iceServers
+            : [
+                { urls: 'stun:stun.l.google.com:19302' },
+                { urls: 'stun:stun1.l.google.com:19302' },
+                { urls: 'stun:stun.cloudflare.com:3478' },
+                { urls: 'stun:stun.nextcloud.com:443' },
+              ],
+        iceCandidatePoolSize: 2,
+      });
+
+      const videoTracks = localStream.getVideoTracks();
+      for (const track of videoTracks) {
+        const sender = pc.addTrack(track, localStream);
+        try {
+          const params = sender.getParameters();
+          if (!params.encodings || params.encodings.length === 0) {
+            params.encodings = [{}];
+          }
+          params.encodings[0].maxBitrate = 950_000;
+          params.encodings[0].maxFramerate = 30;
+          (params as { degradationPreference?: string }).degradationPreference = 'maintain-framerate';
+          void sender.setParameters(params).catch(() => {});
+        } catch {
+          // Ignore sender tuning errors on older WebViews
+        }
+      }
+
+      const markConnected = () => {
+        if (vcallRelayActiveIdRef.current === callId || activeVideoCallRef.current?.callId !== callId) {
+          return;
+        }
+        clearVideoCallTimers();
+        activeVideoCallRef.current.status = 'connected';
+        setVideoCallState((prev) =>
           prev && prev.callId === callId
             ? {
                 ...prev,
@@ -3006,42 +2835,34 @@ export default function App() {
               }
             : prev
         );
-        startP2pQualityWatchdog();
       };
 
       const scheduleDisconnectFallback = () => {
-        if (p2pDisconnectTimerRef.current !== null) return;
-        p2pDisconnectTimerRef.current = window.setTimeout(() => {
-          p2pDisconnectTimerRef.current = null;
+        if (vcallDisconnectTimerRef.current !== null || vcallRelayActiveIdRef.current === callId) return;
+        vcallDisconnectTimerRef.current = window.setTimeout(() => {
+          vcallDisconnectTimerRef.current = null;
           if (
-            activeCallRef.current?.callId === callId &&
-            relayActiveCallIdRef.current !== callId &&
-            pcRef.current === pc &&
+            activeVideoCallRef.current?.callId === callId &&
+            vcallRelayActiveIdRef.current !== callId &&
             pc.connectionState !== 'connected' &&
             pc.iceConnectionState !== 'connected' &&
             pc.iceConnectionState !== 'completed'
           ) {
-            if (activeCallRef.current.isVideo) {
-              try {
-                pc.restartIce?.();
-              } catch {
-                // Ignore unsupported restartIce
-              }
-            } else {
-              void activateRelayFallback(callId, true);
-            }
+            void activateVideoRelayFallback(callId, true);
           }
         }, 1600);
       };
 
       pc.onicecandidate = (ev) => {
-        if (ev.candidate && activeCallRef.current?.callId === callId && relayActiveCallIdRef.current !== callId) {
-          sendCallSignalRef.current({
+        if (
+          ev.candidate &&
+          activeVideoCallRef.current?.callId === callId &&
+          vcallRelayActiveIdRef.current !== callId
+        ) {
+          void sendSealedVideoSignal({
+            contact: targetContact,
             callId,
-            toPeerId: toTargetId,
-            fallbackToPeerId: fallbackToTargetId,
-            fromAliasId,
-            signalType: 'call:ice',
+            signalType: 'vcall:ice',
             candidate: {
               candidate: ev.candidate.candidate,
               sdpMid: ev.candidate.sdpMid,
@@ -3052,35 +2873,21 @@ export default function App() {
       };
 
       pc.ontrack = (ev) => {
-        if (relayActiveCallIdRef.current === callId) return;
-        reassertNativeVoiceCallAudioRouting();
+        if (vcallRelayActiveIdRef.current === callId) return;
         if (ev.track.kind === 'video') {
-          const videoOnlyStream = new MediaStream([ev.track]);
-          remoteVideoStreamRef.current = videoOnlyStream;
-          setRemoteVideoStream(videoOnlyStream);
+          const remoteStream = new MediaStream([ev.track]);
+          vcallRemoteStreamRef.current = remoteStream;
+          setRemoteVideoStreamState(remoteStream);
           ev.track.onunmute = () => {
-            if (activeCallRef.current?.callId !== callId) return;
-            const refreshed = new MediaStream([ev.track]);
-            remoteVideoStreamRef.current = refreshed;
-            setRemoteVideoStream(refreshed);
-            markP2pConnected();
+            if (activeVideoCallRef.current?.callId !== callId) return;
+            markConnected();
           };
-          if (!ev.track.muted) {
-            markP2pConnected();
-          }
-        } else {
-          const audioEl = remoteAudioRef.current;
-          if (audioEl) {
-            audioEl.muted = false;
-            audioEl.volume = 1.0;
-            audioEl.srcObject = new MediaStream([ev.track]);
-            void audioEl.play().catch(() => {});
-          }
+          markConnected();
         }
       };
 
       pc.onconnectionstatechange = () => {
-        if (relayActiveCallIdRef.current === callId || activeCallRef.current?.callId !== callId) {
+        if (vcallRelayActiveIdRef.current === callId || activeVideoCallRef.current?.callId !== callId) {
           return;
         }
         if (
@@ -3088,198 +2895,313 @@ export default function App() {
           pc.iceConnectionState === 'connected' ||
           pc.iceConnectionState === 'completed'
         ) {
-          markP2pConnected();
+          markConnected();
         } else if (pc.connectionState === 'failed' || pc.iceConnectionState === 'failed') {
-          if (activeCallRef.current.isVideo) {
-            try {
-              pc.restartIce?.();
-            } catch {
-              // Ignore unsupported restartIce
-            }
-          } else {
-            void activateRelayFallback(callId, true);
-          }
+          void activateVideoRelayFallback(callId, true);
         } else if (pc.connectionState === 'disconnected' || pc.iceConnectionState === 'disconnected') {
           scheduleDisconnectFallback();
         }
       };
 
       pc.oniceconnectionstatechange = () => {
-        if (relayActiveCallIdRef.current === callId || activeCallRef.current?.callId !== callId) {
+        if (vcallRelayActiveIdRef.current === callId || activeVideoCallRef.current?.callId !== callId) {
           return;
         }
         if (pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed') {
-          markP2pConnected();
+          markConnected();
         } else if (pc.iceConnectionState === 'failed') {
-          if (activeCallRef.current.isVideo) {
-            try {
-              pc.restartIce?.();
-            } catch {
-              // Ignore unsupported restartIce
-            }
-          } else {
-            void activateRelayFallback(callId, true);
-          }
+          void activateVideoRelayFallback(callId, true);
         } else if (pc.iceConnectionState === 'disconnected') {
           scheduleDisconnectFallback();
         }
       };
 
-      pcRef.current = pc;
+      vcallPcRef.current = pc;
       return pc;
     },
-    [activateRelayFallback, clearP2pTimers]
+    [activateVideoRelayFallback, clearVideoCallTimers, closeVideoPeerConnectionSafely, sendSealedVideoSignal]
   );
 
   const handleIncomingCallSignal = useCallback(
     async (sig: IncomingCallSignal) => {
-      if (!sig.callId || !sig.fromPeerId) return;
-      const known = contactsRef.current.find(
-        (c) =>
-          c.peerId === sig.fromPeerId ||
-          c.theirAliasId === sig.fromPeerId ||
-          c.myLocalIdentity?.peerId === sig.fromPeerId
-      );
-      if (!known) return;
+      if (!sig.callId) return;
 
-      if (sig.signalType === 'call:offer') {
-        if (!sig.sdp) return;
-        if (activeCallRef.current) {
-          const busyTarget = known.theirAliasId || known.peerId;
-          sendCallSignalRef.current({
-            callId: sig.callId,
-            toPeerId: busyTarget,
-            fallbackToPeerId: busyTarget !== known.peerId ? known.peerId : undefined,
-            fromAliasId: known.myLocalIdentity?.peerId,
-            signalType: 'call:busy',
+      if (sig.serverOffline && sig.signalType === 'vcall:hangup') {
+        if (
+          activeVideoCallRef.current?.callId === sig.callId &&
+          activeVideoCallRef.current.status === 'outgoing'
+        ) {
+          setComposerError('O contato não está conectado no momento para abrir o vídeo.');
+          cleanupVideoCall();
+        }
+        return;
+      }
+
+      if (sig.signalType === 'vcall:frame' && sig.frameData) {
+        if (!activeVideoCallRef.current || activeVideoCallRef.current.callId !== sig.callId) {
+          return;
+        }
+        if (vcallRelayActiveIdRef.current !== sig.callId || !vcallRelayRef.current) {
+          await activateVideoRelayFallback(sig.callId, false);
+        }
+        if (activeVideoCallRef.current?.callId === sig.callId && vcallRelayRef.current) {
+          vcallRelayRef.current.pushRemoteEncryptedFrame(sig.frameData);
+        }
+        return;
+      }
+
+      const myId = identityRef.current;
+      if (!myId || !sig.sealedPayload) return;
+
+      const routingCandidates: Array<{
+        identity: UserIdentity;
+        routingId: string;
+        matchedContact?: Contact;
+      }> = [];
+      const activeCall = activeVideoCallRef.current;
+      if (activeCall && activeCall.callId === sig.callId) {
+        const activeContactMatch = contactsRef.current.find((c) => c.peerId === activeCall.peerId);
+        if (activeContactMatch) {
+          const preferredRid =
+            sig.toTargetId ||
+            activeContactMatch.myAliasId ||
+            activeContactMatch.myLocalIdentity?.peerId ||
+            myId.peerId;
+          routingCandidates.push({
+            identity: activeContactMatch.myLocalIdentity || myId,
+            routingId: preferredRid,
+            matchedContact: activeContactMatch,
+          });
+        }
+      }
+      if (sig.toTargetId) {
+        for (const c of contactsRef.current) {
+          if (c.myAliasId === sig.toTargetId || c.myLocalIdentity?.peerId === sig.toTargetId) {
+            routingCandidates.push({
+              identity: c.myLocalIdentity || myId,
+              routingId: sig.toTargetId,
+              matchedContact: c,
+            });
+          }
+        }
+        routingCandidates.push({ identity: myId, routingId: sig.toTargetId });
+      }
+      for (const c of contactsRef.current) {
+        const rid = c.myAliasId || c.myLocalIdentity?.peerId || myId.peerId;
+        if (rid !== sig.toTargetId) {
+          routingCandidates.push({
+            identity: c.myLocalIdentity || myId,
+            routingId: rid,
+            matchedContact: c,
+          });
+        }
+      }
+      routingCandidates.push({ identity: myId, routingId: myId.peerId });
+
+      let known: Contact | undefined;
+      let resolvedSignalType = sig.signalType;
+      let resolvedSdp = sig.sdp;
+      let resolvedMode: 'relay' | 'p2p' | undefined;
+      let resolvedCandidate = sig.candidate;
+      let resolvedCamOn = sig.camOn;
+      let resolvedCallId = sig.callId;
+      let unsealedOk = false;
+
+      for (const candidate of routingCandidates) {
+        try {
+          const unsealed = await unsealMessageEnvelope({
+            myIdentity: candidate.identity,
+            routingId: candidate.routingId,
+            sealedEnvelope: sig.sealedPayload,
+          });
+          if (revokedPeersRef.current.includes(unsealed.fromPeerId)) {
+            return;
+          }
+          const contactMatch =
+            candidate.matchedContact &&
+            (candidate.matchedContact.peerId === unsealed.fromPeerId ||
+              candidate.matchedContact.theirAliasId === unsealed.fromPeerId)
+              ? candidate.matchedContact
+              : contactsRef.current.find(
+                  (c) =>
+                    c.peerId === unsealed.fromPeerId ||
+                    c.theirAliasId === unsealed.fromPeerId ||
+                    c.myLocalIdentity?.peerId === unsealed.fromPeerId
+                );
+          if (!contactMatch) {
+            return;
+          }
+          const inner = JSON.parse(unsealed.ciphertext) as {
+            kind?: string;
+            callId?: string;
+            signalType?: IncomingCallSignal['signalType'];
+            mode?: 'relay' | 'p2p';
+            sdp?: string;
+            candidate?: IncomingCallSignal['candidate'];
+            camOn?: boolean;
+          };
+          if (inner.kind !== 'vcall' || !inner.callId || !inner.signalType) {
+            return;
+          }
+          known = contactMatch;
+          resolvedCallId = inner.callId;
+          resolvedSignalType = inner.signalType;
+          resolvedMode = inner.mode;
+          resolvedSdp = typeof inner.sdp === 'string' ? inner.sdp : undefined;
+          resolvedCandidate =
+            inner.candidate && typeof inner.candidate === 'object' ? inner.candidate : undefined;
+          resolvedCamOn = typeof inner.camOn === 'boolean' ? inner.camOn : undefined;
+          unsealedOk = true;
+          break;
+        } catch {
+          // Try next candidate identity/routing slot
+        }
+      }
+
+      if (!unsealedOk || !known) return;
+
+      if (resolvedSignalType === 'vcall:offer') {
+        if (!resolvedSdp && resolvedMode !== 'relay') return;
+        if (activeVideoCallRef.current) {
+          void sendSealedVideoSignal({
+            contact: known,
+            callId: resolvedCallId,
+            signalType: 'vcall:busy',
           });
           return;
         }
-
-        pendingIceRef.current = [];
-        callMutedRef.current = false;
-        const isVideoOffer = Boolean(
-          sig.isVideo || (sig.sdp && sig.sdp.includes('m=video') && !sig.sdp.includes('m=video 0'))
-        );
-        activeCallRef.current = {
-          callId: sig.callId,
+        vcallPendingIceRef.current = [];
+        vcallCameraOnRef.current = true;
+        vcallFacingRef.current = 'user';
+        // Pre-derive the AES-256-GCM key while the phone rings so accepting opens video immediately
+        const effIdentity = known.myLocalIdentity || myId;
+        void deriveSilentVideoCallKey(
+          effIdentity.privateKeyJwk,
+          known.publicKeyJwk,
+          resolvedCallId
+        )
+          .then((key) => {
+            if (activeVideoCallRef.current?.callId === resolvedCallId) {
+              vcallRelayKeyRef.current = { callId: resolvedCallId, key };
+            }
+          })
+          .catch(() => {});
+        activeVideoCallRef.current = {
+          callId: resolvedCallId,
           peerId: known.peerId,
           peerName: known.displayName,
           status: 'incoming',
-          remoteOfferSdp: sig.sdp,
-          isVideo: isVideoOffer,
+          remoteOfferSdp: resolvedMode === 'relay' ? undefined : resolvedSdp,
         };
-        setCallState({
-          callId: sig.callId,
+        setVideoCallState({
+          callId: resolvedCallId,
           peerId: known.peerId,
           peerName: known.displayName,
           status: 'incoming',
           startedAt: null,
-          isMuted: false,
-          isVideo: isVideoOffer,
+          isCameraOn: true,
+          isRemoteCameraOn: true,
+          facingMode: 'user',
+          transportMode: 'relay',
+          hasRemoteFrame: false,
         });
-
         notifyIfNeeded(
           known.displayName,
           known.peerId,
-          isVideoOffer
-            ? 'Chamada de vídeo holográfica recebida'
-            : 'Chamada de voz criptografada recebida'
+          'Chamada de vídeo criptografada no Selochat',
+          'Chamada de vídeo criptografada no Selochat'
         );
         return;
       }
 
-      if (!activeCallRef.current || activeCallRef.current.callId !== sig.callId) {
-        return;
-      }
+      if (resolvedSignalType.startsWith('vcall:')) {
+        if (
+          !activeVideoCallRef.current ||
+          activeVideoCallRef.current.callId !== resolvedCallId ||
+          activeVideoCallRef.current.peerId !== known.peerId
+        ) {
+          return;
+        }
 
-      if (sig.signalType === 'call:answer') {
-        if (nativeVoiceCallIdRef.current === sig.callId) {
-          if (!sig.sdp || relayActiveCallIdRef.current === sig.callId) return;
-          handleNativeVoiceCallAnswer(sig.callId, sig.sdp);
-          if (activeCallRef.current?.callId === sig.callId) {
-            activeCallRef.current.status = 'connecting';
-            setCallState((prev) =>
-              prev && prev.callId === sig.callId ? { ...prev, status: 'connecting' } : prev
-            );
-            scheduleP2pFallback(sig.callId);
+        if (resolvedSignalType === 'vcall:answer') {
+          const pc = vcallPcRef.current;
+          if (!pc || !resolvedSdp || vcallRelayActiveIdRef.current === resolvedCallId) return;
+          try {
+            await pc.setRemoteDescription({ type: 'answer', sdp: resolvedSdp });
+            const queued = vcallPendingIceRef.current;
+            vcallPendingIceRef.current = [];
+            for (const candidate of queued) {
+              await pc.addIceCandidate(candidate).catch(() => {});
+            }
+            if (
+              activeVideoCallRef.current?.callId === resolvedCallId &&
+              activeVideoCallRef.current.status !== 'connected' &&
+              vcallRelayActiveIdRef.current !== resolvedCallId
+            ) {
+              activeVideoCallRef.current.status = 'connecting';
+              setVideoCallState((prev) =>
+                prev && prev.callId === resolvedCallId && prev.status !== 'connected'
+                  ? { ...prev, status: 'connecting' }
+                  : prev
+              );
+              scheduleVideoP2pFallback(resolvedCallId);
+            }
+          } catch {
+            void activateVideoRelayFallback(resolvedCallId, true);
           }
           return;
         }
-        const pc = pcRef.current;
-        if (!pc || !sig.sdp || relayActiveCallIdRef.current === sig.callId) return;
-        try {
-          await pc.setRemoteDescription({ type: 'answer', sdp: sig.sdp });
-          const queued = pendingIceRef.current;
-          pendingIceRef.current = [];
-          for (const candidate of queued) {
-            await pc.addIceCandidate(candidate).catch(() => {});
-          }
-          if (
-            activeCallRef.current?.callId === sig.callId &&
-            activeCallRef.current.status !== 'connected' &&
-            relayActiveCallIdRef.current !== sig.callId
-          ) {
-            activeCallRef.current.status = 'connecting';
-            setCallState((prev) =>
-              prev && prev.callId === sig.callId && prev.status !== 'connected'
-                ? { ...prev, status: 'connecting' }
-                : prev
-            );
-            scheduleP2pFallback(sig.callId);
-          }
-        } catch {
-          void activateRelayFallback(sig.callId, true);
-        }
-        return;
-      }
 
-      if (sig.signalType === 'call:ice' && sig.candidate) {
-        if (relayActiveCallIdRef.current === sig.callId) return;
-        if (nativeVoiceCallIdRef.current === sig.callId) {
-          addNativeVoiceCallIceCandidate(sig.callId, sig.candidate);
+        if (resolvedSignalType === 'vcall:ice' && resolvedCandidate) {
+          if (vcallRelayActiveIdRef.current === resolvedCallId) return;
+          const pc = vcallPcRef.current;
+          if (pc && pc.remoteDescription) {
+            await pc.addIceCandidate(resolvedCandidate).catch(() => {});
+          } else {
+            vcallPendingIceRef.current.push(resolvedCandidate);
+          }
           return;
         }
-        const pc = pcRef.current;
-        if (pc && pc.remoteDescription) {
-          await pc.addIceCandidate(sig.candidate).catch(() => {});
-        } else {
-          pendingIceRef.current.push(sig.candidate);
+
+        if (resolvedSignalType === 'vcall:relay-fallback') {
+          await activateVideoRelayFallback(resolvedCallId, false);
+          return;
+        }
+
+        if (resolvedSignalType === 'vcall:cam-state' && typeof resolvedCamOn === 'boolean') {
+          setVideoCallState((prev) =>
+            prev && prev.callId === resolvedCallId
+              ? { ...prev, isRemoteCameraOn: resolvedCamOn as boolean }
+              : prev
+          );
+          return;
+        }
+
+        if (
+          resolvedSignalType === 'vcall:hangup' ||
+          resolvedSignalType === 'vcall:reject' ||
+          resolvedSignalType === 'vcall:busy'
+        ) {
+          if (resolvedSignalType === 'vcall:busy') {
+            setComposerError('O contato já está em outra chamada de vídeo no momento.');
+          } else if (resolvedSignalType === 'vcall:reject') {
+            setComposerError('Chamada de vídeo recusada pelo contato.');
+          } else if (activeVideoCallRef.current.status === 'outgoing') {
+            setComposerError('O contato não está conectado no momento para abrir o vídeo.');
+          }
+          cleanupVideoCall();
         }
         return;
-      }
-
-      if (sig.signalType === 'call:relay-fallback') {
-        await activateRelayFallback(sig.callId, false);
-        return;
-      }
-
-      if (sig.signalType === 'call:audio' && sig.audioData) {
-        if (relayActiveCallIdRef.current !== sig.callId || !voiceRelayRef.current) {
-          await activateRelayFallback(sig.callId, false);
-        }
-        if (activeCallRef.current?.callId === sig.callId && voiceRelayRef.current) {
-          void voiceRelayRef.current.pushRemoteEncryptedFrame(sig.audioData);
-        }
-        return;
-      }
-
-      if (
-        sig.signalType === 'call:hangup' ||
-        sig.signalType === 'call:reject' ||
-        sig.signalType === 'call:busy'
-      ) {
-        if (sig.signalType === 'call:busy') {
-          setComposerError('O contato já está em outra chamada no momento.');
-        } else if (sig.signalType === 'call:reject') {
-          setComposerError('Ligação recusada pelo contato.');
-        } else if (activeCallRef.current.status === 'outgoing') {
-          setComposerError('O contato não está conectado no momento para atender a chamada.');
-        }
-        cleanupVoiceCall();
       }
     },
-    [activateRelayFallback, cleanupVoiceCall, notifyIfNeeded, scheduleP2pFallback]
+    [
+      activateVideoRelayFallback,
+      cleanupVideoCall,
+      fetchCallIceServers,
+      notifyIfNeeded,
+      scheduleVideoP2pFallback,
+      sendSealedVideoSignal,
+    ]
   );
 
   const watchedPeerIds = useMemo(() => {
@@ -3336,8 +3258,8 @@ export default function App() {
   }, [contacts, pendingAliases, identity]);
 
   useEffect(() => {
-    (window as unknown as { __seloActiveVoiceCall?: boolean }).__seloActiveVoiceCall = Boolean(callState);
-  }, [callState]);
+    (window as unknown as { __seloActiveVideoCall?: boolean }).__seloActiveVideoCall = Boolean(videoCallState);
+  }, [videoCallState]);
 
   const autoNotifAttemptedRef = useRef(false);
   const autoNotifInFlightRef = useRef(false);
@@ -3598,6 +3520,12 @@ export default function App() {
             }
             return;
           }
+          if (decoded.kind === 'recording-audio') {
+            if (Math.abs(Date.now() - decoded.sentAt) <= 300_000) {
+              setPeerRecordingAudio(entry.peerId, Boolean(decoded.isRecordingAudio));
+            }
+            return;
+          }
           triggerLiveOverlayFeedback({
             peerName: entry.label || decoded.senderName,
             patternMs: decoded.patternMs,
@@ -3613,7 +3541,7 @@ export default function App() {
         }
       }
     },
-    [setPeerTyping, triggerLiveOverlayFeedback]
+    [setPeerTyping, setPeerRecordingAudio, triggerLiveOverlayFeedback]
   );
 
   const {
@@ -3655,6 +3583,54 @@ export default function App() {
   sendEncryptedMessageRef.current = sendEncryptedMessage;
   sendSealedMessageRef.current = sendSealedMessage;
   sendLivePulseRef.current = sendLivePulse;
+
+  const sendRecordingAudioPacket = useCallback(
+    (peerId: string, isRecording: boolean) => {
+      const myId = identityRef.current;
+      if (!myId || connectionStateRef.current !== 'connected') return;
+      const contact = contactsRef.current.find((c) => c.peerId === peerId);
+      if (!contact || !contact.verified || contact.keyChangeBlocked) return;
+
+      void (async () => {
+        try {
+          const effId = contact.myLocalIdentity || myId;
+          let keyB64 = liveKeysRef.current.find((k) => k.peerId === contact.peerId)?.keyB64;
+          if (!keyB64) {
+            keyB64 = await deriveLivePulseKeyBase64(effId.privateKeyJwk, contact.publicKeyJwk);
+            liveKeysRef.current = [
+              ...liveKeysRef.current.filter((k) => k.peerId !== contact.peerId),
+              { peerId: contact.peerId, label: contact.displayName || 'Contato', keyB64 },
+            ];
+          }
+          const envelope = await encryptLivePulseEnvelope(keyB64, {
+            v: 1,
+            kind: 'recording-audio',
+            isRecordingAudio: isRecording,
+            senderName: myId.displayName,
+            patternMs: [],
+            sentAt: Date.now(),
+          });
+          const routingTarget = contact.theirAliasId || contact.peerId;
+          const fallbackTarget =
+            contact.theirAliasId && contact.theirAliasId !== contact.peerId
+              ? contact.peerId
+              : undefined;
+
+          sendLivePulseRef.current({
+            id: crypto.randomUUID(),
+            toTargetId: routingTarget,
+            ...(fallbackTarget ? { fallbackToTargetId: fallbackTarget } : {}),
+            envelope,
+            timestamp: Date.now(),
+            ephemeral: true,
+          });
+        } catch {
+          // Ignore ephemeral recording-audio encryption failures
+        }
+      })();
+    },
+    []
+  );
 
   const sendTypingPacket = useCallback(
     (peerId: string, isTyping: boolean) => {
@@ -3860,22 +3836,22 @@ export default function App() {
 
   useEffect(() => {
     return () => {
-      cleanupVoiceCall();
+      cleanupVideoCall();
       dismissIncomingTactileOverlay();
     };
-  }, [cleanupVoiceCall, dismissIncomingTactileOverlay]);
+  }, [cleanupVideoCall, dismissIncomingTactileOverlay]);
 
   useEffect(() => {
-    if (!callState || callState.status !== 'connected' || !callState.startedAt) {
-      setCallDurationSec(0);
+    if (!videoCallState || videoCallState.status !== 'connected' || !videoCallState.startedAt) {
+      setVideoCallDurationSec(0);
       return;
     }
-    const startedAt = callState.startedAt;
+    const startedAt = videoCallState.startedAt;
     const timer = window.setInterval(() => {
-      setCallDurationSec(Math.floor((Date.now() - startedAt) / 1000));
+      setVideoCallDurationSec(Math.floor((Date.now() - startedAt) / 1000));
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [callState]);
+  }, [videoCallState]);
 
   useEffect(() => {
     const handleVisibilityChange = () => {
@@ -3887,7 +3863,12 @@ export default function App() {
         const hiddenAt = hiddenAtRef.current;
         hiddenAtRef.current = null;
         if (!hiddenAt) return;
-        if (activeCallRef.current || isRecordingAudioRef.current) return;
+        if (
+          activeVideoCallRef.current ||
+          isRecordingAudioRef.current ||
+          isRecordingVideoNoteRef.current
+        )
+          return;
         const elapsed = Date.now() - hiddenAt;
         const threshold = cfg.autoLockMinutes === 0 ? 1500 : cfg.autoLockMinutes * 60_000;
         if (elapsed >= threshold) {
@@ -4711,6 +4692,16 @@ export default function App() {
     setSending(true);
     setDraftText('');
     setKeyboardCursorPos(0);
+    if (activeVideoCallRef.current) {
+      setShowInAppKeyboard(false);
+      composerTextareaRef.current?.blur();
+      if (
+        document.activeElement instanceof HTMLInputElement ||
+        document.activeElement instanceof HTMLTextAreaElement
+      ) {
+        document.activeElement.blur();
+      }
+    }
     try {
       await withPeerLock(activeContact.peerId, async () => {
         const latestContact =
@@ -4863,15 +4854,19 @@ export default function App() {
     setShowSearchKeyboard(false);
   }, []);
 
-  const handleSendFileAttachment = async (file: File, forceViewOnce?: boolean) => {
-    if (!identity || !activeContact || sending) return;
+  const handleSendFileAttachment = async (
+    file: File,
+    forceViewOnce?: boolean,
+    isVideoNote?: boolean
+  ): Promise<boolean> => {
+    if (!identity || !activeContact || sending) return false;
     if (!activeContact.verified) {
       setComposerError('Toque em "Verificar" para liberar o envio de arquivos, vídeos e áudios.');
-      return;
+      return false;
     }
     if (file.size > MAX_ATTACHMENT_BYTES) {
       setComposerError('Arquivo grande demais. O limite máximo é 100 MB.');
-      return;
+      return false;
     }
 
     const sandboxCheck = seloThreatDefense.inspectFileInSandbox(
@@ -4882,7 +4877,7 @@ export default function App() {
     );
     if (!sandboxCheck.isSafe) {
       setComposerError(sandboxCheck.details);
-      return;
+      return false;
     }
 
     setComposerError('');
@@ -4897,14 +4892,19 @@ export default function App() {
 
       if (cleanFile.size > MAX_ATTACHMENT_BYTES) {
         setComposerError('Arquivo grande demais após limpeza de metadados (máx. 100 MB).');
-        return;
+        return false;
       }
 
       const safeName = sanitizeFileName(cleanFile.name);
       const mimeType = cleanFile.type || 'application/octet-stream';
       const isAudio = mimeType.toLowerCase().startsWith('audio/');
       const isVideo = isSafeVideoAttachment(mimeType, safeName);
-      const useEncryptedRelay = cleanFile.size > MAX_INLINE_ATTACHMENT_BYTES;
+      const isCircleVideoNote = Boolean(isVideoNote && isVideo);
+      const inlineLimitBytes =
+        isVideo && isRelayServerAvailable() && composerMode === 'local-network'
+          ? 256 * 1024
+          : MAX_INLINE_ATTACHMENT_BYTES;
+      const useEncryptedRelay = cleanFile.size > inlineLimitBytes;
 
       let wireBytes: Uint8Array;
       if (useEncryptedRelay) {
@@ -4920,6 +4920,7 @@ export default function App() {
               size: cleanFile.size,
               viewOnce: isViewOnce,
               metadataStripped: sanitized.stripped,
+              ...(isCircleVideoNote ? { isVideoNote: true } : {}),
             },
             pointer
           )
@@ -4934,6 +4935,7 @@ export default function App() {
               size: rawBytes.length,
               viewOnce: isViewOnce,
               metadataStripped: sanitized.stripped,
+              ...(isCircleVideoNote ? { isVideoNote: true } : {}),
             },
             rawBytes
           )
@@ -4962,11 +4964,15 @@ export default function App() {
           plaintext: isViewOnce
             ? isAudio
               ? 'Áudio de visualização única enviado'
+              : isCircleVideoNote
+              ? 'Vídeo circular de visualização única enviado'
               : isVideo
               ? 'Vídeo de visualização única enviado'
               : 'Foto de visualização única enviada'
             : isAudio
             ? 'Mensagem de áudio enviada'
+            : isCircleVideoNote
+            ? 'Vídeo circular enviado'
             : isVideo
             ? `Vídeo: ${safeName}`
             : `Arquivo: ${safeName}`,
@@ -4983,14 +4989,17 @@ export default function App() {
             viewOnce: isViewOnce,
             isViewed: false,
             metadataStripped: sanitized.stripped,
+            ...(isCircleVideoNote ? { isVideoNote: true } : {}),
           },
         });
       });
       if (isViewOnce) {
         setViewOnceDraft(false);
       }
+      return true;
     } catch (err) {
       setComposerError(err instanceof Error ? err.message : 'Falha ao cifrar e enviar arquivo.');
+      return false;
     } finally {
       setUploadProgress(null);
       setSending(false);
@@ -5601,6 +5610,15 @@ export default function App() {
       window.clearInterval(recordingTimerRef.current);
       recordingTimerRef.current = null;
     }
+    if (localRecordingHeartbeatRef.current !== null) {
+      window.clearInterval(localRecordingHeartbeatRef.current);
+      localRecordingHeartbeatRef.current = null;
+    }
+    const prevRecPeer = localRecordingActivePeerRef.current;
+    if (prevRecPeer) {
+      localRecordingActivePeerRef.current = null;
+      sendRecordingAudioPacket(prevRecPeer, false);
+    }
     if (recVoiceMaskPipelineRef.current) {
       recVoiceMaskPipelineRef.current.cleanup();
       recVoiceMaskPipelineRef.current = null;
@@ -5613,7 +5631,7 @@ export default function App() {
     recordingChunksRef.current = [];
     setIsRecordingAudio(false);
     setRecordingSeconds(0);
-  }, []);
+  }, [sendRecordingAudioPacket]);
 
   useEffect(() => {
     return () => {
@@ -5635,7 +5653,10 @@ export default function App() {
       }
       cleanupAudioRecorder();
     }
-  }, [isRecordingAudio, composerMode, selectedPeerId, cleanupAudioRecorder]);
+    if (isRecordingVideoNote && (composerMode !== 'local-network' || !selectedPeerId)) {
+      setIsRecordingVideoNote(false);
+    }
+  }, [isRecordingAudio, isRecordingVideoNote, composerMode, selectedPeerId, cleanupAudioRecorder]);
 
   const handleStartRecordingAudio = async () => {
     if (isRecordingAudio || sending) return;
@@ -5690,6 +5711,20 @@ export default function App() {
       recorder.start(250);
       setIsRecordingAudio(true);
       setRecordingSeconds(0);
+      const targetRecPeer = selectedPeerIdRef.current;
+      if (targetRecPeer) {
+        localRecordingActivePeerRef.current = targetRecPeer;
+        sendRecordingAudioPacket(targetRecPeer, true);
+        if (localRecordingHeartbeatRef.current !== null) {
+          window.clearInterval(localRecordingHeartbeatRef.current);
+        }
+        localRecordingHeartbeatRef.current = window.setInterval(() => {
+          const activeRecPeer = localRecordingActivePeerRef.current;
+          if (activeRecPeer) {
+            sendRecordingAudioPacket(activeRecPeer, true);
+          }
+        }, 2500);
+      }
       recordingTimerRef.current = window.setInterval(() => {
         setRecordingSeconds((prev) => prev + 1);
       }, 1000);
@@ -5914,29 +5949,6 @@ export default function App() {
     }
   };
 
-
-
-  const optimizeAudioSdp = (sdp?: string): string => {
-    if (!sdp) return '';
-    return sdp.replace(/(a=fmtp:\d+ .*)/g, (match) => {
-      if (match.toLowerCase().includes('opus')) {
-        let res = match;
-        if (!res.includes('usedtx=')) res += ';usedtx=1';
-        if (!res.includes('useinbandfec=')) res += ';useinbandfec=1';
-        if (!res.includes('stereo=')) res += ';stereo=0;sprop-stereo=0';
-        if (!res.includes('cbr=')) res += ';cbr=0';
-        if (!res.includes('maxplaybackrate=')) res += ';maxplaybackrate=16000';
-        if (!res.includes('maxaveragebitrate=')) {
-          res += ';maxaveragebitrate=24000';
-        } else {
-          res = res.replace(/maxaveragebitrate=\d+/i, 'maxaveragebitrate=24000');
-        }
-        return res;
-      }
-      return match;
-    });
-  };
-
   const handleSendTactilePulse = async (payload: TactilePulseSendPayload): Promise<boolean> => {
     if (!identity || sendingTactile) return false;
     if (connectionState !== 'connected') {
@@ -6017,548 +6029,284 @@ export default function App() {
       .join(', ')}${matched.length > 3 ? '...' : ''})`;
   }, [selectedPeerIdsForPulse, activeContact, contacts]);
 
-  const handleStartVoiceCall = async (targetContactOverride?: Contact) => {
+  const handleStartSilentVideoCall = async (targetContactOverride?: Contact) => {
     const targetContact = targetContactOverride || activeContact;
-    if (!identity || !targetContact || activeCallRef.current) return;
+    if (!identity || !targetContact || activeVideoCallRef.current) return;
     if (connectionState !== 'connected') {
-      setComposerError('Conecte-se à Rede Local para fazer ligação de voz criptografada.');
+      setComposerError('Conecte-se à Rede Local para abrir a chamada de vídeo.');
       return;
     }
-
     if (!navigator.mediaDevices?.getUserMedia || typeof RTCPeerConnection === 'undefined') {
-      setComposerError('Seu navegador não suporta ligações de voz WebRTC.');
+      setComposerError('Seu navegador não suporta chamada de vídeo ao vivo.');
       return;
     }
 
+    setShowInAppKeyboard(false);
+    composerTextareaRef.current?.blur();
     setComposerError('');
-    void remoteAudioRef.current?.play().catch(() => {});
+    const callId = crypto.randomUUID();
+    const targetPeerId = targetContact.peerId;
+    const targetName = targetContact.displayName;
+    const effIdentity = targetContact.myLocalIdentity || identity;
+
+    // Show calling UI immediately while camera opens and key derives in parallel
+    activeVideoCallRef.current = {
+      callId,
+      peerId: targetPeerId,
+      peerName: targetName,
+      status: 'outgoing',
+    };
+    setVideoCallState({
+      callId,
+      peerId: targetPeerId,
+      peerName: targetName,
+      status: 'outgoing',
+      startedAt: null,
+      isCameraOn: true,
+      isRemoteCameraOn: true,
+      facingMode: 'user',
+      transportMode: 'relay',
+      hasRemoteFrame: false,
+    });
 
     try {
-
-      // Ativa MODE_IN_COMMUNICATION e fone de ouvido antes de abrir o microfone para o AEC de hardware acoplar corretamente
-      setNativeVoiceCallAudioMode(true);
-      setIsSpeakerOn(false);
-      const [rawStream, iceServers] = await Promise.all([
-        acquireCleanVoiceStream(),
-        fetchCallIceServers(),
-      ]);
-      if (activeCallRef.current) {
-        rawStream.getTracks().forEach((track) => track.stop());
-        setNativeVoiceCallAudioMode(false);
+      const granted = await ensureNativeCameraAndAudioPermission();
+      if (!granted && isNativeCapacitorRuntime()) {
+        cleanupVideoCall();
+        setComposerError('Permita o acesso à câmera nas configurações do aplicativo.');
         return;
       }
-      reassertNativeVoiceCallAudioRouting();
 
-      localCallStreamRef.current = rawStream;
-      pendingIceRef.current = [];
-      callMutedRef.current = false;
-
-      const currentVoiceMask = appearanceRef.current.voiceMask ?? 'off';
-      let maskedStream = rawStream;
-      if (currentVoiceMask !== 'off') {
-        const audioCtx = ensureUnlockedAudioContext();
-        try {
-          const maskPipeline = createVoiceMaskPipeline(
-            rawStream,
-            currentVoiceMask,
-            audioCtx
-          );
-          voiceMaskPipelineRef.current = maskPipeline;
-          maskedStream = maskPipeline.maskedStream;
-        } catch {
-          voiceMaskPipelineRef.current = null;
-          maskedStream = rawStream;
-        }
-      } else {
-        voiceMaskPipelineRef.current = null;
+      const [stream, aesKey, ok] = await Promise.all([
+        acquireSilentVideoStream('user'),
+        deriveSilentVideoCallKey(effIdentity.privateKeyJwk, targetContact.publicKeyJwk, callId),
+        sendSealedVideoSignal({
+          contact: targetContact,
+          callId,
+          signalType: 'vcall:offer',
+          mode: 'relay',
+        }),
+      ]);
+      if (activeVideoCallRef.current?.callId !== callId) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
       }
-
-      const callId = crypto.randomUUID();
-      const targetPeerId = targetContact.peerId;
-      const targetRoutingId = targetContact.theirAliasId || targetContact.peerId;
-      const fallbackRoutingId = targetRoutingId !== targetPeerId ? targetPeerId : undefined;
-      const fromAlias = targetContact.myLocalIdentity?.peerId;
-      const targetName = targetContact.displayName;
-      activeCallRef.current = {
-        callId,
-        peerId: targetPeerId,
-        peerName: targetName,
-        status: 'outgoing',
-      };
-      setCallState({
-        callId,
-        peerId: targetPeerId,
-        peerName: targetName,
-        status: 'outgoing',
-        startedAt: null,
-        isMuted: false,
-      });
-
-      const pc = createVoicePeerConnection(
-        callId,
-        targetRoutingId,
-        maskedStream,
-        fromAlias,
-        fallbackRoutingId,
-        iceServers
-      );
-      const offer = await pc.createOffer();
-      if (activeCallRef.current?.callId !== callId) return;
-      const optimizedOfferSdp = optimizeAudioSdp(offer.sdp);
-      await pc.setLocalDescription({ type: 'offer', sdp: optimizedOfferSdp });
-      if (activeCallRef.current?.callId !== callId) return;
-
-      const ok = sendCallSignalRef.current({
-        callId,
-        toPeerId: targetRoutingId,
-        fallbackToPeerId: fallbackRoutingId,
-        fromAliasId: fromAlias,
-        signalType: 'call:offer',
-        sdp: optimizedOfferSdp,
-      });
       if (!ok) {
-        cleanupVoiceCall();
-        setComposerError('Não foi possível sinalizar a chamada. Verifique a Rede Local.');
+        stream.getTracks().forEach((t) => t.stop());
+        cleanupVideoCall();
+        setComposerError('Não foi possível iniciar a chamada de vídeo. Verifique a conexão.');
+        return;
       }
+
+      vcallRelayKeyRef.current = { callId, key: aesKey };
+      vcallLocalStreamRef.current = stream;
+      vcallPendingIceRef.current = [];
+      vcallCameraOnRef.current = true;
+      vcallFacingRef.current = 'user';
+      setLocalVideoStreamState(stream);
     } catch {
-      cleanupVoiceCall();
-      setComposerError('Permita o uso do microfone para fazer ligações de voz.');
+      cleanupVideoCall();
+      setComposerError('Permita o acesso à câmera para iniciar a chamada de vídeo sem áudio.');
     }
   };
 
-  const handleAcceptVoiceCall = async () => {
-    const active = activeCallRef.current;
-    if (!active || active.status !== 'incoming' || !active.remoteOfferSdp) return;
-    if (acceptingCallIdRef.current === active.callId) return;
-
-    if (!navigator.mediaDevices?.getUserMedia || typeof RTCPeerConnection === 'undefined') {
-      cleanupVoiceCall();
-      setComposerError('Seu navegador não suporta ligações de voz WebRTC.');
+  const handleAcceptSilentVideoCall = async () => {
+    const active = activeVideoCallRef.current;
+    if (!active || active.status !== 'incoming') return;
+    const contact = contactsRef.current.find((c) => c.peerId === active.peerId);
+    if (!contact) {
+      cleanupVideoCall();
       return;
     }
 
-    const contact = contactsRef.current.find((c) => c.peerId === active.peerId);
-    const targetRoutingId = contact?.theirAliasId || active.peerId;
-    const fallbackRoutingId = targetRoutingId !== active.peerId ? active.peerId : undefined;
-    const fromAlias = contact?.myLocalIdentity?.peerId;
-
-    acceptingCallIdRef.current = active.callId;
+    // Open that contact's conversation immediately so the fixed top-half video sits above their chat
+    setSelectedPeerId(contact.peerId);
+    setActiveView('chats');
+    setComposerMode('local-network');
+    setShowInAppKeyboard(false);
+    composerTextareaRef.current?.blur();
     setComposerError('');
-    void remoteAudioRef.current?.play().catch(() => {});
+
+    const callId = active.callId;
+    active.status = 'connecting';
+    setVideoCallState((prev) =>
+      prev && prev.callId === callId
+        ? { ...prev, status: 'connecting', transportMode: 'relay' }
+        : prev
+    );
 
     try {
-
-      setNativeVoiceCallAudioMode(true);
-      setIsSpeakerOn(false);
-      const [rawStream, iceServers] = await Promise.all([
-        acquireCleanVoiceStream(),
-        fetchCallIceServers(),
-      ]);
-      if (activeCallRef.current?.callId !== active.callId) {
-        rawStream.getTracks().forEach((track) => track.stop());
-        setNativeVoiceCallAudioMode(false);
+      const granted = await ensureNativeCameraAndAudioPermission();
+      if (!granted && isNativeCapacitorRuntime()) {
+        setComposerError('Permita o acesso à câmera nas configurações do aplicativo.');
+        handleRejectSilentVideoCall();
         return;
       }
-      reassertNativeVoiceCallAudioRouting();
 
-      localCallStreamRef.current = rawStream;
-      callMutedRef.current = false;
-      const currentVoiceMask = appearanceRef.current.voiceMask ?? 'off';
-      let maskedStream = rawStream;
-      if (currentVoiceMask !== 'off') {
-        const audioCtx = ensureUnlockedAudioContext();
-        try {
-          const maskPipeline = createVoiceMaskPipeline(
-            rawStream,
-            currentVoiceMask,
-            audioCtx
-          );
-          voiceMaskPipelineRef.current = maskPipeline;
-          maskedStream = maskPipeline.maskedStream;
-        } catch {
-          voiceMaskPipelineRef.current = null;
-          maskedStream = rawStream;
-        }
-      } else {
-        voiceMaskPipelineRef.current = null;
-      }
+      const myId = identityRef.current;
+      const effIdentity = contact.myLocalIdentity || myId;
+      const keyPromise =
+        vcallRelayKeyRef.current?.callId === callId
+          ? Promise.resolve(vcallRelayKeyRef.current.key)
+          : effIdentity
+          ? deriveSilentVideoCallKey(effIdentity.privateKeyJwk, contact.publicKeyJwk, callId)
+          : Promise.reject(new Error('Identidade indisponível.'));
 
-      active.status = 'connecting';
-      setCallState((prev) =>
-        prev && prev.callId === active.callId ? { ...prev, status: 'connecting' } : prev
-      );
-
-      const pc = createVoicePeerConnection(
-        active.callId,
-        targetRoutingId,
-        maskedStream,
-        fromAlias,
-        fallbackRoutingId,
-        iceServers
-      );
-      await pc.setRemoteDescription({ type: 'offer', sdp: active.remoteOfferSdp });
-      if (activeCallRef.current?.callId !== active.callId) return;
-
-      const queued = pendingIceRef.current;
-      pendingIceRef.current = [];
-      for (const candidate of queued) {
-        await pc.addIceCandidate(candidate).catch(() => {});
-      }
-
-      const answer = await pc.createAnswer();
-      if (activeCallRef.current?.callId !== active.callId) return;
-      const optimizedAnswerSdp = optimizeAudioSdp(answer.sdp);
-      await pc.setLocalDescription({ type: 'answer', sdp: optimizedAnswerSdp });
-      if (activeCallRef.current?.callId !== active.callId) return;
-
-      sendCallSignalRef.current({
-        callId: active.callId,
-        toPeerId: targetRoutingId,
-        fallbackToPeerId: fallbackRoutingId,
-        fromAliasId: fromAlias,
-        signalType: 'call:answer',
-        sdp: optimizedAnswerSdp,
+      // Notify caller immediately while opening camera & ensuring AES key in parallel
+      void sendSealedVideoSignal({
+        contact,
+        callId,
+        signalType: 'vcall:relay-fallback',
       });
 
-      scheduleP2pFallback(active.callId);
+      const [stream, aesKey] = await Promise.all([
+        acquireSilentVideoStream('user'),
+        keyPromise,
+      ]);
+      if (activeVideoCallRef.current?.callId !== callId) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
+
+      vcallRelayKeyRef.current = { callId, key: aesKey };
+      vcallLocalStreamRef.current = stream;
+      vcallCameraOnRef.current = true;
+      vcallFacingRef.current = 'user';
+      setLocalVideoStreamState(stream);
+
+      // Activate E2EE live silent video relay immediately — zero STUN/ICE delay
+      await activateVideoRelayFallback(callId, false);
     } catch {
-      if (activeCallRef.current?.callId === active.callId) {
-        sendCallSignalRef.current({
-          callId: active.callId,
-          toPeerId: targetRoutingId,
-          fallbackToPeerId: fallbackRoutingId,
-          fromAliasId: fromAlias,
-          signalType: 'call:reject',
-        });
-        cleanupVoiceCall();
-        setComposerError('Permita o acesso ao microfone para atender a chamada.');
-      }
-    } finally {
-      if (acceptingCallIdRef.current === active.callId) {
-        acceptingCallIdRef.current = null;
-      }
+      cleanupVideoCall();
+      setComposerError('Não foi possível abrir a câmera para atender o vídeo.');
     }
   };
 
-  const handleRejectVoiceCall = () => {
-    const active = activeCallRef.current;
+  const handleRejectSilentVideoCall = () => {
+    const active = activeVideoCallRef.current;
     if (!active) return;
     const contact = contactsRef.current.find((c) => c.peerId === active.peerId);
-    const targetRoutingId = contact?.theirAliasId || active.peerId;
-    sendCallSignalRef.current({
-      callId: active.callId,
-      toPeerId: targetRoutingId,
-      fallbackToPeerId: targetRoutingId !== active.peerId ? active.peerId : undefined,
-      fromAliasId: contact?.myLocalIdentity?.peerId,
-      signalType: 'call:reject',
-    });
-    cleanupVoiceCall();
+    if (contact) {
+      void sendSealedVideoSignal({
+        contact,
+        callId: active.callId,
+        signalType: 'vcall:reject',
+      });
+    }
+    cleanupVideoCall();
   };
 
-  const handleHangupVoiceCall = () => {
-    const active = activeCallRef.current;
+  const handleHangupSilentVideoCall = () => {
+    const active = activeVideoCallRef.current;
     if (active) {
       const contact = contactsRef.current.find((c) => c.peerId === active.peerId);
-      const targetRoutingId = contact?.theirAliasId || active.peerId;
-      sendCallSignalRef.current({
-        callId: active.callId,
-        toPeerId: targetRoutingId,
-        fallbackToPeerId: targetRoutingId !== active.peerId ? active.peerId : undefined,
-        fromAliasId: contact?.myLocalIdentity?.peerId,
-        signalType: 'call:hangup',
-      });
+      if (contact) {
+        void sendSealedVideoSignal({
+          contact,
+          callId: active.callId,
+          signalType: 'vcall:hangup',
+        });
+      }
     }
-    cleanupVoiceCall();
+    cleanupVideoCall();
   };
 
-  const handleStartHoloVideoCall = async (targetContactOverride?: Contact) => {
-    const targetContact = targetContactOverride || activeContact;
-    if (!identity || !targetContact || activeCallRef.current) return;
-    if (connectionState !== 'connected') {
-      setComposerError('Conecte-se à Rede Local para fazer chamada de vídeo holográfica.');
-      return;
-    }
-
-    if (!navigator.mediaDevices?.getUserMedia || typeof RTCPeerConnection === 'undefined') {
-      setComposerError('Seu navegador não suporta chamadas de vídeo WebRTC.');
-      return;
-    }
-
-    setComposerError('');
-    void remoteAudioRef.current?.play().catch(() => {});
-
-    try {
-      const permGranted = await ensureNativeCameraAndAudioPermission();
-      if (!permGranted && isNativeCapacitorRuntime()) {
-        setComposerError('Permita o acesso à câmera e microfone nas permissões do aplicativo.');
-        return;
-      }
-
-      setNativeVoiceCallAudioMode(true);
-      setIsSpeakerOn(true);
-      const [rawStream, iceServers] = await Promise.all([
-        navigator.mediaDevices.getUserMedia({
-          audio: {
-            echoCancellation: true,
-            noiseSuppression: true,
-            autoGainControl: true,
-          },
-          video: {
-            facingMode: cameraFacingMode,
-            width: { ideal: 640 },
-            height: { ideal: 480 },
-          },
-        }),
-        fetchCallIceServers(),
-      ]);
-
-      if (activeCallRef.current) {
-        rawStream.getTracks().forEach((track) => track.stop());
-        setNativeVoiceCallAudioMode(false);
-        return;
-      }
-
-      localCallStreamRef.current = rawStream;
-      localVideoStreamRef.current = rawStream;
-      setLocalVideoStream(rawStream);
-      pendingIceRef.current = [];
-      callMutedRef.current = false;
-      setIsLocalVideoPaused(false);
-
-      const callId = crypto.randomUUID();
-      const targetPeerId = targetContact.peerId;
-      const targetRoutingId = targetContact.theirAliasId || targetContact.peerId;
-      const fallbackRoutingId = targetRoutingId !== targetPeerId ? targetPeerId : undefined;
-      const fromAlias = targetContact.myLocalIdentity?.peerId;
-      const targetName = targetContact.displayName;
-
-      activeCallRef.current = {
-        callId,
-        peerId: targetPeerId,
-        peerName: targetName,
-        status: 'outgoing',
-        isVideo: true,
-      };
-      setCallState({
-        callId,
-        peerId: targetPeerId,
-        peerName: targetName,
-        status: 'outgoing',
-        startedAt: null,
-        isMuted: false,
-        isVideo: true,
-      });
-
-      const pc = createVoicePeerConnection(
-        callId,
-        targetRoutingId,
-        rawStream,
-        fromAlias,
-        fallbackRoutingId,
-        iceServers
-      );
-      const offer = await pc.createOffer();
-      if (activeCallRef.current?.callId !== callId) return;
-      await pc.setLocalDescription(offer);
-      if (activeCallRef.current?.callId !== callId) return;
-
-      const ok = sendCallSignalRef.current({
-        callId,
-        toPeerId: targetRoutingId,
-        fallbackToPeerId: fallbackRoutingId,
-        fromAliasId: fromAlias,
-        signalType: 'call:offer',
-        sdp: offer.sdp,
-        isVideo: true,
-      });
-      if (!ok) {
-        cleanupVoiceCall();
-        setComposerError('Não foi possível sinalizar a chamada. Verifique a Rede Local.');
-      }
-    } catch {
-      cleanupVoiceCall();
-      setComposerError('Permita o uso de câmera e microfone para chamada de vídeo.');
-    }
-  };
-
-  const handleAcceptHoloVideoCall = async () => {
-    const active = activeCallRef.current;
-    if (!active || active.status !== 'incoming' || !active.remoteOfferSdp) return;
-    if (acceptingCallIdRef.current === active.callId) return;
-
-    if (!navigator.mediaDevices?.getUserMedia || typeof RTCPeerConnection === 'undefined') {
-      cleanupVoiceCall();
-      setComposerError('Seu navegador não suporta chamadas de vídeo WebRTC.');
-      return;
-    }
-
-    const contact = contactsRef.current.find((c) => c.peerId === active.peerId);
-    const targetRoutingId = contact?.theirAliasId || active.peerId;
-    const fallbackRoutingId = targetRoutingId !== active.peerId ? active.peerId : undefined;
-    const fromAlias = contact?.myLocalIdentity?.peerId;
-
-    acceptingCallIdRef.current = active.callId;
-    setComposerError('');
-    void remoteAudioRef.current?.play().catch(() => {});
-
-    try {
-      const permGranted = await ensureNativeCameraAndAudioPermission();
-      if (!permGranted && isNativeCapacitorRuntime()) {
-        setComposerError('Permita o acesso à câmera e microfone nas permissões do aplicativo.');
-        return;
-      }
-
-      setNativeVoiceCallAudioMode(true);
-      setIsSpeakerOn(true);
-      const [rawStream, iceServers] = await Promise.all([
-        navigator.mediaDevices.getUserMedia({
-          audio: {
-            echoCancellation: true,
-            noiseSuppression: true,
-            autoGainControl: true,
-          },
-          video: {
-            facingMode: cameraFacingMode,
-            width: { ideal: 640 },
-            height: { ideal: 480 },
-          },
-        }),
-        fetchCallIceServers(),
-      ]);
-
-      if (activeCallRef.current?.callId !== active.callId) {
-        rawStream.getTracks().forEach((track) => track.stop());
-        setNativeVoiceCallAudioMode(false);
-        return;
-      }
-
-      localCallStreamRef.current = rawStream;
-      localVideoStreamRef.current = rawStream;
-      setLocalVideoStream(rawStream);
-      callMutedRef.current = false;
-      setIsLocalVideoPaused(false);
-
-      const pc = createVoicePeerConnection(
-        active.callId,
-        targetRoutingId,
-        rawStream,
-        fromAlias,
-        fallbackRoutingId,
-        iceServers
-      );
-      await pc.setRemoteDescription({ type: 'offer', sdp: active.remoteOfferSdp });
-      if (activeCallRef.current?.callId !== active.callId) return;
-
-      while (pendingIceRef.current.length > 0) {
-        const ice = pendingIceRef.current.shift();
-        if (ice) {
-          try {
-            await pc.addIceCandidate(ice);
-          } catch {
-            // ignore early candidate add failure
-          }
-        }
-      }
-
-      const answer = await pc.createAnswer();
-      if (activeCallRef.current?.callId !== active.callId) return;
-      await pc.setLocalDescription(answer);
-      if (activeCallRef.current?.callId !== active.callId) return;
-
-      if (activeCallRef.current && activeCallRef.current.status !== 'connected') {
-        activeCallRef.current.status = 'connecting';
-        setCallState((prev) =>
-          prev && prev.callId === active.callId && prev.status !== 'connected'
-            ? { ...prev, status: 'connecting', isVideo: true }
-            : prev
-        );
-      }
-
-      sendCallSignalRef.current({
-        callId: active.callId,
-        toPeerId: targetRoutingId,
-        fallbackToPeerId: fallbackRoutingId,
-        fromAliasId: fromAlias,
-        signalType: 'call:answer',
-        sdp: answer.sdp,
-        isVideo: true,
-      });
-    } catch {
-      cleanupVoiceCall();
-      setComposerError('Permita o acesso à câmera e microfone para atender a chamada de vídeo.');
-    } finally {
-      acceptingCallIdRef.current = null;
-    }
-  };
-
-  const handleToggleCameraFacing = async () => {
-    const nextMode = cameraFacingMode === 'user' ? 'environment' : 'user';
-    setCameraFacingMode(nextMode);
-    if (!localCallStreamRef.current) return;
-    try {
-      const newStream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: nextMode, width: { ideal: 640 }, height: { ideal: 480 } },
-      });
-      const newTrack = newStream.getVideoTracks()[0];
-      if (!newTrack) return;
-      const oldTrack = localCallStreamRef.current.getVideoTracks()[0];
-      if (oldTrack) {
-        localCallStreamRef.current.removeTrack(oldTrack);
-        oldTrack.stop();
-      }
-      localCallStreamRef.current.addTrack(newTrack);
-      localVideoStreamRef.current = localCallStreamRef.current;
-      setLocalVideoStream(new MediaStream(localCallStreamRef.current.getTracks()));
-
-      if (pcRef.current) {
-        const senders = pcRef.current.getSenders();
-        const videoSender = senders.find((s) => s.track && s.track.kind === 'video');
-        if (videoSender) {
-          void videoSender.replaceTrack(newTrack).catch(() => {});
-        }
-      }
-    } catch {
-      // ignore camera switch error
-    }
-  };
-
-  const handleToggleLocalVideo = () => {
-    if (!localCallStreamRef.current) return;
-    const videoTrack = localCallStreamRef.current.getVideoTracks()[0];
-    if (videoTrack) {
-      videoTrack.enabled = !videoTrack.enabled;
-      setIsLocalVideoPaused(!videoTrack.enabled);
-    }
-  };
-
-  const handleToggleCallMute = () => {
-    const nextMuted = !(callState?.isMuted ?? false);
-    callMutedRef.current = nextMuted;
-    if (nativeVoiceCallIdRef.current) {
-      setNativeVoiceCallMuted(nextMuted);
-    }
-    const stream = localCallStreamRef.current;
+  const handleToggleVideoCamera = () => {
+    const active = activeVideoCallRef.current;
+    if (!active) return;
+    const nextOn = !vcallCameraOnRef.current;
+    vcallCameraOnRef.current = nextOn;
+    const stream = vcallLocalStreamRef.current;
     if (stream) {
-      stream.getAudioTracks().forEach((track) => {
-        track.enabled = !nextMuted;
+      stream.getVideoTracks().forEach((track) => {
+        track.enabled = nextOn;
       });
     }
-    const maskedStream = voiceMaskPipelineRef.current?.maskedStream;
-    if (maskedStream) {
-      maskedStream.getAudioTracks().forEach((track) => {
-        track.enabled = !nextMuted;
+    setVideoCallState((prev) =>
+      prev && prev.callId === active.callId ? { ...prev, isCameraOn: nextOn } : prev
+    );
+    const contact = contactsRef.current.find((c) => c.peerId === active.peerId);
+    if (contact) {
+      void sendSealedVideoSignal({
+        contact,
+        callId: active.callId,
+        signalType: 'vcall:cam-state',
+        camOn: nextOn,
       });
     }
-    setCallState((prev) => (prev ? { ...prev, isMuted: nextMuted } : prev));
   };
 
-  const handleToggleCallSpeaker = () => {
-    setIsSpeakerOn((prev) => {
-      const next = !prev;
-      setNativeVoiceCallSpeakerphone(next);
-      return next;
-    });
+  const handleSwitchVideoCamera = async () => {
+    const active = activeVideoCallRef.current;
+    if (!active || !vcallCameraOnRef.current) return;
+    const prevFacing = vcallFacingRef.current;
+    const nextFacing: 'user' | 'environment' = prevFacing === 'user' ? 'environment' : 'user';
+    const oldStream = vcallLocalStreamRef.current;
+    const oldTrack = oldStream?.getVideoTracks()[0];
+    const oldDeviceId = oldTrack?.getSettings?.().deviceId;
+
+    try {
+      oldStream?.getTracks().forEach((t) => {
+        try {
+          t.stop();
+        } catch {
+          // Ignore
+        }
+      });
+      await new Promise((resolve) => window.setTimeout(resolve, 80));
+      const newStream = await acquireSilentVideoStream(nextFacing, oldDeviceId);
+      if (activeVideoCallRef.current?.callId !== active.callId) {
+        newStream.getTracks().forEach((t) => t.stop());
+        return;
+      }
+      const newTrack = newStream.getVideoTracks()[0];
+      if (!newTrack) {
+        newStream.getTracks().forEach((t) => t.stop());
+        return;
+      }
+      newTrack.enabled = vcallCameraOnRef.current;
+      vcallLocalStreamRef.current = newStream;
+      vcallFacingRef.current = nextFacing;
+      setLocalVideoStreamState(newStream);
+
+      if (vcallPcRef.current) {
+        const sender = vcallPcRef.current.getSenders().find((s) => s.track?.kind === 'video');
+        if (sender) {
+          await sender.replaceTrack(newTrack).catch(() => {});
+        }
+      }
+      if (vcallRelayRef.current) {
+        vcallRelayRef.current.replaceStream(newStream);
+      }
+
+      setVideoCallState((prev) =>
+        prev && prev.callId === active.callId ? { ...prev, facingMode: nextFacing } : prev
+      );
+    } catch {
+      // If switching failed, try restoring previous camera cleanly
+      try {
+        const restored = await acquireSilentVideoStream(prevFacing);
+        if (activeVideoCallRef.current?.callId === active.callId) {
+          vcallLocalStreamRef.current = restored;
+          setLocalVideoStreamState(restored);
+          if (vcallPcRef.current) {
+            const sender = vcallPcRef.current.getSenders().find((s) => s.track?.kind === 'video');
+            const t = restored.getVideoTracks()[0];
+            if (sender && t) await sender.replaceTrack(t).catch(() => {});
+          }
+          if (vcallRelayRef.current) {
+            vcallRelayRef.current.replaceStream(restored);
+          }
+        } else {
+          restored.getTracks().forEach((t) => t.stop());
+        }
+      } catch {
+        // Ignore
+      }
+    }
   };
+
+
 
   const handleClearContactMessages = useCallback(
     (peerId: string, clearBoth?: boolean) => {
@@ -6629,18 +6377,16 @@ export default function App() {
     (peerId: string, revokeSilently: boolean) => {
       const contact = contactsRef.current.find((c) => c.peerId === peerId);
 
-      if (activeCallRef.current?.peerId === peerId) {
+
+      if (activeVideoCallRef.current?.peerId === peerId) {
         if (!revokeSilently && contact) {
-          const targetRoutingId = contact.theirAliasId || peerId;
-          sendCallSignalRef.current({
-            callId: activeCallRef.current.callId,
-            toPeerId: targetRoutingId,
-            fallbackToPeerId: targetRoutingId !== peerId ? peerId : undefined,
-            fromAliasId: contact.myLocalIdentity?.peerId,
-            signalType: 'call:hangup',
+          void sendSealedVideoSignal({
+            contact,
+            callId: activeVideoCallRef.current.callId,
+            signalType: 'vcall:hangup',
           });
         }
-        cleanupVoiceCall();
+        cleanupVideoCall();
       }
 
       const idsToDelete = messagesRef.current
@@ -6707,7 +6453,7 @@ export default function App() {
       }
       setShowChatManageMenu(false);
     },
-    [cleanupVoiceCall, safetyModalPeerId]
+    [cleanupVideoCall, safetyModalPeerId]
   );
 
   const handleDeleteContact = useCallback(
@@ -6726,8 +6472,9 @@ export default function App() {
 
   const handleWipeAll = () => {
     seloSpellEngine.forgetLearnedMemory();
-    cleanupVoiceCall();
+    cleanupVideoCall();
     cleanupAudioRecorder();
+    setIsRecordingVideoNote(false);
     void disableBlindPush();
     clearAutoVaultCredentials();
     setAutoVaultCreds(null);
@@ -6762,8 +6509,9 @@ export default function App() {
 
   const handleDuressUnlock = useCallback(async () => {
     seloSpellEngine.forgetLearnedMemory();
-    cleanupVoiceCall();
+    cleanupVideoCall();
     cleanupAudioRecorder();
+    setIsRecordingVideoNote(false);
     void disableBlindPush();
     clearAutoVaultCredentials();
     setAutoVaultCreds(null);
@@ -6843,44 +6591,35 @@ export default function App() {
     setSelectedPeerId(null);
     setActiveView('chats');
     setIsAppLocked(false);
-  }, [cleanupAudioRecorder, cleanupVoiceCall]);
+  }, [cleanupAudioRecorder, cleanupVideoCall]);
 
   if (isAppLocked && pinConfig?.enabled) {
     return (
       <div className="min-h-dvh flex flex-col">
-        <audio ref={remoteAudioRef} autoPlay playsInline className="sr-only" />
-        {callState && callState.isVideo ? (
-          <HoloVideoCallView
-            peerName={callState.peerName}
-            status={callState.status}
-            durationSec={callDurationSec}
-            isMuted={callState.isMuted}
-            localStream={localVideoStream}
-            remoteStream={remoteVideoStream}
-            cameraFacingMode={cameraFacingMode}
-            onAccept={() => void handleAcceptHoloVideoCall()}
-            onReject={handleRejectVoiceCall}
-            onHangup={handleHangupVoiceCall}
-            onToggleMute={handleToggleCallMute}
-            onToggleCameraFacing={() => void handleToggleCameraFacing()}
-            onToggleLocalVideo={handleToggleLocalVideo}
-            isLocalVideoPaused={isLocalVideoPaused}
+        {videoCallState && videoCallState.status === 'incoming' && (
+          <SilentVideoCallPanel
+            peerName={videoCallState.peerName}
+            status={videoCallState.status}
+            durationSec={videoCallDurationSec}
+            transportMode={videoCallState.transportMode}
+            localStream={localVideoStreamState}
+            remoteStream={remoteVideoStreamState}
+            isCameraOn={videoCallState.isCameraOn}
+            isRemoteCameraOn={videoCallState.isRemoteCameraOn}
+            facingMode={videoCallState.facingMode}
+            hasRemoteFrame={videoCallState.hasRemoteFrame}
+            onRemoteCanvasRef={handleSetRemoteVideoCanvas}
+            onAccept={() => {
+              setIsAppLocked(false);
+              void handleAcceptSilentVideoCall();
+            }}
+            onReject={handleRejectSilentVideoCall}
+            onHangup={handleHangupSilentVideoCall}
+            onToggleCamera={handleToggleVideoCamera}
+            onSwitchCamera={() => void handleSwitchVideoCamera()}
+            compactIncoming
           />
-        ) : callState ? (
-          <VoiceCallBar
-            peerName={callState.peerName}
-            status={callState.status}
-            durationSec={callDurationSec}
-            isMuted={callState.isMuted}
-            isSpeakerOn={isSpeakerOn}
-            transportMode={callState.transportMode}
-            onAccept={() => void handleAcceptVoiceCall()}
-            onReject={handleRejectVoiceCall}
-            onHangup={handleHangupVoiceCall}
-            onToggleMute={handleToggleCallMute}
-            onToggleSpeaker={hasNativeAndroidNotifications() ? handleToggleCallSpeaker : undefined}
-          />
-        ) : null}
+        )}
         <div className="flex-1 min-h-0">
           <PinLockScreen
             onUnlock={() => setIsAppLocked(false)}
@@ -7439,7 +7178,7 @@ export default function App() {
         lockMobileScreenHeight ? 'overflow-x-hidden' : 'h-dvh overflow-hidden'
       } flex flex-col bg-[#F6F7F9] dark:bg-slate-950 text-slate-900 dark:text-slate-100`}
     >
-      <audio ref={remoteAudioRef} autoPlay playsInline className="sr-only" />
+
 
       {/* Top Bar: Strict 3-zone contract (hidden inside mobile contact chat so Selo / Selo Protegido / Ajustes stay on main profile only) */}
       <header
@@ -7598,38 +7337,33 @@ export default function App() {
           </div>
         )}
 
-      {callState && callState.isVideo ? (
-        <HoloVideoCallView
-          peerName={callState.peerName}
-          status={callState.status}
-          durationSec={callDurationSec}
-          isMuted={callState.isMuted}
-          localStream={localVideoStream}
-          remoteStream={remoteVideoStream}
-          cameraFacingMode={cameraFacingMode}
-          onAccept={() => void handleAcceptHoloVideoCall()}
-          onReject={handleRejectVoiceCall}
-          onHangup={handleHangupVoiceCall}
-          onToggleMute={handleToggleCallMute}
-          onToggleCameraFacing={() => void handleToggleCameraFacing()}
-          onToggleLocalVideo={handleToggleLocalVideo}
-          isLocalVideoPaused={isLocalVideoPaused}
-        />
-      ) : callState ? (
-        <VoiceCallBar
-          peerName={callState.peerName}
-          status={callState.status}
-          durationSec={callDurationSec}
-          isMuted={callState.isMuted}
-          isSpeakerOn={isSpeakerOn}
-          transportMode={callState.transportMode}
-          onAccept={() => void handleAcceptVoiceCall()}
-          onReject={handleRejectVoiceCall}
-          onHangup={handleHangupVoiceCall}
-          onToggleMute={handleToggleCallMute}
-          onToggleSpeaker={hasNativeAndroidNotifications() ? handleToggleCallSpeaker : undefined}
-        />
-      ) : null}
+
+
+      {videoCallState &&
+        (videoCallState.status === 'incoming' ||
+          activeContact?.peerId !== videoCallState.peerId ||
+          (activeView !== 'chats' && !showMobileChatOnly)) && (
+          <SilentVideoCallPanel
+            peerName={videoCallState.peerName}
+            status={videoCallState.status}
+            durationSec={videoCallDurationSec}
+            transportMode={videoCallState.transportMode}
+            localStream={localVideoStreamState}
+            remoteStream={remoteVideoStreamState}
+            isCameraOn={videoCallState.isCameraOn}
+            isRemoteCameraOn={videoCallState.isRemoteCameraOn}
+            facingMode={videoCallState.facingMode}
+            hasRemoteFrame={videoCallState.hasRemoteFrame}
+            onRemoteCanvasRef={handleSetRemoteVideoCanvas}
+            onAccept={() => void handleAcceptSilentVideoCall()}
+            onReject={handleRejectSilentVideoCall}
+            onHangup={handleHangupSilentVideoCall}
+            onToggleCamera={handleToggleVideoCamera}
+            onSwitchCamera={() => void handleSwitchVideoCamera()}
+            compactIncoming
+            isRemoteRecordingAudio={Boolean(recordingAudioPeers[videoCallState.peerId])}
+          />
+        )}
 
       {pendingRequests.length > 0 && (activeView !== 'chats' || showMobileChatOnly) && (
         <div className="shrink-0 border-b border-teal-200 dark:border-teal-800 bg-teal-50 dark:bg-teal-950/70 px-3 sm:px-4 py-2 flex items-center justify-between gap-2">
@@ -8058,7 +7792,12 @@ export default function App() {
                         </span>
                       </div>
                       <div className="flex items-center justify-between gap-2 mt-0.5">
-                        {typingPeers[contact.peerId] ? (
+                        {recordingAudioPeers[contact.peerId] ? (
+                          <p className="text-sm font-semibold text-red-600 dark:text-red-400 inline-flex items-center gap-1.5 truncate">
+                            <span className="w-2 h-2 rounded-full bg-red-500 animate-pulse shrink-0" aria-hidden="true" />
+                            <span className="truncate">...gravando áudio</span>
+                          </p>
+                        ) : typingPeers[contact.peerId] ? (
                           <p className="text-sm font-semibold text-emerald-600 dark:text-emerald-400 inline-flex items-center gap-1.5 truncate">
                             <span className="inline-flex items-center gap-0.5 shrink-0" aria-hidden="true">
                               <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-bounce" style={{ animationDelay: '0ms' }} />
@@ -8286,7 +8025,12 @@ export default function App() {
                       {activeContact.displayName}
                     </h2>
                     <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 truncate tabular-nums flex items-center gap-1.5 leading-tight mt-0.5">
-                      {typingPeers[activeContact.peerId] ? (
+                      {recordingAudioPeers[activeContact.peerId] ? (
+                        <span className="inline-flex items-center gap-1.5 font-semibold text-red-600 dark:text-red-400 ml-auto">
+                          <span className="w-1.5 h-1.5 rounded-full bg-red-500 animate-pulse shrink-0" aria-hidden="true" />
+                          <span>...gravando áudio</span>
+                        </span>
+                      ) : typingPeers[activeContact.peerId] ? (
                         <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-600 dark:text-emerald-400">
                           <span className="inline-flex items-center gap-0.5 shrink-0" aria-hidden="true">
                             <span className="w-1 h-1 rounded-full bg-emerald-500 animate-bounce" style={{ animationDelay: '0ms' }} />
@@ -8308,7 +8052,7 @@ export default function App() {
                       ) : (
                         <span>Sem conexão</span>
                       )}
-                      {!typingPeers[activeContact.peerId] && (
+                      {!typingPeers[activeContact.peerId] && !recordingAudioPeers[activeContact.peerId] && (
                         <>
                           <span className="hidden sm:inline" aria-hidden="true">·</span>
                           <span className="hidden sm:inline-flex items-center gap-1">
@@ -8348,35 +8092,39 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => {
-                      if (callState) {
-                        if (callState.status === 'incoming') {
-                          handleRejectVoiceCall();
+                      if (videoCallState) {
+                        if (videoCallState.status === 'incoming') {
+                          handleRejectSilentVideoCall();
                         } else {
-                          handleHangupVoiceCall();
+                          handleHangupSilentVideoCall();
                         }
                       } else {
-                        void handleStartVoiceCall();
+                        void handleStartSilentVideoCall();
                       }
                     }}
-                    disabled={!callState && connectionState !== 'connected'}
-                    aria-label={callState ? 'Encerrar ligação de voz' : 'Iniciar ligação de voz'}
+                    disabled={!videoCallState && connectionState !== 'connected'}
+                    aria-label={
+                      videoCallState
+                        ? 'Encerrar chamada de vídeo sem áudio'
+                        : 'Iniciar chamada de vídeo sem áudio'
+                    }
                     title={
-                      callState
-                        ? 'Encerrar chamada de voz'
+                      videoCallState
+                        ? 'Encerrar vídeo sem áudio'
                         : connectionState !== 'connected'
-                        ? 'Conecte-se à Rede Local para ligar por voz'
-                        : 'Chamada de voz criptografada Selo'
+                        ? 'Conecte-se à Rede Local para abrir vídeo'
+                        : 'Chamada de vídeo sem áudio (fixa no topo do chat)'
                     }
                     className={`min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-xl border px-2.5 py-1.5 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
-                      callState
-                        ? 'border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-950/50 text-slate-800 dark:text-slate-100 hover:bg-red-100 dark:hover:bg-red-900/50'
+                      videoCallState
+                        ? 'border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-950/50 text-red-600 dark:text-red-400 hover:bg-red-100 dark:hover:bg-red-900/50'
                         : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-teal-700 dark:text-teal-400 hover:bg-slate-50 dark:hover:bg-slate-700'
                     }`}
                   >
-                    {callState ? (
-                      <PhoneOff className="w-4 h-4 text-red-600 dark:text-red-400" />
+                    {videoCallState ? (
+                      <X className="w-4 h-4 text-red-600 dark:text-red-400" />
                     ) : (
-                      <Phone className="w-4 h-4" />
+                      <Video className="w-4 h-4" />
                     )}
                   </button>
 
@@ -8596,6 +8344,30 @@ export default function App() {
                 </div>
               </div>
 
+              {videoCallState &&
+                videoCallState.peerId === activeContact.peerId &&
+                videoCallState.status !== 'incoming' && (
+                  <SilentVideoCallPanel
+                    peerName={videoCallState.peerName}
+                    status={videoCallState.status}
+                    durationSec={videoCallDurationSec}
+                    transportMode={videoCallState.transportMode}
+                    localStream={localVideoStreamState}
+                    remoteStream={remoteVideoStreamState}
+                    isCameraOn={videoCallState.isCameraOn}
+                    isRemoteCameraOn={videoCallState.isRemoteCameraOn}
+                    facingMode={videoCallState.facingMode}
+                    hasRemoteFrame={videoCallState.hasRemoteFrame}
+                    onRemoteCanvasRef={handleSetRemoteVideoCanvas}
+                    onAccept={() => void handleAcceptSilentVideoCall()}
+                    onReject={handleRejectSilentVideoCall}
+                    onHangup={handleHangupSilentVideoCall}
+                    onToggleCamera={handleToggleVideoCamera}
+                    onSwitchCamera={() => void handleSwitchVideoCamera()}
+                    isRemoteRecordingAudio={Boolean(recordingAudioPeers[videoCallState.peerId])}
+                  />
+                )}
+
               {isYoutubeOpen && (
                 <YouTubeWatchPanel
                   peerName={activeContact.displayName}
@@ -8657,7 +8429,7 @@ export default function App() {
                       Canal cifrado pronto com {activeContact.displayName}
                     </p>
                     <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-                      Escreva abaixo para enviar mensagens, arquivos ou fotos pela <strong>Rede Local</strong>, fazer chamadas de voz, assistir <strong>YouTube</strong> juntos ou gerar pacotes cifrados offline.
+                      Escreva abaixo para enviar mensagens, arquivos ou fotos pela <strong>Rede Local</strong>, fazer chamadas de vídeo sem áudio, assistir <strong>YouTube</strong> juntos ou gerar pacotes cifrados offline.
                     </p>
                   </div>
                   {typingPeers[activeContact.peerId] && (
@@ -8671,6 +8443,16 @@ export default function App() {
                         <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-bounce" style={{ animationDelay: '300ms' }} />
                       </span>
                       <span className="text-xs font-semibold tracking-tight">digitando...</span>
+                    </div>
+                  )}
+                  {recordingAudioPeers[activeContact.peerId] && (
+                    <div
+                      className="flex items-center gap-2 px-3 py-2 self-end ml-auto rounded-2xl border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/60 shadow-xs text-red-600 dark:text-red-400 select-none"
+                      role="status"
+                      aria-live="polite"
+                    >
+                      <span className="w-2 h-2 rounded-full bg-red-500 animate-pulse shrink-0" aria-hidden="true" />
+                      <span className="text-xs font-semibold tracking-tight">...gravando áudio</span>
                     </div>
                   )}
                   </div>
@@ -8933,6 +8715,16 @@ export default function App() {
                       <span className="text-xs font-semibold tracking-tight">digitando...</span>
                     </div>
                   )}
+                  {recordingAudioPeers[activeContact.peerId] && (
+                    <div
+                      className="flex items-center gap-2 px-3 py-2 self-end ml-auto rounded-2xl border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/60 shadow-xs text-red-600 dark:text-red-400 select-none"
+                      role="status"
+                      aria-live="polite"
+                    >
+                      <span className="w-2 h-2 rounded-full bg-red-500 animate-pulse shrink-0" aria-hidden="true" />
+                      <span className="text-xs font-semibold tracking-tight">...gravando áudio</span>
+                    </div>
+                  )}
                   <div ref={threadEndRef} className="h-px shrink-0" aria-hidden="true" />
                   </div>
                 )}
@@ -8966,7 +8758,7 @@ export default function App() {
 
               {/* Message & Audio Composer (Always pinned at bottom below thread) */}
               <div
-                className={`shrink-0 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 ${
+                className={`shrink-0 w-full max-w-full min-w-0 overflow-hidden bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 ${
                   showInAppKeyboard
                     ? isYoutubeOpen
                       ? 'p-2.5 sm:p-3 space-y-2'
@@ -9073,12 +8865,13 @@ export default function App() {
                     </div>
                   </div>
                 ) : (
-                  <div className="flex flex-col w-full gap-1">
-                    <form onSubmit={handleSendMessage} className="flex items-end gap-2">
-                      <div className="flex-1 min-h-[48px] flex items-end rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 focus-within:ring-2 focus-within:ring-teal-600 focus-within:bg-white dark:focus-within:bg-slate-950">
+                  <div className="flex flex-col w-full max-w-full min-w-0 gap-1">
+                    <form onSubmit={handleSendMessage} className="flex items-end gap-[8px] w-full max-w-full min-w-0">
+                      <div className="flex-1 min-w-0 min-h-[48px] flex items-end rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 focus-within:ring-2 focus-within:ring-teal-600 focus-within:bg-white dark:focus-within:bg-slate-950 overflow-hidden">
                         <textarea
                           ref={composerTextareaRef}
                           rows={1}
+                          cols={1}
                           value={draftText}
                           inputMode="none"
                           data-selo-local-kb="true"
@@ -9131,7 +8924,7 @@ export default function App() {
                                 : 'Mensagem cifrada'
                               : 'Pacote offline: escreva para cifrar em texto...'
                           }
-                          className="flex-1 min-w-0 min-h-[46px] max-h-32 overflow-y-auto bg-transparent leading-[1.35] pl-3.5 pr-1 py-2.5 text-[16px] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none resize-none"
+                          className="flex-1 min-w-0 w-full min-h-[46px] max-h-32 overflow-y-auto bg-transparent leading-[1.35] pl-3.5 pr-1 py-2.5 text-[16px] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none resize-none"
                         />
                         <button
                           type="button"
@@ -9141,26 +8934,32 @@ export default function App() {
                           }}
                           title="Enviar arquivo ou foto"
                           aria-label="Enviar arquivo ou foto"
-                          className="h-[46px] w-10 inline-flex items-center justify-center rounded-r-xl text-teal-700 dark:text-teal-400 hover:bg-slate-100 dark:hover:bg-slate-800/70 transition-colors cursor-pointer shrink-0 disabled:opacity-45"
+                          className="h-[46px] w-[40px] flex-none inline-flex items-center justify-center leading-none rounded-r-xl text-teal-700 dark:text-teal-400 hover:bg-slate-100 dark:hover:bg-slate-800/70 transition-colors cursor-pointer disabled:opacity-45"
                         >
-                          <Paperclip className="w-5 h-5 text-teal-700 dark:text-teal-400 -rotate-45" />
+                          <Paperclip className="w-[20px] h-[20px] shrink-0 text-teal-700 dark:text-teal-400 -rotate-45" />
                         </button>
                       </div>
                       <button
                         type="button"
-                        disabled={connectionState !== 'connected'}
+                        disabled={connectionState !== 'connected' || sending}
                         onClick={() => {
-                          if (composerMode !== 'local-network' || connectionState !== 'connected') {
-                            setComposerError('Conecte-se à Rede Local para fazer chamada de vídeo holográfica.');
+                          if (!activeContact.verified) {
+                            setComposerError('Toque em "Verificar" para liberar o envio de vídeos.');
                             return;
                           }
-                          void handleStartHoloVideoCall();
+                          if (composerMode !== 'local-network' || connectionState !== 'connected') {
+                            setComposerError('Conecte-se à Rede Local para gravar vídeo.');
+                            return;
+                          }
+                          setComposerError('');
+                          setShowInAppKeyboard(false);
+                          setIsRecordingVideoNote(true);
                         }}
-                        title="Chamada de Vídeo Holográfica"
-                        aria-label="Iniciar chamada de vídeo holográfica"
-                        className="min-h-[48px] min-w-[48px] inline-flex items-center justify-center rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors cursor-pointer shrink-0 disabled:opacity-45"
+                        title="Gravar vídeo"
+                        aria-label="Gravar vídeo"
+                        className="h-[48px] w-[48px] flex-none inline-flex items-center justify-center leading-none rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors cursor-pointer disabled:opacity-45"
                       >
-                        <Video className="w-5 h-5 text-teal-700 dark:text-teal-400" />
+                        <Camera className="w-[20px] h-[20px] shrink-0 text-teal-700 dark:text-teal-400" />
                       </button>
                     {draftText.trim().length > 0 ? (
                       <button
@@ -9168,12 +8967,12 @@ export default function App() {
                         disabled={sending}
                         aria-label={composerMode === 'local-network' ? 'Enviar mensagem' : 'Cifrar pacote'}
                         title={composerMode === 'local-network' ? 'Enviar' : 'Cifrar'}
-                        className="min-h-[48px] min-w-[48px] inline-flex items-center justify-center rounded-xl bg-teal-700 text-white hover:bg-teal-800 disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer shrink-0"
+                        className="h-[48px] w-[48px] flex-none inline-flex items-center justify-center leading-none rounded-xl bg-teal-700 text-white hover:bg-teal-800 disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer"
                       >
                         {composerMode === 'local-network' ? (
-                          <Send className="w-5 h-5" />
+                          <Send className="w-[20px] h-[20px] shrink-0" />
                         ) : (
-                          <PackageCheck className="w-5 h-5" />
+                          <PackageCheck className="w-[20px] h-[20px] shrink-0" />
                         )}
                       </button>
                     ) : (
@@ -9191,13 +8990,13 @@ export default function App() {
                         }}
                         aria-label="Gravar mensagem de áudio"
                         title="Gravar áudio"
-                        className={`min-h-[48px] min-w-[48px] inline-flex items-center justify-center rounded-xl transition-colors cursor-pointer shrink-0 disabled:opacity-45 ${
+                        className={`h-[48px] w-[48px] flex-none inline-flex items-center justify-center leading-none rounded-xl transition-colors cursor-pointer disabled:opacity-45 ${
                           composerMode === 'local-network' && connectionState === 'connected'
                             ? 'bg-teal-700 text-white hover:bg-teal-800'
                             : 'border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-teal-700 dark:text-teal-400 opacity-50'
                         }`}
                       >
-                        <Mic className="w-5 h-5" />
+                        <Mic className="w-[20px] h-[20px] shrink-0" />
                       </button>
                     )}
                   </form>
@@ -9213,6 +9012,22 @@ export default function App() {
                   onChange={handleInAppKeyboardChange}
                   onSubmit={handleInAppKeyboardSubmit}
                   onClose={handleInAppKeyboardClose}
+                />
+              )}
+
+              {/* Gravador de Vídeo Circular em Alta Qualidade */}
+              {isRecordingVideoNote && activeContact && (
+                <FullscreenVideoRecorder
+                  peerName={activeContact.displayName}
+                  viewOnce={viewOnceDraft}
+                  onCancel={() => setIsRecordingVideoNote(false)}
+                  onSend={async (videoFile) => {
+                    const ok = await handleSendFileAttachment(videoFile, undefined, true);
+                    if (ok) {
+                      setIsRecordingVideoNote(false);
+                    }
+                    return ok;
+                  }}
                 />
               )}
             </div>

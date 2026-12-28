@@ -370,49 +370,6 @@ async function deriveSharedAesKey(
   );
 }
 
-export async function deriveVoiceCallKey(
-  myPrivateKeyJwk: PrivateKeyJwk,
-  contactPublicKeyJwk: PublicKeyJwk,
-  callId: string
-): Promise<CryptoKey> {
-  const privateKey = await crypto.subtle.importKey(
-    'jwk',
-    myPrivateKeyJwk as JsonWebKey,
-    { name: 'ECDH', namedCurve: 'P-256' },
-    false,
-    ['deriveBits']
-  );
-
-  const publicKey = await crypto.subtle.importKey(
-    'jwk',
-    contactPublicKeyJwk as JsonWebKey,
-    { name: 'ECDH', namedCurve: 'P-256' },
-    false,
-    []
-  );
-
-  const sharedBits = await crypto.subtle.deriveBits(
-    { name: 'ECDH', public: publicKey },
-    privateKey,
-    256
-  );
-
-  const hkdfKey = await crypto.subtle.importKey('raw', sharedBits, 'HKDF', false, ['deriveKey']);
-
-  return crypto.subtle.deriveKey(
-    {
-      name: 'HKDF',
-      hash: 'SHA-256',
-      salt: encoder.encode('selo-voice-salt-v1'),
-      info: encoder.encode(`selo-voice-call-v1|${callId}`),
-    },
-    hkdfKey,
-    { name: 'AES-GCM', length: 256 },
-    false,
-    ['encrypt', 'decrypt']
-  );
-}
-
 export async function encryptMessageForContact(
   identity: UserIdentity,
   contactPublicKeyJwk: PublicKeyJwk,

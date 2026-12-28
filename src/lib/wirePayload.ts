@@ -115,6 +115,7 @@ export function encodeFileWirePayload(
     size: fileBytes.length,
     viewOnce: Boolean(meta.viewOnce),
     ...(meta.metadataStripped ? { metadataStripped: true } : {}),
+    ...(meta.isVideoNote ? { isVideoNote: true } : {}),
   };
 
   const metaBytes = encoder.encode(JSON.stringify(safeMeta));
@@ -395,6 +396,7 @@ export function encodeFileRefWirePayload(
     size: Math.min(Math.max(0, Math.floor(meta.size)), MAX_ATTACHMENT_BYTES),
     viewOnce: Boolean(meta.viewOnce),
     ...(meta.metadataStripped ? { metadataStripped: true } : {}),
+    ...(meta.isVideoNote ? { isVideoNote: true } : {}),
   };
   const jsonBytes = encoder.encode(JSON.stringify({ meta: safeMeta, pointer }));
   const out = new Uint8Array(6 + jsonBytes.length);
@@ -448,6 +450,7 @@ export function decodeWirePayload(bytes: Uint8Array): DecodedWirePayload {
       size: fileBytes.length,
       viewOnce: Boolean(rawMeta.viewOnce),
       ...(rawMeta.metadataStripped ? { metadataStripped: true } : {}),
+      ...(rawMeta.isVideoNote ? { isVideoNote: true } : {}),
     };
     return { kind: 'file', meta, fileBytes };
   }
@@ -496,6 +499,7 @@ export function decodeWirePayload(bytes: Uint8Array): DecodedWirePayload {
       size: rawSize,
       viewOnce: Boolean(rawMeta.viewOnce),
       ...(rawMeta.metadataStripped ? { metadataStripped: true } : {}),
+      ...(rawMeta.isVideoNote ? { isVideoNote: true } : {}),
     };
     return {
       kind: 'file-ref',

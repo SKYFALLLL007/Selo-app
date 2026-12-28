@@ -549,12 +549,19 @@ public class SeloNativeBridge {
                         }
                     }
                     if (target != null) {
-                        routedViaCommunicationDevice = am.setCommunicationDevice(target);
+                        AudioDeviceInfo currentDev = am.getCommunicationDevice();
+                        if (currentDev != null && currentDev.getId() == target.getId()) {
+                            routedViaCommunicationDevice = true;
+                        } else {
+                            routedViaCommunicationDevice = am.setCommunicationDevice(target);
+                        }
                     }
                 }
             }
             if (!routedViaCommunicationDevice) {
-                am.setSpeakerphoneOn(speakerEnabled);
+                if (am.isSpeakerphoneOn() != speakerEnabled) {
+                    am.setSpeakerphoneOn(speakerEnabled);
+                }
             }
         } catch (Throwable ignored) {
         }

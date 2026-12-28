@@ -183,7 +183,7 @@ export function useLocalRelay({
     isNativeCapacitorRuntime() &&
     typeof document !== 'undefined' &&
     document.visibilityState === 'hidden' &&
-    !(window as unknown as { __seloActiveVoiceCall?: boolean }).__seloActiveVoiceCall;
+    !(window as unknown as { __seloActiveVideoCall?: boolean }).__seloActiveVideoCall;
 
   // Anonymous unregistered WebSocket dedicated exclusively to sending Sealed Sender packets
   const connectAnonSender = useCallback(() => {
@@ -558,16 +558,18 @@ export function useLocalRelay({
         } else if (data.type === 'relay:call') {
           callbacksRef.current.onIncomingCallSignal?.({
             callId: String(data.callId || ''),
-            fromPeerId: String(data.fromPeerId || ''),
-            fromName: String(data.fromName || 'Contato'),
+            toTargetId: typeof data.toTargetId === 'string' ? data.toTargetId : undefined,
+            sealedPayload: typeof data.sealedPayload === 'string' ? data.sealedPayload : undefined,
+            fromPeerId: typeof data.fromPeerId === 'string' && data.fromPeerId ? data.fromPeerId : undefined,
             signalType: data.signalType as CallSignalKind,
             sdp: typeof data.sdp === 'string' ? data.sdp : undefined,
             candidate:
               data.candidate && typeof data.candidate === 'object'
                 ? (data.candidate as IncomingCallSignal['candidate'])
                 : undefined,
-            audioData: typeof data.audioData === 'string' ? data.audioData : undefined,
-            isVideo: typeof data.isVideo === 'boolean' ? data.isVideo : undefined,
+            frameData: typeof data.frameData === 'string' ? data.frameData : undefined,
+            camOn: typeof data.camOn === 'boolean' ? data.camOn : undefined,
+            serverOffline: data.serverOffline === true,
             timestamp: Number(data.timestamp) || Date.now(),
           });
         } else if (data.type === 'peer:name_rejected') {
@@ -822,7 +824,7 @@ export function useLocalRelay({
     let lastPingSentAt = 0;
     const pingInterval = window.setInterval(() => {
       if (isNativeHiddenWithoutCall()) return;
-      const inCall = Boolean((window as unknown as { __seloActiveVoiceCall?: boolean }).__seloActiveVoiceCall);
+      const inCall = Boolean((window as unknown as { __seloActiveVideoCall?: boolean }).__seloActiveVideoCall);
       const now = Date.now();
 
       const socket = wsRef.current;
@@ -1144,6 +1146,10 @@ export function useLocalRelay({
   );
 
   const getRelayBufferedAmount = useCallback((): number => {
+    const anonSocket = anonWsRef.current;
+    if (anonSocket && anonSocket.readyState === WebSocket.OPEN && anonReadyRef.current) {
+      return anonSocket.bufferedAmount;
+    }
     const socket = wsRef.current;
     if (!socket || socket.readyState !== WebSocket.OPEN) return 0;
     return socket.bufferedAmount;
@@ -1154,32 +1160,45 @@ export function useLocalRelay({
       callId: string;
       toPeerId: string;
       fallbackToPeerId?: string;
-      fromAliasId?: string;
       signalType: CallSignalKind;
-      sdp?: string;
-      candidate?: {
-        candidate: string;
-        sdpMid: string | null;
-        sdpMLineIndex: number | null;
-      };
-      audioData?: string;
-      isVideo?: boolean;
+      sealedPayload?: string;
+      frameData?: string;
     }): boolean => {
+      const serialized = JSON.stringify({
+        type: 'relay:call',
+        ...payload,
+      });
+
+      const anonSocket = anonWsRef.current;
+      if (anonSocket && anonSocket.readyState === WebSocket.OPEN && anonReadyRef.current) {
+        if (payload.signalType === 'vcall:frame' && anonSocket.bufferedAmount > 140_000) {
+          // Drop stale video frame so chat text/audio messages stay instant
+          return false;
+        }
+        try {
+          anonSocket.send(serialized);
+          return true;
+        } catch {
+          anonReadyRef.current = false;
+          anonSocket.close();
+          anonWsRef.current = null;
+        }
+      }
+
+      connectAnonSender();
       const socket = wsRef.current;
       if (!socket || socket.readyState !== WebSocket.OPEN) return false;
-      if (payload.signalType === 'call:audio' && socket.bufferedAmount > 22_000) {
-        // Avoid TCP head-of-line backlog when mobile/long-distance link stalls briefly
+      if (payload.signalType === 'vcall:frame' && socket.bufferedAmount > 140_000) {
         return false;
       }
-      socket.send(
-        JSON.stringify({
-          type: 'relay:call',
-          ...payload,
-        })
-      );
-      return true;
+      try {
+        socket.send(serialized);
+        return true;
+      } catch {
+        return false;
+      }
     },
-    []
+    [connectAnonSender]
   );
 
   const searchDirectory = useCallback((query: string): Promise<DirectoryPeer[]> => {

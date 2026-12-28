@@ -172,6 +172,30 @@ public final class SeloRevokedFilter {
         return loadRevokedPeerIds(ctx).contains(clean);
     }
 
+    public static boolean isSealedEnvelopeFromRevokedPeer(
+        Context ctx,
+        String routingId,
+        String sealedEnvelope
+    ) {
+        if (ctx == null || routingId == null || sealedEnvelope == null) return false;
+        String cleanRouting = routingId.trim();
+        if (cleanRouting.isEmpty() || sealedEnvelope.isEmpty()) return false;
+        try {
+            Set<String> revokedSet = loadRevokedPeerIds(ctx);
+            if (revokedSet.isEmpty()) return false;
+            List<LocalIdentityKey> identities = loadLocalIdentities(ctx);
+            if (identities.isEmpty()) return false;
+            String senderPeerId = extractVerifiedSealedSenderId(
+                identities,
+                cleanRouting,
+                sealedEnvelope
+            );
+            return senderPeerId != null && !senderPeerId.isEmpty() && revokedSet.contains(senderPeerId);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     private static List<LocalIdentityKey> loadLocalIdentities(Context ctx) {
         List<LocalIdentityKey> list = new ArrayList<>();
         if (ctx == null) return list;

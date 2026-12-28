@@ -96,6 +96,7 @@ export interface MessageAttachmentMeta {
   isViewed?: boolean;
   viewedAt?: number;
   metadataStripped?: boolean;
+  isVideoNote?: boolean;
 }
 
 export interface YouTubeShareMeta {
@@ -168,19 +169,21 @@ export type ControlSyncEvent =
     };
 
 export type CallSignalKind =
-  | 'call:offer'
-  | 'call:answer'
-  | 'call:ice'
-  | 'call:hangup'
-  | 'call:reject'
-  | 'call:busy'
-  | 'call:relay-fallback'
-  | 'call:audio';
+  | 'vcall:offer'
+  | 'vcall:answer'
+  | 'vcall:ice'
+  | 'vcall:hangup'
+  | 'vcall:reject'
+  | 'vcall:busy'
+  | 'vcall:relay-fallback'
+  | 'vcall:frame'
+  | 'vcall:cam-state';
 
 export interface IncomingCallSignal {
   callId: string;
-  fromPeerId: string;
-  fromName: string;
+  toTargetId?: string;
+  sealedPayload?: string;
+  fromPeerId?: string;
   signalType: CallSignalKind;
   sdp?: string;
   candidate?: {
@@ -188,8 +191,9 @@ export interface IncomingCallSignal {
     sdpMid: string | null;
     sdpMLineIndex: number | null;
   };
-  audioData?: string;
-  isVideo?: boolean;
+  frameData?: string;
+  camOn?: boolean;
+  serverOffline?: boolean;
   timestamp: number;
 }
 

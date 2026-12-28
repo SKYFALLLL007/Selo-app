@@ -26,41 +26,11 @@ interface SeloAndroidNativeBridge {
   consumePollTokenInvalidFlag?: () => boolean;
   getFcmToken?: () => string;
   setFcmAutoInitEnabled?: (enabled: boolean) => void;
-  setVoiceCallAudioMode?: (active: boolean) => void;
-  setVoiceCallSpeakerphone?: (enabled: boolean) => void;
-  reassertVoiceCallAudioRouting?: () => void;
   hasRecordAudioPermission?: () => boolean;
   requestRecordAudioPermission?: () => void;
   hasCameraAndAudioPermission?: () => boolean;
   requestCameraAndAudioPermission?: () => void;
-  isNativeVoiceEngineAvailable?: () => boolean;
-  startNativeVoiceCall?: (
-    callId: string,
-    isOfferer: boolean,
-    remoteOfferSdp: string,
-    iceServersJson: string
-  ) => boolean;
-  handleNativeVoiceCallAnswer?: (callId: string, answerSdp: string) => void;
-  addNativeVoiceCallIceCandidate?: (
-    callId: string,
-    sdpMid: string,
-    sdpMLineIndex: number,
-    candidateSdp: string
-  ) => void;
-  setNativeVoiceCallMuted?: (muted: boolean) => void;
-  endNativeVoiceCall?: (callId: string) => void;
 }
-
-export type NativeVoiceCallEvent =
-  | { type: 'offer'; callId: string; sdp: string }
-  | { type: 'answer'; callId: string; sdp: string }
-  | {
-      type: 'ice';
-      callId: string;
-      candidate: { candidate: string; sdpMid: string | null; sdpMLineIndex: number | null };
-    }
-  | { type: 'connected'; callId: string }
-  | { type: 'failed'; callId: string; reason?: string };
 
 function getNativeAndroidBridge(): SeloAndroidNativeBridge | null {
   if (typeof window === 'undefined') return null;
@@ -127,38 +97,7 @@ export function syncNativeRevokedFilterConfig(
   }
 }
 
-export function setNativeVoiceCallAudioMode(active: boolean): void {
-  try {
-    getNativeAndroidBridge()?.setVoiceCallAudioMode?.(active);
-  } catch {
-    // Ignore native bridge error
-  }
-}
 
-export function setNativeVoiceCallSpeakerphone(enabled: boolean): void {
-  try {
-    getNativeAndroidBridge()?.setVoiceCallSpeakerphone?.(enabled);
-  } catch {
-    // Ignore native bridge error
-  }
-}
-
-export function reassertNativeVoiceCallAudioRouting(): void {
-  try {
-    getNativeAndroidBridge()?.reassertVoiceCallAudioRouting?.();
-  } catch {
-    // Ignore native bridge error
-  }
-}
-
-export function hasNativeVoiceEngine(): boolean {
-  try {
-    const bridge = getNativeAndroidBridge();
-    return Boolean(bridge?.isNativeVoiceEngineAvailable?.());
-  } catch {
-    return false;
-  }
-}
 
 export function ensureNativeRecordAudioPermission(): Promise<boolean> {
   const bridge = getNativeAndroidBridge();
@@ -238,60 +177,7 @@ export function ensureNativeCameraAndAudioPermission(): Promise<boolean> {
   });
 }
 
-export function startNativeVoiceCall(
-  callId: string,
-  isOfferer: boolean,
-  remoteOfferSdp: string,
-  iceServers: RTCIceServer[]
-): boolean {
-  try {
-    const bridge = getNativeAndroidBridge();
-    if (!bridge?.startNativeVoiceCall) return false;
-    return bridge.startNativeVoiceCall(callId, isOfferer, remoteOfferSdp || '', JSON.stringify(iceServers || []));
-  } catch {
-    return false;
-  }
-}
 
-export function handleNativeVoiceCallAnswer(callId: string, answerSdp: string): void {
-  try {
-    getNativeAndroidBridge()?.handleNativeVoiceCallAnswer?.(callId, answerSdp);
-  } catch {
-    // Ignore native bridge error
-  }
-}
-
-export function addNativeVoiceCallIceCandidate(
-  callId: string,
-  candidate: { candidate: string; sdpMid: string | null; sdpMLineIndex: number | null }
-): void {
-  try {
-    getNativeAndroidBridge()?.addNativeVoiceCallIceCandidate?.(
-      callId,
-      candidate.sdpMid ?? '0',
-      typeof candidate.sdpMLineIndex === 'number' ? candidate.sdpMLineIndex : 0,
-      candidate.candidate
-    );
-  } catch {
-    // Ignore native bridge error
-  }
-}
-
-export function setNativeVoiceCallMuted(muted: boolean): void {
-  try {
-    getNativeAndroidBridge()?.setNativeVoiceCallMuted?.(muted);
-  } catch {
-    // Ignore native bridge error
-  }
-}
-
-export function endNativeVoiceCall(callId: string): void {
-  try {
-    getNativeAndroidBridge()?.endNativeVoiceCall?.(callId);
-  } catch {
-    // Ignore native bridge error
-  }
-}
 
 export function isNotificationSupported(): boolean {
   if (getNativeAndroidBridge()) return true;

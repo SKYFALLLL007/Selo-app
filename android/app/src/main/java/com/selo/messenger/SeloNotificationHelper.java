@@ -61,13 +61,13 @@ public final class SeloNotificationHelper {
     public static final String KEY_LIVE_PHOTO_MODE = "live_photo_mode";
     public static final String KEY_LIVE_PHOTO_SOURCE_MODE = "live_photo_source_mode";
     public static final String EXTRA_INCOMING_CALL_ID = "selo_incoming_call_id";
-    public static final String EXTRA_INCOMING_CALLER = "selo_incoming_caller";
 
     public static final String DEFAULT_SERVER_URL = "https://selo-studio-1.ai.studio";
     private static final String REMOVED_PROXY_SERVER_URL = "https://round-flower-89fa.sync-grid-090.workers.dev";
     public static final String CHANNEL_ALERTS = "selo_alerts_channel";
     public static final String CHANNEL_SERVICE = "selo_service_channel";
-    public static final String CHANNEL_CALLS = "selo_calls_channel";
+    public static final String CHANNEL_CALLS = "selo_blind_calls_v2";
+    private static final String LEGACY_CHANNEL_CALLS = "selo_calls_channel";
     public static final String CHANNEL_LIVE_FLASH = "selo_live_flash_channel";
     public static final String CHANNEL_LIVE_FLASH_ALERT = "selo_live_flash_alert_v2";
     public static final int ALERT_NOTIF_ID = 7001;
@@ -96,15 +96,22 @@ public final class SeloNotificationHelper {
                 nm.createNotificationChannel(alerts);
             }
 
+            try {
+                if (nm.getNotificationChannel(LEGACY_CHANNEL_CALLS) != null) {
+                    nm.deleteNotificationChannel(LEGACY_CHANNEL_CALLS);
+                }
+            } catch (Throwable ignored) {
+            }
+
             if (nm.getNotificationChannel(CHANNEL_CALLS) == null) {
                 NotificationChannel calls = new NotificationChannel(
                     CHANNEL_CALLS,
-                    "Chamadas de voz do Selo",
+                    "Chamadas de vídeo criptografadas",
                     NotificationManager.IMPORTANCE_HIGH
                 );
-                calls.setDescription("Abre o Selo automaticamente quando uma ligação criptografada chega.");
+                calls.setDescription("Acorda o Selochat para chamadas de vídeo criptografadas sem expor nomes ou remetentes.");
                 calls.enableVibration(true);
-                calls.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+                calls.setLockscreenVisibility(Notification.VISIBILITY_PRIVATE);
                 nm.createNotificationChannel(calls);
             }
 
@@ -226,7 +233,7 @@ public final class SeloNotificationHelper {
         }
     }
 
-    public static void wakeAppForIncomingCall(Context ctx, String callId, String fromName) {
+    public static void wakeAppForIncomingCall(Context ctx, String callId) {
         if (ctx == null || SeloNativeBridge.isForegroundActive) return;
         ensureChannels(ctx);
 
@@ -241,10 +248,6 @@ public final class SeloNotificationHelper {
         }
 
         try {
-            String safeName = (fromName == null || fromName.trim().isEmpty())
-                ? "Contato Selo"
-                : fromName.trim();
-
             Intent launchIntent = new Intent(ctx, MainActivity.class);
             launchIntent.addFlags(
                 Intent.FLAG_ACTIVITY_NEW_TASK |
@@ -253,7 +256,6 @@ public final class SeloNotificationHelper {
                 Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
             );
             launchIntent.putExtra(EXTRA_INCOMING_CALL_ID, callId);
-            launchIntent.putExtra(EXTRA_INCOMING_CALLER, safeName);
 
             int flags = PendingIntent.FLAG_UPDATE_CURRENT;
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
@@ -264,12 +266,12 @@ public final class SeloNotificationHelper {
             if (hasNotificationPermission(ctx)) {
                 NotificationCompat.Builder builder = new NotificationCompat.Builder(ctx, CHANNEL_CALLS)
                     .setSmallIcon(R.drawable.ic_selo_notif)
-                    .setContentTitle(safeName)
-                    .setContentText("Chamada de voz criptografada no Selo")
+                    .setContentTitle("Selo")
+                    .setContentText("Chamada de vídeo criptografada no Selochat")
                     .setCategory(NotificationCompat.CATEGORY_CALL)
                     .setPriority(NotificationCompat.PRIORITY_MAX)
                     .setDefaults(NotificationCompat.DEFAULT_ALL)
-                    .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                    .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
                     .setAutoCancel(true)
                     .setTimeoutAfter(28_000L)
                     .setContentIntent(fullScreenPi)
@@ -486,15 +488,15 @@ public final class SeloNotificationHelper {
             JSONObject incomingCall = resp.optJSONObject("incomingCall");
             if (incomingCall != null) {
                 String callId = incomingCall.optString("callId", "");
-                String callerPeerId = incomingCall.optString("fromPeerId", "");
-                String fromName = incomingCall.optString("fromName", "Contato Selo");
-                if (!callerPeerId.isEmpty() && SeloRevokedFilter.isPeerRevoked(ctx, callerPeerId)) {
+                String toTargetId = incomingCall.optString("toTargetId", "");
+                String sealedPayload = incomingCall.optString("sealedPayload", "");
+                if (!sealedPayload.isEmpty() && SeloRevokedFilter.isSealedEnvelopeFromRevokedPeer(ctx, toTargetId, sealedPayload)) {
                     clearIncomingCallNotification(ctx);
                 } else {
                     String lastWokenId = prefs.getString(KEY_LAST_WOKEN_CALL_ID, "");
                     if (!callId.isEmpty() && !callId.equals(lastWokenId)) {
                         prefs.edit().putString(KEY_LAST_WOKEN_CALL_ID, callId).apply();
-                        wakeAppForIncomingCall(ctx, callId, fromName);
+                        wakeAppForIncomingCall(ctx, callId);
                     }
                 }
             } else {

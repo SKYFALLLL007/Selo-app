@@ -192,6 +192,7 @@ public class MainActivity extends BridgeActivity {
                 settings.setAllowUniversalAccessFromFileURLs(false);
                 settings.setGeolocationEnabled(false);
                 settings.setSaveFormData(false);
+                settings.setTextZoom(100);
             }
             // Bloqueia preenchimento automático e aprendizado de sistema nos campos do WebView (API 26+)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {

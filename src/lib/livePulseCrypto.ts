@@ -6,8 +6,9 @@ const decoder = new TextDecoder();
 
 export interface LivePulsePayload {
   v: 1;
-  kind?: 'pulse' | 'typing';
+  kind?: 'pulse' | 'typing' | 'recording-audio';
   isTyping?: boolean;
+  isRecordingAudio?: boolean;
   senderName: string;
   patternMs: number[];
   audioB64?: string;
@@ -99,7 +100,7 @@ export async function encryptLivePulseEnvelope(
   );
 
   const out = `SELO-LP1:${bytesToBase64(iv)}.${bytesToBase64(new Uint8Array(encrypted))}`;
-  if (payload.kind !== 'typing') {
+  if (payload.kind !== 'typing' && payload.kind !== 'recording-audio') {
     seloMotorTelemetry.emit({
       module: 'stealth',
       trace: 'core-stealth',
@@ -147,7 +148,7 @@ export async function decryptLivePulseEnvelope(
     throw new Error('Conteúdo do pulso ao vivo inválido.');
   }
 
-  if (parsed.kind !== 'typing') {
+  if (parsed.kind !== 'typing' && parsed.kind !== 'recording-audio') {
     seloMotorTelemetry.emit({
       module: 'stealth',
       trace: 'core-stealth',
@@ -161,8 +162,13 @@ export async function decryptLivePulseEnvelope(
 
   return {
     v: 1,
-    ...(parsed.kind === 'typing' ? { kind: 'typing' as const } : {}),
+    ...(parsed.kind === 'typing' || parsed.kind === 'recording-audio'
+      ? { kind: parsed.kind }
+      : {}),
     ...(typeof parsed.isTyping === 'boolean' ? { isTyping: parsed.isTyping } : {}),
+    ...(typeof parsed.isRecordingAudio === 'boolean'
+      ? { isRecordingAudio: parsed.isRecordingAudio }
+      : {}),
     senderName:
       typeof parsed.senderName === 'string' && parsed.senderName.trim()
         ? parsed.senderName.trim().slice(0, 32)
