@@ -1073,6 +1073,7 @@ export function useLocalRelay({
       iv: string;
       timestamp: number;
       ephemeral?: boolean;
+      silent?: boolean;
     }): boolean => {
       const socket = wsRef.current;
       if (!socket || socket.readyState !== WebSocket.OPEN) return false;
@@ -1094,6 +1095,7 @@ export function useLocalRelay({
       sealedEnvelope: string;
       timestamp: number;
       ephemeral?: boolean;
+      silent?: boolean;
     }): boolean => {
       const anonSocket = anonWsRef.current;
       if (anonSocket && anonSocket.readyState === WebSocket.OPEN && anonReadyRef.current) {

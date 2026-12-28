@@ -2395,6 +2395,7 @@ async function startServer() {
     timestamp: number;
     expiresAt: number;
     byteSize: number;
+    silent?: boolean;
   }
 
   interface QueuedHandshake {
@@ -2419,6 +2420,7 @@ async function startServer() {
     timestamp: number;
     expiresAt: number;
     byteSize: number;
+    silent?: boolean;
   }
 
   interface QueuedLivePulse {
@@ -3500,8 +3502,9 @@ async function startServer() {
       const direct = pendingMessages.get(targetId);
       const handshakes = pendingHandshakes.get(targetId);
       if (sealed && sealed.length > 0) {
-        totalPending += sealed.length;
         for (const item of sealed) {
+          if (item.silent === true) continue;
+          totalPending += 1;
           if (item.timestamp > latestPendingTs) latestPendingTs = item.timestamp;
           if (pendingInspect.length >= MAX_INSPECT_ITEMS) {
             inspectTruncated = true;
@@ -3527,8 +3530,9 @@ async function startServer() {
         }
       }
       if (direct && direct.length > 0) {
-        totalPending += direct.length;
         for (const item of direct) {
+          if (item.silent === true) continue;
+          totalPending += 1;
           if (item.timestamp > latestPendingTs) latestPendingTs = item.timestamp;
           if (pendingInspect.length >= MAX_INSPECT_ITEMS) {
             inspectTruncated = true;
@@ -4300,6 +4304,7 @@ async function startServer() {
         const toTargetId = msg.toTargetId;
         const msgId = msg.id;
         const sealedEnvelope = msg.sealedEnvelope;
+        const isSilent = msg.silent === true;
 
         const queueSealedAndNotify = () => {
           if (msg.ephemeral === true) {
@@ -4344,11 +4349,14 @@ async function startServer() {
             timestamp: msgTs,
             expiresAt: Date.now() + QUEUE_TTL_MS,
             byteSize,
+            ...(isSilent ? { silent: true } : {}),
           });
           pendingSealedMessages.set(toTargetId, list);
           totalPendingBytes += byteSize;
           schedulePersistState();
-          triggerBlindPush(toTargetId);
+          if (!isSilent) {
+            triggerBlindPush(toTargetId);
+          }
 
           sendJson(ws, {
             type: 'relay:ack',
@@ -4955,6 +4963,7 @@ async function startServer() {
         const msgId = msg.id;
         const ciphertext = msg.ciphertext;
         const iv = msg.iv;
+        const isSilent = msg.silent === true;
 
         const queueDirectAndNotify = () => {
           if (msg.ephemeral === true) {
@@ -5002,11 +5011,14 @@ async function startServer() {
             timestamp: msgTs,
             expiresAt: Date.now() + QUEUE_TTL_MS,
             byteSize,
+            ...(isSilent ? { silent: true } : {}),
           });
           pendingMessages.set(toPeerId, list);
           totalPendingBytes += byteSize;
           schedulePersistState();
-          triggerBlindPush(toPeerId);
+          if (!isSilent) {
+            triggerBlindPush(toPeerId);
+          }
 
           sendJson(ws, {
             type: 'relay:ack',

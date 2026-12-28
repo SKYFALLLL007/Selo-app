@@ -794,6 +794,7 @@ export default function App() {
       iv: string;
       timestamp: number;
       ephemeral?: boolean;
+      silent?: boolean;
     }) => boolean
   >(() => false);
   const sendSealedMessageRef = useRef<
@@ -803,6 +804,7 @@ export default function App() {
       sealedEnvelope: string;
       timestamp: number;
       ephemeral?: boolean;
+      silent?: boolean;
     }) => boolean
   >(() => false);
   const sendLivePulseRef = useRef<
@@ -1062,7 +1064,8 @@ export default function App() {
       envelopeId: string,
       timestamp: number,
       ephemeral?: boolean,
-      outboxKind: 'chat' | 'control' = 'chat'
+      outboxKind: 'chat' | 'control' = 'chat',
+      silent?: boolean
     ): Promise<boolean> => {
       const myId = identityRef.current;
       if (!myId) return false;
@@ -1104,6 +1107,7 @@ export default function App() {
                 sealedEnvelope,
                 timestamp,
                 ephemeral,
+                ...(silent ? { silent: true } : {}),
               })
             : false;
 
@@ -1117,6 +1121,7 @@ export default function App() {
             iv: 'dr3',
             timestamp,
             kind: outboxKind,
+            ...(silent ? { silent: true } : {}),
           });
         }
         return sent;
@@ -1131,6 +1136,7 @@ export default function App() {
               iv: 'dr3',
               timestamp,
               ephemeral,
+              ...(silent ? { silent: true } : {}),
             })
           : false;
 
@@ -1142,6 +1148,7 @@ export default function App() {
           iv: 'dr3',
           timestamp,
           kind: outboxKind,
+          ...(silent ? { silent: true } : {}),
         });
       }
       return sent;
@@ -3806,6 +3813,7 @@ export default function App() {
               toTargetId: item.toTargetId,
               sealedEnvelope: item.sealedEnvelope,
               timestamp: item.timestamp,
+              ...(item.silent ? { silent: true } : {}),
             })
           : sendEncryptedMessage({
               id: item.id,
@@ -3813,6 +3821,7 @@ export default function App() {
               ciphertext: item.ciphertext,
               iv: item.iv,
               timestamp: item.timestamp,
+              ...(item.silent ? { silent: true } : {}),
             });
       if (ok) {
         flushedIds.add(item.id);
@@ -3925,6 +3934,7 @@ export default function App() {
                   toTargetId: item.toTargetId,
                   sealedEnvelope: item.sealedEnvelope,
                   timestamp: item.timestamp,
+                  ...(item.silent ? { silent: true } : {}),
                 })
               : sendEncryptedMessage({
                   id: item.id,
@@ -3932,6 +3942,7 @@ export default function App() {
                   ciphertext: item.ciphertext,
                   iv: item.iv,
                   timestamp: item.timestamp,
+                  ...(item.silent ? { silent: true } : {}),
                 });
           if (sent) {
             setMessages((prev) =>
@@ -4132,7 +4143,7 @@ export default function App() {
         );
         const res = await ratchetEncryptBytes(effId, latest, wireBytes);
         updateContactRatchet(latest.peerId, res.nextRatchet);
-        await deliverRatchetPayload(latest, res.rawPacket, res.envelope.id, res.envelope.ts, false, 'control');
+        await deliverRatchetPayload(latest, res.rawPacket, res.envelope.id, res.envelope.ts, false, 'control', true);
       } catch {
         networkUnreadIds.forEach((id) => sentReadIdsRef.current.delete(id));
       }
@@ -7361,7 +7372,6 @@ export default function App() {
             onToggleCamera={handleToggleVideoCamera}
             onSwitchCamera={() => void handleSwitchVideoCamera()}
             compactIncoming
-            isRemoteRecordingAudio={Boolean(recordingAudioPeers[videoCallState.peerId])}
           />
         )}
 
@@ -8364,7 +8374,6 @@ export default function App() {
                     onHangup={handleHangupSilentVideoCall}
                     onToggleCamera={handleToggleVideoCamera}
                     onSwitchCamera={() => void handleSwitchVideoCamera()}
-                    isRemoteRecordingAudio={Boolean(recordingAudioPeers[videoCallState.peerId])}
                   />
                 )}
 

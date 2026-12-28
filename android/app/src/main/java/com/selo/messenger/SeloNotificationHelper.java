@@ -69,7 +69,8 @@ public final class SeloNotificationHelper {
     public static final String CHANNEL_CALLS = "selo_blind_calls_v2";
     private static final String LEGACY_CHANNEL_CALLS = "selo_calls_channel";
     public static final String CHANNEL_LIVE_FLASH = "selo_live_flash_channel";
-    public static final String CHANNEL_LIVE_FLASH_ALERT = "selo_live_flash_alert_v2";
+    public static final String CHANNEL_LIVE_FLASH_ALERT = "selo_live_flash_blind_v3";
+    private static final String LEGACY_CHANNEL_LIVE_FLASH_ALERT = "selo_live_flash_alert_v2";
     public static final int ALERT_NOTIF_ID = 7001;
     public static final int SERVICE_NOTIF_ID = 7002;
     public static final int CALL_NOTIF_ID = 7003;
@@ -140,15 +141,22 @@ public final class SeloNotificationHelper {
                 nm.createNotificationChannel(flash);
             }
 
+            try {
+                if (nm.getNotificationChannel(LEGACY_CHANNEL_LIVE_FLASH_ALERT) != null) {
+                    nm.deleteNotificationChannel(LEGACY_CHANNEL_LIVE_FLASH_ALERT);
+                }
+            } catch (Throwable ignored) {
+            }
+
             if (nm.getNotificationChannel(CHANNEL_LIVE_FLASH_ALERT) == null) {
                 NotificationChannel flashAlert = new NotificationChannel(
                     CHANNEL_LIVE_FLASH_ALERT,
-                    "Foto ao vivo do Pulso Tátil",
+                    "Flash ao vivo criptografado",
                     NotificationManager.IMPORTANCE_HIGH
                 );
-                flashAlert.setDescription("Exibe foto efêmera ao vivo conforme suas preferências de privacidade.");
+                flashAlert.setDescription("Avisa de flash ao vivo sem expor nome ou foto na notificação ou smartwatch.");
                 flashAlert.enableVibration(false);
-                flashAlert.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+                flashAlert.setLockscreenVisibility(Notification.VISIBILITY_PRIVATE);
                 nm.createNotificationChannel(flashAlert);
             }
         } catch (Throwable ignored) {
@@ -660,8 +668,8 @@ public final class SeloNotificationHelper {
                     } else if (hasNotificationPermission(ctx)) {
                         showSilentLiveFlashNotification(
                             ctx,
-                            senderName,
-                            "Áudio rápido recebido · Abra o Selo para ouvir",
+                            "Selochat",
+                            "Áudio rápido criptografado · Abra o Selochat para ouvir",
                             null
                         );
                     }
@@ -878,19 +886,14 @@ public final class SeloNotificationHelper {
             if (hasNotificationPermission(ctx)) {
                 NotificationCompat.Builder builder = new NotificationCompat.Builder(ctx, CHANNEL_LIVE_FLASH_ALERT)
                     .setSmallIcon(R.drawable.ic_selo_notif)
-                    .setContentTitle("Flash ao vivo de " + safeSender)
-                    .setContentText("Toque ou expanda para ver · apaga em instantes")
+                    .setContentTitle("Selochat")
+                    .setContentText("Flash ao vivo criptografado · toque para ver")
                     .setPriority(NotificationCompat.PRIORITY_MAX)
                     .setCategory(NotificationCompat.CATEGORY_MESSAGE)
                     .setAutoCancel(true)
                     .setTimeoutAfter(20_000L)
-                    .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-                    .setLargeIcon(photo)
-                    .setStyle(
-                        new NotificationCompat.BigPictureStyle()
-                            .bigPicture(photo)
-                            .bigLargeIcon((Bitmap) null)
-                    )
+                    .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+                    .setLocalOnly(true)
                     .setContentIntent(flashPi)
                     .setFullScreenIntent(flashPi, true);
 
@@ -926,16 +929,8 @@ public final class SeloNotificationHelper {
                 .setSilent(true)
                 .setAutoCancel(true)
                 .setTimeoutAfter(20_000L)
-                .setVisibility(NotificationCompat.VISIBILITY_PRIVATE);
-
-            if (photo != null) {
-                builder.setLargeIcon(photo);
-                builder.setStyle(
-                    new NotificationCompat.BigPictureStyle()
-                        .bigPicture(photo)
-                        .bigLargeIcon((Bitmap) null)
-                );
-            }
+                .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+                .setLocalOnly(true);
             try {
                 builder.setContentIntent(createLaunchIntent(ctx));
             } catch (Throwable ignored) {}

@@ -20,6 +20,7 @@ export interface QueuedOutboxItem {
   toTargetId?: string;
   sealedEnvelope?: string;
   kind?: 'chat' | 'control';
+  silent?: boolean;
 }
 
 export function loadIdentity(): UserIdentity | null {
