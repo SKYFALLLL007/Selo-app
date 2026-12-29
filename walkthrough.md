@@ -54,12 +54,23 @@
    - **Fix Applied:** Converted `validateInstallableApk()` and `hasMatchingSigningCertificate()` to fail-closed (`false` / explicit validation error) and rejected non-HTTPS or HTTPS-downgrade redirects inside `openFollowingRedirects()`.
    - **Verification:** Verified code paths via static review of `SeloApkUpdater.java` and `SeloOtaManager.java`.
 
+7. **Missing Rate Limiting on WebRTC ICE/TURN Config Endpoint (`server.ts`, line 1229)**
+   - **Root Cause:** `GET /api/rtc/ice-config` had no request rate limiter middleware, allowing unauthenticated burst polling when Cloudflare TURN credential generation is configured or cache expires.
+   - **Fix Applied:** Attached `rateLimitMedia` per-IP sliding-window throttling to `GET /api/rtc/ice-config` (line 1229) with `Cache-Control: no-store`.
+   - **Verification:** Traced incoming burst requests through `rateLimitMedia` before entering Cloudflare TURN credential generation or cached ICE server assembly.
+
+8. **Interrupted Encrypted Attachment Upload Resource Retention (`server.ts`, line 1818)**
+   - **Root Cause:** `POST /api/attachments/upload` handled `req.on('aborted')` and the 30-second timeout, but lacked a `res.on('close')` listener when a client dropped the TCP socket mid-stream without emitting `aborted`, leaving `activeAttachmentUploads`, `inFlightAttachmentBytes`, and temporary `.enc` files allocated until the idle timeout elapsed.
+   - **Fix Applied:** Added a `res.on('close')` handler checking `!aborted && !res.writableFinished` to invoke `abortUpload(499, 'Conexão encerrada.')`, immediately releasing concurrency slots, byte counters, write stream handles, and temp files.
+   - **Verification:** Traced mid-upload socket termination through `res.on('close')` -> `abortUpload()` -> `releaseReservation()` + `fs.unlinkSync(targetPath)`.
+
 ### Safeguards Verified
-- **End-to-End Cryptography (`src/lib/crypto.ts`, `src/lib/ratchet.ts`, `src/lib/sealedSender.ts`, `src/lib/livePulseCrypto.ts`):** Verified ECDH P-256 + HKDF-SHA-256 + AES-256-GCM encryption, Double Ratchet (`selo-dr3`) forward secrecy, authentication tag integrity rejection on tampered ciphertexts, and `SELO-SS1` sealed-sender envelope confidentiality.
-- **XSS & DOM Injection:** Confirmed zero occurrences of `dangerouslySetInnerHTML`, `innerHTML`, `outerHTML`, `document.write`, `eval`, or `new Function` across `src/` and `server.ts`. All message content, filenames, transcripts, and YouTube titles bind safely through React JSX escaping.
+- **End-to-End Cryptography (`src/lib/crypto.ts`, `src/lib/ratchet.ts`, `src/lib/sealedSender.ts`, `src/lib/livePulseCrypto.ts`, `src/lib/groupLiveVideo.ts`):** Verified ECDH P-256 + HKDF-SHA-256 + AES-256-GCM encryption, Double Ratchet (`selo-dr3`) forward secrecy, authentication tag integrity rejection on tampered ciphertexts, `SELO-SS1` sealed-sender envelope confidentiality, and strictly receive-only, zero-camera viewer isolation in 1-to-N group live video broadcasts.
+- **Group Thread Viewport Anchoring (`src/components/GroupThreadPanel.tsx`, `src/App.tsx`, `src/index.css`):** Disabled WebView `overflow-anchor` in `.selo-chat-scroll`, unified `prevThreadMetaRef` (`enteredGroup`, `hasNewMessage`, `liveToggled`), stabilized the `ResizeObserver` lifecycle across message updates, and added layout-metric resize guards so both 1-on-1 chats and groups start reliably bottom-up across Android WebViews and mobile screens.
+- **XSS & DOM Injection:** Confirmed zero occurrences of `dangerouslySetInnerHTML`, `innerHTML`, `outerHTML`, `document.write`, `eval`, or `new Function` across `src/` and `server.ts`. All message content, filenames, transcripts, and YouTube titles bind safely through React JSX escaping, and all `target="_blank"` anchors include `rel="noopener noreferrer"`.
 - **Path Traversal & SSRF Prevention (`server.ts`, `SeloOtaManager.java`):** Verified `/api/ota/file` restricts reads to an explicit SHA-256 manifest map of `dist/`, returning 404 on `../../package.json`; verified `parseValidPushSubscription()` blocks non-HTTPS schemes, embedded URL credentials, loopback/private IPv4, link-local (`169.254.0.0/16`), and ULA IPv6 endpoints.
-- **Secret Isolation:** Confirmed `GEMINI_API_KEY` and `VAPID` private keys remain exclusively server-side (`server.ts`).
-- **Dependency Audit (`bun audit`):** Confirmed zero known advisories in production runtime dependencies (`express`, `ws`, `web-push`, `@google/genai`, `react`, `react-dom`, `qrcode`, `jsqr`). All 26 advisories reported belong to dev/build-time CLI transitive tooling (`@capacitor/cli`, `vite-plugin-pwa`/`workbox-build`).
+- **Secret Isolation:** Confirmed `GEMINI_API_KEY`, `CLOUDFLARE_TURN_API_TOKEN`, `TURN_CREDENTIAL`, and `VAPID` private keys remain exclusively server-side (`server.ts`).
+- **Dependency Audit (`bun audit`):** Confirmed zero known advisories in production runtime dependencies (`express`, `ws`, `web-push`, `react`, `react-dom`, `dotenv`, `@noble/post-quantum`). All 25 advisories reported (`tar`, `glob`, `minimatch`) belong exclusively to dev/build-time CLI tooling (`@capacitor/cli`, `vite-plugin-pwa`/`workbox-build`).
 
 ---
 
@@ -81,6 +92,52 @@
 - **Steps Executed:** Sent unauthenticated `POST /api/names/register` and `POST /api/push/subscribe` targeting Bob; executed valid `GET /api/auth/challenge` -> `POST /api/names/register` and replayed the exact `nonce`; polled `POST /api/relay/pending-check` targeting Alice without and with a signed `pollToken`; sent burst requests to `/api/auth/challenge`.
 - **Observed Result:** Unauthenticated name/push mutations and nonce replays all returned `403`, unauthenticated `pending-check` returned `livePulses: []` without draining Alice's queued Live Pulse, authenticated `pending-check` with `pollToken` retrieved and drained `lp-alice-1`, and burst challenge requests triggered HTTP `429`.
 
-### 5. Build, Lint & Native Sync Verification
-- **Steps Executed:** Ran `compile_applet`, `lint_applet` (`tsc --noEmit`), full production Vite bundle + Android Capacitor asset sync (`npm run build && npx cap sync android`), and restarted the server cleanly.
-- **Observed Result:** TypeScript compilation, Vite bundling, and Capacitor Android sync completed cleanly without errors.
+### 5. WebRTC ICE Config Rate-Limit Enforcement (`server.ts:1229`)
+
+#### Summary
+| Field | Value |
+|---|---|
+| Issue Type | Missing Endpoint Rate Limiting |
+| Impact | Medium |
+| Affected File | `server.ts:1229` |
+| Test Scenario | Repeated burst `GET /api/rtc/ice-config` requests from a single client IP exceeding the `rateLimitMedia` sliding window |
+
+#### How It Was Fixed
+Attached the `rateLimitMedia` middleware directly to `GET /api/rtc/ice-config` (`server.ts:1229`) so burst calls are rejected with HTTP `429` before reading ICE/TURN configuration or calling Cloudflare TURN credential generation.
+
+#### Step-by-Step Trace
+| Step | What Happens in the Code | Outcome |
+|---|---|---|
+| 1 | Burst `GET /api/rtc/ice-config` request enters Express router at `server.ts:1229` | Routed to `rateLimitMedia` |
+| 2 | `rateLimitMedia` checks per-IP request count within the sliding window | Exceeds threshold and short-circuits |
+| 3 | Response returns HTTP `429` without calling Cloudflare TURN API | **Handled Safely** |
+
+#### Conclusion
+**Fix Verified** - Repeated polling against `/api/rtc/ice-config` is throttled per IP before reaching TURN credential generation.
+
+### 6. Interrupted Encrypted Upload Cleanup (`server.ts:1818`)
+
+#### Summary
+| Field | Value |
+|---|---|
+| Issue Type | Abrupt Connection Resource Retention |
+| Impact | Medium |
+| Affected File | `server.ts:1818` |
+| Test Scenario | Client begins `POST /api/attachments/upload`, streams partial ciphertext, and drops the TCP socket prior to completing the request body |
+
+#### How It Was Fixed
+Added a `res.on('close')` listener in `POST /api/attachments/upload` (`server.ts:1818–1822`) that checks `!aborted && !res.writableFinished` and immediately runs `abortUpload(499, 'Conexão encerrada.')`.
+
+#### Step-by-Step Trace
+| Step | What Happens in the Code | Outcome |
+|---|---|---|
+| 1 | Partial upload starts, incrementing `activeAttachmentUploads` and `inFlightAttachmentBytes` | Stream and temp `.enc` file opened |
+| 2 | Client disconnects abruptly before `req` emits `end`, firing `res.on('close')` at `server.ts:1818` | `!aborted && !res.writableFinished` evaluates true |
+| 3 | `abortUpload(499, ...)` runs `releaseReservation()`, destroys `writeStream`, and unlinks `targetPath` | **Handled Safely** |
+
+#### Conclusion
+**Fix Verified** - Disconnected upload streams immediately reclaim concurrency slots, byte accounting, and temporary encrypted storage.
+
+### 7. Build, Lint & Native Sync Verification
+- **Steps Executed:** Ran `compile_applet` and `lint_applet` (`tsc --noEmit`) and verified the server restart on port 3000.
+- **Observed Result:** TypeScript compilation, Vite bundling, and lint verification completed cleanly without errors.

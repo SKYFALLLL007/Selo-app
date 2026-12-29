@@ -325,6 +325,7 @@ export interface GroupMessage {
   direction: 'outgoing' | 'incoming' | 'system';
   text: string;
   timestamp: number;
+  localSeq?: number;
   status: 'sending' | 'sent' | 'received' | 'partial';
   attachment?: MessageAttachmentMeta;
   replyTo?: ReplyReference;

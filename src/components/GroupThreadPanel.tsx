@@ -58,6 +58,7 @@ interface GroupThreadPanelProps {
   messages: GroupMessage[];
   contacts: Contact[];
   myPeerId: string;
+  isAppLocked?: boolean;
   connectionState: 'disconnected' | 'connecting' | 'connected';
   voiceMask: VoiceMaskPreset;
   uploadProgress: GroupUploadProgress | null;
@@ -111,6 +112,7 @@ export const GroupThreadPanel: React.FC<GroupThreadPanelProps> = ({
   messages,
   contacts,
   myPeerId,
+  isAppLocked = false,
   connectionState,
   voiceMask,
   uploadProgress,
@@ -145,6 +147,7 @@ export const GroupThreadPanel: React.FC<GroupThreadPanelProps> = ({
   const [isRecordingVideoNote, setIsRecordingVideoNote] = useState(false);
   const [localError, setLocalError] = useState('');
   const [isThreadScrolledUp, setIsThreadScrolledUp] = useState(false);
+  const [newMessagesBelowCount, setNewMessagesBelowCount] = useState(0);
   const [replyTarget, setReplyTarget] = useState<ReplyReference | null>(null);
   const [highlightedMsgId, setHighlightedMsgId] = useState<string | null>(null);
 
@@ -165,6 +168,28 @@ export const GroupThreadPanel: React.FC<GroupThreadPanelProps> = ({
   const fileAttachInputRef = useRef<HTMLInputElement | null>(null);
   const groupAvatarInputRef = useRef<HTMLInputElement | null>(null);
   const threadScrollRef = useRef<HTMLDivElement | null>(null);
+  const threadContentRef = useRef<HTMLDivElement | null>(null);
+  const threadEndRef = useRef<HTMLDivElement | null>(null);
+  const shouldAutoScrollRef = useRef<boolean>(true);
+  const isUserInteractingScrollRef = useRef<boolean>(false);
+  const programmaticScrollLockUntilRef = useRef<number>(0);
+  const lastLayoutMetricsRef = useRef<{ scrollHeight: number; clientHeight: number }>({
+    scrollHeight: 0,
+    clientHeight: 0,
+  });
+  const prevThreadMetaRef = useRef<{
+    groupId: string;
+    locked: boolean;
+    count: number;
+    lastId: string | null;
+    liveOpen: boolean;
+  }>({
+    groupId: '',
+    locked: false,
+    count: 0,
+    lastId: null,
+    liveOpen: false,
+  });
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const recordingStreamRef = useRef<MediaStream | null>(null);
   const recVoiceMaskRef = useRef<VoiceMaskPipeline | null>(null);
@@ -240,10 +265,19 @@ export const GroupThreadPanel: React.FC<GroupThreadPanelProps> = ({
     setRecordingSeconds(0);
   }, []);
 
+  const lastMessageId = messages.length > 0 ? messages[messages.length - 1].id : null;
+  const isLiveOpen = Boolean(liveVideo && liveVideo.groupId === group.id);
+  const hasActiveMessages = messages.length > 0;
+
   const pinThreadToBottomNow = useCallback((smooth = false) => {
     const container = threadScrollRef.current;
     if (!container) return;
+    lastLayoutMetricsRef.current = {
+      scrollHeight: container.scrollHeight,
+      clientHeight: container.clientHeight,
+    };
     const targetTop = Math.max(0, container.scrollHeight - container.clientHeight);
+    programmaticScrollLockUntilRef.current = Date.now() + (smooth ? 340 : 140);
     if (smooth) {
       container.scrollTo({ top: targetTop, behavior: 'smooth' });
     } else {
@@ -277,20 +311,130 @@ export const GroupThreadPanel: React.FC<GroupThreadPanelProps> = ({
   }, [group.id, cleanupAudioRecorder]);
 
   useLayoutEffect(() => {
-    if (!isThreadScrolledUp) {
-      pinThreadToBottomNow(false);
+    if (isAppLocked) {
+      prevThreadMetaRef.current = {
+        groupId: group.id,
+        locked: true,
+        count: messages.length,
+        lastId: lastMessageId,
+        liveOpen: isLiveOpen,
+      };
+      return;
     }
-  }, [group.id, messages.length, showInAppKeyboard, pinThreadToBottomNow, isThreadScrolledUp]);
+
+    const prev = prevThreadMetaRef.current;
+    const enteredGroup = prev.groupId !== group.id || (prev.locked && !isAppLocked);
+    const addedCount = messages.length > prev.count ? messages.length - prev.count : 0;
+    const hasNewMessage = prev.lastId !== lastMessageId || addedCount > 0;
+    const liveToggled = prev.liveOpen !== isLiveOpen;
+
+    prevThreadMetaRef.current = {
+      groupId: group.id,
+      locked: false,
+      count: messages.length,
+      lastId: lastMessageId,
+      liveOpen: isLiveOpen,
+    };
+
+    if (enteredGroup) {
+      shouldAutoScrollRef.current = true;
+      setIsThreadScrolledUp(false);
+      setNewMessagesBelowCount(0);
+      pinThreadToBottomNow(false);
+      const rafId = window.requestAnimationFrame(() => {
+        if (shouldAutoScrollRef.current && !isUserInteractingScrollRef.current) {
+          pinThreadToBottomNow(false);
+        }
+      });
+      const settleTimer = window.setTimeout(() => {
+        if (shouldAutoScrollRef.current && !isUserInteractingScrollRef.current) {
+          pinThreadToBottomNow(false);
+        }
+      }, 90);
+      return () => {
+        window.cancelAnimationFrame(rafId);
+        window.clearTimeout(settleTimer);
+      };
+    }
+
+    if (hasNewMessage) {
+      const lastMsg = messages[messages.length - 1];
+      if (
+        lastMsg?.direction === 'outgoing' ||
+        (shouldAutoScrollRef.current && !isUserInteractingScrollRef.current)
+      ) {
+        shouldAutoScrollRef.current = true;
+        setIsThreadScrolledUp(false);
+        setNewMessagesBelowCount(0);
+        pinThreadToBottomNow(false);
+        const rafId = window.requestAnimationFrame(() => {
+          if (shouldAutoScrollRef.current && !isUserInteractingScrollRef.current) {
+            pinThreadToBottomNow(false);
+          }
+        });
+        return () => window.cancelAnimationFrame(rafId);
+      } else {
+        setIsThreadScrolledUp(true);
+        setNewMessagesBelowCount((count) => count + Math.max(1, addedCount));
+      }
+    } else if (liveToggled && shouldAutoScrollRef.current && !isUserInteractingScrollRef.current) {
+      pinThreadToBottomNow(false);
+      const rafId = window.requestAnimationFrame(() => {
+        if (shouldAutoScrollRef.current && !isUserInteractingScrollRef.current) {
+          pinThreadToBottomNow(false);
+        }
+      });
+      return () => window.cancelAnimationFrame(rafId);
+    }
+  }, [
+    group.id,
+    isAppLocked,
+    messages,
+    messages.length,
+    lastMessageId,
+    isLiveOpen,
+    pinThreadToBottomNow,
+  ]);
 
   useEffect(() => {
-    if (!showInAppKeyboard) return;
+    if (isAppLocked) return;
+    if (typeof ResizeObserver === 'undefined') return;
+    const container = threadScrollRef.current;
+    const content = threadContentRef.current;
+    if (!container && !content) return;
+
+    const observer = new ResizeObserver(() => {
+      if (!shouldAutoScrollRef.current || isUserInteractingScrollRef.current) return;
+      const el = threadScrollRef.current;
+      if (!el) return;
+      lastLayoutMetricsRef.current = {
+        scrollHeight: el.scrollHeight,
+        clientHeight: el.clientHeight,
+      };
+      const targetTop = Math.max(0, el.scrollHeight - el.clientHeight);
+      if (Math.abs(targetTop - el.scrollTop) > 2) {
+        programmaticScrollLockUntilRef.current = Date.now() + 140;
+        el.scrollTop = targetTop;
+      }
+    });
+    if (container) observer.observe(container);
+    if (content) observer.observe(content);
+
+    return () => observer.disconnect();
+  }, [group.id, isAppLocked, hasActiveMessages]);
+
+  useEffect(() => {
+    if (!showInAppKeyboard || isAppLocked) return;
+    shouldAutoScrollRef.current = true;
+    setIsThreadScrolledUp(false);
+    setNewMessagesBelowCount(0);
     const id = window.requestAnimationFrame(() => pinThreadToBottomNow(false));
     const timer = window.setTimeout(() => pinThreadToBottomNow(false), 120);
     return () => {
       window.cancelAnimationFrame(id);
       window.clearTimeout(timer);
     };
-  }, [showInAppKeyboard, pinThreadToBottomNow]);
+  }, [showInAppKeyboard, isAppLocked, pinThreadToBottomNow]);
 
   useEffect(() => {
     const el = composerTextareaRef.current;
@@ -318,6 +462,9 @@ export const GroupThreadPanel: React.FC<GroupThreadPanelProps> = ({
     setDraftText('');
     setKeyboardCursorPos(0);
     setReplyTarget(null);
+    shouldAutoScrollRef.current = true;
+    setIsThreadScrolledUp(false);
+    setNewMessagesBelowCount(0);
     try {
       await onSendMessage(group.id, clean, activeReply);
       window.requestAnimationFrame(() => pinThreadToBottomNow(false));
@@ -444,6 +591,9 @@ export const GroupThreadPanel: React.FC<GroupThreadPanelProps> = ({
       if (blob.size < 256) return;
       const file = new File([blob], `audio-${Date.now()}.${ext}`, { type: mime });
       setSending(true);
+      shouldAutoScrollRef.current = true;
+      setIsThreadScrolledUp(false);
+      setNewMessagesBelowCount(0);
       void onSendFile(group.id, file, false, false).finally(() => {
         setSending(false);
         window.requestAnimationFrame(() => pinThreadToBottomNow(false));
@@ -709,11 +859,62 @@ export const GroupThreadPanel: React.FC<GroupThreadPanelProps> = ({
       <div className="flex-1 min-h-0 relative flex flex-col">
         <div
           ref={threadScrollRef}
-          onScroll={() => {
-            const el = threadScrollRef.current;
-            if (!el) return;
+          onTouchStart={() => {
+            isUserInteractingScrollRef.current = true;
+            programmaticScrollLockUntilRef.current = 0;
+          }}
+          onTouchEnd={() => {
+            isUserInteractingScrollRef.current = false;
+          }}
+          onTouchCancel={() => {
+            isUserInteractingScrollRef.current = false;
+          }}
+          onPointerDown={() => {
+            isUserInteractingScrollRef.current = true;
+            programmaticScrollLockUntilRef.current = 0;
+          }}
+          onPointerUp={() => {
+            isUserInteractingScrollRef.current = false;
+          }}
+          onPointerCancel={() => {
+            isUserInteractingScrollRef.current = false;
+          }}
+          onWheel={() => {
+            programmaticScrollLockUntilRef.current = 0;
+          }}
+          onScroll={(e) => {
+            if (!isUserInteractingScrollRef.current && Date.now() < programmaticScrollLockUntilRef.current) {
+              return;
+            }
+            const el = e.currentTarget;
+            if (
+              !isUserInteractingScrollRef.current &&
+              shouldAutoScrollRef.current &&
+              (el.scrollHeight !== lastLayoutMetricsRef.current.scrollHeight ||
+                el.clientHeight !== lastLayoutMetricsRef.current.clientHeight)
+            ) {
+              lastLayoutMetricsRef.current = {
+                scrollHeight: el.scrollHeight,
+                clientHeight: el.clientHeight,
+              };
+              const targetTop = Math.max(0, el.scrollHeight - el.clientHeight);
+              programmaticScrollLockUntilRef.current = Date.now() + 140;
+              el.scrollTop = targetTop;
+              return;
+            }
+            lastLayoutMetricsRef.current = {
+              scrollHeight: el.scrollHeight,
+              clientHeight: el.clientHeight,
+            };
             const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-            setIsThreadScrolledUp(distanceFromBottom > 120);
+            const atBottom = distanceFromBottom <= 64;
+            shouldAutoScrollRef.current = atBottom;
+            if (atBottom) {
+              setIsThreadScrolledUp(false);
+              setNewMessagesBelowCount(0);
+            } else if (distanceFromBottom > 120) {
+              setIsThreadScrolledUp(true);
+            }
           }}
           className="flex-1 min-h-0 selo-chat-scroll px-2 py-2.5 sm:px-4 sm:py-4"
         >
@@ -730,7 +931,7 @@ export const GroupThreadPanel: React.FC<GroupThreadPanelProps> = ({
               </div>
             </div>
           ) : (
-            <div className="min-h-full w-full flex flex-col justify-end gap-2.5">
+            <div ref={threadContentRef} className="min-h-full w-full flex flex-col justify-end gap-2.5">
               {messages.map((msg) => {
                 if (msg.direction === 'system') {
                   return (
@@ -856,7 +1057,9 @@ export const GroupThreadPanel: React.FC<GroupThreadPanelProps> = ({
                           isOutgoing={isOutgoing}
                           onConsumeViewOnce={() => onConsumeViewOnce(group.id, msg.id)}
                           onMediaLoaded={() => {
-                            if (!isThreadScrolledUp) pinThreadToBottomNow(false);
+                            if (shouldAutoScrollRef.current && !isUserInteractingScrollRef.current) {
+                              pinThreadToBottomNow(false);
+                            }
                           }}
                         />
                       ) : (
@@ -921,20 +1124,32 @@ export const GroupThreadPanel: React.FC<GroupThreadPanelProps> = ({
                   </div>
                 );
               })}
+              <div ref={threadEndRef} className="h-px shrink-0" aria-hidden="true" />
             </div>
           )}
         </div>
 
-        {isThreadScrolledUp && (
+        {isThreadScrolledUp && messages.length > 0 && (
           <button
             type="button"
             onClick={() => {
-              pinThreadToBottomNow(true);
+              shouldAutoScrollRef.current = true;
               setIsThreadScrolledUp(false);
+              setNewMessagesBelowCount(0);
+              pinThreadToBottomNow(true);
             }}
-            aria-label="Ir para o final"
-            className="absolute right-3 bottom-3 h-10 w-10 rounded-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 shadow-md flex items-center justify-center text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 cursor-pointer"
+            aria-label={
+              newMessagesBelowCount > 0
+                ? `Ir para ${newMessagesBelowCount} nova(s) mensagem(ns)`
+                : 'Ir para o final'
+            }
+            className="absolute right-3 bottom-3 sm:right-5 sm:bottom-4 z-20 inline-flex items-center gap-1.5 rounded-full border border-slate-200 dark:border-slate-700 bg-white/95 dark:bg-slate-800/95 backdrop-blur-xs shadow-lg px-2.5 py-2 text-slate-700 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-700 active:scale-95 transition-all cursor-pointer"
           >
+            {newMessagesBelowCount > 0 && (
+              <span className="min-w-[20px] h-5 px-1.5 rounded-full bg-teal-700 text-white text-[11px] font-bold tabular-nums inline-flex items-center justify-center">
+                {newMessagesBelowCount > 99 ? '99+' : newMessagesBelowCount}
+              </span>
+            )}
             <ChevronDown className="w-5 h-5" />
           </button>
         )}
@@ -956,6 +1171,9 @@ export const GroupThreadPanel: React.FC<GroupThreadPanelProps> = ({
             const f = e.target.files?.[0];
             if (f) {
               setSending(true);
+              shouldAutoScrollRef.current = true;
+              setIsThreadScrolledUp(false);
+              setNewMessagesBelowCount(0);
               void onSendFile(group.id, f).finally(() => {
                 setSending(false);
                 window.requestAnimationFrame(() => pinThreadToBottomNow(false));
@@ -1185,6 +1403,9 @@ export const GroupThreadPanel: React.FC<GroupThreadPanelProps> = ({
             const ok = await onSendFile(group.id, videoFile, false, true);
             if (ok) {
               setIsRecordingVideoNote(false);
+              shouldAutoScrollRef.current = true;
+              setIsThreadScrolledUp(false);
+              setNewMessagesBelowCount(0);
               window.requestAnimationFrame(() => pinThreadToBottomNow(false));
             }
             return ok;

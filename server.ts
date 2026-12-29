@@ -1226,7 +1226,7 @@ async function startServer() {
 
   let cachedIceConfig: { expiresAt: number; iceServers: IceServerEntry[] } | null = null;
 
-  app.get('/api/rtc/ice-config', async (_req, res) => {
+  app.get('/api/rtc/ice-config', rateLimitMedia, async (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     const now = Date.now();
     if (cachedIceConfig && cachedIceConfig.expiresAt > now) {
@@ -1815,6 +1815,11 @@ async function startServer() {
     });
 
     req.on('aborted', () => abortUpload(400, 'Envio interrompido.'));
+    res.on('close', () => {
+      if (!aborted && !res.writableFinished) {
+        abortUpload(499, 'Conexão encerrada.');
+      }
+    });
     req.on('error', () => abortUpload(400, 'Falha na transmissão do arquivo.'));
     writeStream.on('error', () => abortUpload(500, 'Erro ao gravar arquivo cifrado.'));
 

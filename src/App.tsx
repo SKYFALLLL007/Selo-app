@@ -617,7 +617,25 @@ export default function App() {
   const shouldAutoScrollRef = useRef<boolean>(true);
   const isUserInteractingScrollRef = useRef<boolean>(false);
   const programmaticScrollLockUntilRef = useRef<number>(0);
+  const lastLayoutMetricsRef = useRef<{ scrollHeight: number; clientHeight: number }>({
+    scrollHeight: 0,
+    clientHeight: 0,
+  });
   const nextLocalSeqRef = useRef<number>(Date.now());
+  const nextGroupSeqRef = useRef<number>(Date.now());
+  const allocateGroupLocalSeq = useCallback((existing: GroupMessage[], groupId: string): number => {
+    let maxSeq = nextGroupSeqRef.current;
+    for (let i = 0; i < existing.length; i += 1) {
+      const item = existing[i];
+      if (item.groupId === groupId) {
+        const seq = item.localSeq ?? item.timestamp;
+        if (seq > maxSeq) maxSeq = seq;
+      }
+    }
+    const nextSeq = Math.max(Date.now(), maxSeq + 1);
+    nextGroupSeqRef.current = nextSeq;
+    return nextSeq;
+  }, []);
   const [isThreadScrolledUp, setIsThreadScrolledUp] = useState(false);
   const [newMessagesBelowCount, setNewMessagesBelowCount] = useState(0);
   const [typingPeers, setTypingPeers] = useState<Record<string, boolean>>({});
@@ -1470,6 +1488,7 @@ export default function App() {
       const ts = Number.isFinite(timestamp) && timestamp > 0 ? timestamp : Date.now();
       setGroupMessages((prev) => {
         if (prev.some((m) => m.id === msgId)) return prev;
+        const localSeq = allocateGroupLocalSeq(prev, groupId);
         const sysMsg: GroupMessage = {
           id: msgId,
           groupId,
@@ -1478,6 +1497,7 @@ export default function App() {
           direction: 'system',
           text: cleanText,
           timestamp: ts,
+          localSeq,
           status: 'received',
         };
         const next = [...prev, sysMsg].slice(-1000);
@@ -1777,6 +1797,7 @@ export default function App() {
                 const msgText = ev.text.trim().slice(0, 4000);
                 setGroupMessages((prev) => {
                   if (prev.some((m) => m.id === msgId)) return prev;
+                  const localSeq = allocateGroupLocalSeq(prev, activeExisting.id);
                   const next = [
                     ...prev,
                     {
@@ -1787,6 +1808,7 @@ export default function App() {
                       direction: 'incoming' as const,
                       text: msgText,
                       timestamp: ev.sentAt || incoming.timestamp,
+                      localSeq,
                       status: 'received' as const,
                       ...(ev.replyTo ? { replyTo: ev.replyTo } : {}),
                     },
@@ -1873,6 +1895,7 @@ export default function App() {
 
                 setGroupMessages((prev) => {
                   if (prev.some((m) => m.id === msgId)) return prev;
+                  const localSeq = allocateGroupLocalSeq(prev, activeExisting.id);
                   const next = [
                     ...prev,
                     {
@@ -1883,6 +1906,7 @@ export default function App() {
                       direction: 'incoming' as const,
                       text: caption,
                       timestamp: ev.sentAt || incoming.timestamp,
+                      localSeq,
                       status: 'received' as const,
                       attachment: { ...att, size: fileBytes!.length },
                       ...(att.viewOnce ? { viewOnce: true } : {}),
@@ -2000,6 +2024,7 @@ export default function App() {
                       for (const item of toReplay) {
                         if (next.some((m) => m.id === item.msgId)) continue;
                         if (item.timestamp > latestTs) latestTs = item.timestamp;
+                        const localSeq = allocateGroupLocalSeq(next, existing.id);
                         next.push({
                           id: item.msgId,
                           groupId: existing.id,
@@ -2008,6 +2033,7 @@ export default function App() {
                           direction: 'incoming' as const,
                           text: item.text,
                           timestamp: item.timestamp,
+                          localSeq,
                           status: 'received' as const,
                           ...(item.replyTo ? { replyTo: item.replyTo } : {}),
                         });
@@ -5222,7 +5248,7 @@ export default function App() {
       selectedGroupId
         ? groupMessages
             .filter((m) => m.groupId === selectedGroupId)
-            .sort((a, b) => a.timestamp - b.timestamp)
+            .sort((a, b) => (a.localSeq ?? a.timestamp) - (b.localSeq ?? b.timestamp))
         : [],
     [groupMessages, selectedGroupId]
   );
@@ -5261,8 +5287,12 @@ export default function App() {
   const pinThreadToBottomNow = useCallback((smooth = false) => {
     const container = threadScrollContainerRef.current;
     if (!container) return;
+    lastLayoutMetricsRef.current = {
+      scrollHeight: container.scrollHeight,
+      clientHeight: container.clientHeight,
+    };
     const targetTop = Math.max(0, container.scrollHeight - container.clientHeight);
-    programmaticScrollLockUntilRef.current = Date.now() + (smooth ? 320 : 80);
+    programmaticScrollLockUntilRef.current = Date.now() + (smooth ? 340 : 140);
     if (smooth) {
       container.scrollTo({ top: targetTop, behavior: 'smooth' });
     } else {
@@ -5427,9 +5457,13 @@ export default function App() {
       if (!shouldAutoScrollRef.current || isUserInteractingScrollRef.current) return;
       const el = threadScrollContainerRef.current;
       if (!el) return;
+      lastLayoutMetricsRef.current = {
+        scrollHeight: el.scrollHeight,
+        clientHeight: el.clientHeight,
+      };
       const targetTop = Math.max(0, el.scrollHeight - el.clientHeight);
       if (Math.abs(targetTop - el.scrollTop) > 2) {
-        programmaticScrollLockUntilRef.current = Date.now() + 80;
+        programmaticScrollLockUntilRef.current = Date.now() + 140;
         el.scrollTop = targetTop;
       }
     });
@@ -6411,18 +6445,22 @@ export default function App() {
 
       const now = Date.now();
       const msgId = `gm_${crypto.randomUUID().replace(/-/g, '').slice(0, 20)}`;
-      const localMsg: GroupMessage = {
-        id: msgId,
-        groupId,
-        senderPeerId: myId.peerId,
-        senderName: myId.displayName,
-        direction: 'outgoing',
-        text,
-        timestamp: now,
-        status: 'sending',
-        ...(replyTo ? { replyTo } : {}),
-      };
-      setGroupMessages((prev) => [...prev, localMsg].slice(-1000));
+      setGroupMessages((prev) => {
+        const localSeq = allocateGroupLocalSeq(prev, groupId);
+        const localMsg: GroupMessage = {
+          id: msgId,
+          groupId,
+          senderPeerId: myId.peerId,
+          senderName: myId.displayName,
+          direction: 'outgoing',
+          text,
+          timestamp: now,
+          localSeq,
+          status: 'sending',
+          ...(replyTo ? { replyTo } : {}),
+        };
+        return [...prev, localMsg].slice(-1000);
+      });
       setGroups((prev) =>
         prev.map((g) => (g.id === groupId ? { ...g, lastMessageAt: now, updatedAt: now } : g))
       );
@@ -6540,8 +6578,9 @@ export default function App() {
             : 'Vídeo'
           : safeName;
 
-        setGroupMessages((prev) =>
-          [
+        setGroupMessages((prev) => {
+          const localSeq = allocateGroupLocalSeq(prev, groupId);
+          return [
             ...prev,
             {
               id: msgId,
@@ -6551,12 +6590,13 @@ export default function App() {
               direction: 'outgoing' as const,
               text: caption,
               timestamp: now,
+              localSeq,
               status: 'sending' as const,
               attachment: attMeta,
               ...(forceViewOnce ? { viewOnce: true } : {}),
             },
-          ].slice(-1000)
-        );
+          ].slice(-1000);
+        });
         setGroups((prev) =>
           prev.map((g) => (g.id === groupId ? { ...g, lastMessageAt: now, updatedAt: now } : g))
         );
@@ -10337,6 +10377,7 @@ export default function App() {
               messages={activeGroupMessages}
               contacts={contacts}
               myPeerId={identity.peerId}
+              isAppLocked={isAppLocked}
               connectionState={connectionState}
               voiceMask={appearance.voiceMask ?? 'off'}
               uploadProgress={groupUploadProgress}
@@ -10830,11 +10871,33 @@ export default function App() {
                 onPointerCancel={() => {
                   isUserInteractingScrollRef.current = false;
                 }}
+                onWheel={() => {
+                  programmaticScrollLockUntilRef.current = 0;
+                }}
                 onScroll={(e) => {
                   if (!isUserInteractingScrollRef.current && Date.now() < programmaticScrollLockUntilRef.current) {
                     return;
                   }
                   const el = e.currentTarget;
+                  if (
+                    !isUserInteractingScrollRef.current &&
+                    shouldAutoScrollRef.current &&
+                    (el.scrollHeight !== lastLayoutMetricsRef.current.scrollHeight ||
+                      el.clientHeight !== lastLayoutMetricsRef.current.clientHeight)
+                  ) {
+                    lastLayoutMetricsRef.current = {
+                      scrollHeight: el.scrollHeight,
+                      clientHeight: el.clientHeight,
+                    };
+                    const targetTop = Math.max(0, el.scrollHeight - el.clientHeight);
+                    programmaticScrollLockUntilRef.current = Date.now() + 140;
+                    el.scrollTop = targetTop;
+                    return;
+                  }
+                  lastLayoutMetricsRef.current = {
+                    scrollHeight: el.scrollHeight,
+                    clientHeight: el.clientHeight,
+                  };
                   const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
                   const atBottom = distanceFromBottom <= 64;
                   shouldAutoScrollRef.current = atBottom;

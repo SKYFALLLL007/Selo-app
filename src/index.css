@@ -52,7 +52,7 @@ html.selo-anti-screenshot .selo-protected-chat:focus-within {
   overscroll-behavior-y: contain;
   -webkit-overflow-scrolling: touch;
   touch-action: pan-y;
-  overflow-anchor: auto;
+  overflow-anchor: none;
 }
 
 
