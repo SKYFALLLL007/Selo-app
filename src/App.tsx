@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   AudioWaveform,
   Bell,
+  BellOff,
   Camera,
   Check,
   CheckCheck,
@@ -1509,6 +1510,7 @@ export default function App() {
                   createdAt: existing?.createdAt || ev.sentAt,
                   updatedAt: ev.sentAt,
                   lastMessageAt: existing?.lastMessageAt || ev.sentAt,
+                  ...(existing?.muted ? { muted: true } : {}),
                 };
                 setGroups((prev) => {
                   const filtered = prev.filter((g) => g.id !== nextGroup.id);
@@ -1562,7 +1564,9 @@ export default function App() {
                     [existing.id]: (prev[existing.id] || 0) + 1,
                   }));
                 }
-                notifyIfNeeded(existing.name, senderPeerId, `${senderName}: ${msgText.slice(0, 120)}`);
+                if (!existing.muted) {
+                  notifyIfNeeded(existing.name, senderPeerId, `${senderName}: ${msgText.slice(0, 120)}`);
+                }
                 return;
               }
 
@@ -1643,7 +1647,9 @@ export default function App() {
                     [existing.id]: (prev[existing.id] || 0) + 1,
                   }));
                 }
-                notifyIfNeeded(existing.name, senderPeerId, `${senderName}: ${caption}`);
+                if (!existing.muted) {
+                  notifyIfNeeded(existing.name, senderPeerId, `${senderName}: ${caption}`);
+                }
                 return;
               }
 
@@ -6020,6 +6026,14 @@ export default function App() {
     [fanOutGroupEvent]
   );
 
+  const handleToggleGroupMute = useCallback((groupId: string) => {
+    setGroups((prev) => {
+      const next = prev.map((g) => (g.id === groupId ? { ...g, muted: !g.muted } : g));
+      groupsRef.current = next;
+      return next;
+    });
+  }, []);
+
   useEffect(() => {
     const syncAutoCreds = () => {
       setAutoVaultCreds(loadAutoVaultCredentials());
@@ -8639,8 +8653,16 @@ export default function App() {
                       </div>
                       <div className="flex-1 min-w-0">
                         <div className="flex items-center justify-between gap-2">
-                          <span className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
-                            {group.name}
+                          <span className="inline-flex items-center gap-1.5 min-w-0">
+                            <span className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+                              {group.name}
+                            </span>
+                            {group.muted && (
+                              <BellOff
+                                className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500 shrink-0"
+                                aria-label="Silenciado"
+                              />
+                            )}
                           </span>
                           {gUnread > 0 ? (
                             <span className="min-w-[20px] h-5 px-1.5 rounded-full bg-teal-700 text-white text-[11px] font-semibold inline-flex items-center justify-center shrink-0 tabular-nums">
@@ -8976,6 +8998,7 @@ export default function App() {
               onRenameGroup={handleRenameGroup}
               onClearMessages={handleClearGroupMessages}
               onLeaveGroup={handleLeaveGroup}
+              onToggleMute={handleToggleGroupMute}
             />
           )}
 
@@ -9567,8 +9590,8 @@ export default function App() {
                             isRegularAudioBubble || isRegularImageBubble || isRegularVideoBubble
                               ? 'max-w-[94%] sm:max-w-[82%] selo-protected-chat'
                               : isIncomingFullText
-                              ? 'w-fit max-w-[85%] sm:max-w-[78%] px-0.5 py-0.5 text-[16px] leading-[1.35] whitespace-pre-wrap break-words text-[#1f1f1f] dark:text-[#e3e3e3] selo-protected-chat'
-                              : `w-fit max-w-[85%] sm:max-w-[78%] rounded-2xl px-2.5 py-1.5 text-[16px] leading-[1.35] whitespace-pre-wrap break-words selo-protected-chat ${
+                              ? 'w-fit max-w-[85%] sm:max-w-[78%] px-0.5 py-0.5 text-[17px] leading-[1.35] whitespace-pre-wrap break-words text-[#1f1f1f] dark:text-[#e3e3e3] selo-protected-chat'
+                              : `w-fit max-w-[85%] sm:max-w-[78%] rounded-2xl px-2.5 py-1.5 text-[17px] leading-[1.35] whitespace-pre-wrap break-words selo-protected-chat ${
                                   isOutgoing
                                     ? 'bg-teal-700 text-slate-50 rounded-br-sm'
                                     : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-[#1f1f1f] dark:text-[#e3e3e3] rounded-bl-sm'

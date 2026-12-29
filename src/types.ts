@@ -301,6 +301,7 @@ export interface SeloGroup {
   createdAt: number;
   updatedAt: number;
   lastMessageAt?: number;
+  muted?: boolean;
 }
 
 export interface GroupMessage {

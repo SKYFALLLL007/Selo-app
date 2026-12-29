@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
+  Bell,
+  BellOff,
   Camera,
   Check,
   CheckCheck,
@@ -70,6 +72,7 @@ interface GroupThreadPanelProps {
   onRenameGroup: (groupId: string, newName: string) => Promise<void>;
   onClearMessages: (groupId: string, clearForAll?: boolean) => Promise<void>;
   onLeaveGroup: (groupId: string, options?: LeaveGroupOptions) => Promise<void>;
+  onToggleMute: (groupId: string) => void;
 }
 
 function formatMessageTime(ts: number): string {
@@ -108,6 +111,7 @@ export const GroupThreadPanel: React.FC<GroupThreadPanelProps> = ({
   onRenameGroup,
   onClearMessages,
   onLeaveGroup,
+  onToggleMute,
 }) => {
   const [draftText, setDraftText] = useState('');
   const [showInAppKeyboard, setShowInAppKeyboard] = useState(false);
@@ -476,9 +480,17 @@ export const GroupThreadPanel: React.FC<GroupThreadPanelProps> = ({
               </div>
             </div>
             <div className="min-w-0 flex-1">
-              <h2 className="text-sm sm:text-lg font-semibold text-slate-900 dark:text-slate-100 truncate leading-tight">
-                {group.name}
-              </h2>
+              <div className="flex items-center gap-1.5 min-w-0">
+                <h2 className="text-sm sm:text-lg font-semibold text-slate-900 dark:text-slate-100 truncate leading-tight">
+                  {group.name}
+                </h2>
+                {group.muted && (
+                  <BellOff
+                    className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500 shrink-0"
+                    aria-label="Grupo silenciado"
+                  />
+                )}
+              </div>
               <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 truncate tabular-nums flex items-center gap-1.5 leading-tight mt-0.5">
                 <span>
                   {group.members.length} {group.members.length === 1 ? 'participante' : 'participantes'}
@@ -610,7 +622,7 @@ export const GroupThreadPanel: React.FC<GroupThreadPanelProps> = ({
                     } ${isHighlighted ? 'bg-teal-500/15 dark:bg-teal-400/15 ring-2 ring-teal-500/40 px-1 py-0.5' : ''}`}
                   >
                     {!isOutgoing && (
-                      <span className="text-[11px] font-semibold text-teal-700 dark:text-teal-400 px-0.5 mb-0.5 truncate max-w-[85%]">
+                      <span className="text-[16px] font-semibold text-teal-700 dark:text-teal-400 px-0.5 mb-1 truncate max-w-[85%] leading-snug">
                         {senderDisplayLabel}
                       </span>
                     )}
@@ -619,8 +631,8 @@ export const GroupThreadPanel: React.FC<GroupThreadPanelProps> = ({
                         isRegularAudioBubble || isRegularImageBubble || isRegularVideoBubble
                           ? 'max-w-[94%] sm:max-w-[82%] selo-protected-chat'
                           : isIncomingFullText
-                          ? 'w-fit max-w-[85%] sm:max-w-[78%] px-0.5 py-0.5 text-[16px] leading-[1.35] whitespace-pre-wrap break-words text-[#1f1f1f] dark:text-[#e3e3e3] selo-protected-chat'
-                          : `w-fit max-w-[85%] sm:max-w-[78%] rounded-2xl px-2.5 py-1.5 text-[16px] leading-[1.35] whitespace-pre-wrap break-words selo-protected-chat ${
+                          ? 'w-fit max-w-[85%] sm:max-w-[78%] px-0.5 py-0.5 text-[17px] leading-[1.35] whitespace-pre-wrap break-words text-[#1f1f1f] dark:text-[#e3e3e3] selo-protected-chat'
+                          : `w-fit max-w-[85%] sm:max-w-[78%] rounded-2xl px-2.5 py-1.5 text-[17px] leading-[1.35] whitespace-pre-wrap break-words selo-protected-chat ${
                               isOutgoing
                                 ? 'bg-teal-700 text-slate-50 rounded-br-sm'
                                 : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-[#1f1f1f] dark:text-[#e3e3e3] rounded-bl-sm'
@@ -1057,6 +1069,22 @@ export const GroupThreadPanel: React.FC<GroupThreadPanelProps> = ({
 
             <div className="p-5 space-y-4 overflow-y-auto flex-1">
               <div className="space-y-2">
+                <button
+                  type="button"
+                  onClick={() => onToggleMute(group.id)}
+                  className={`w-full min-h-[40px] rounded-xl border px-3.5 py-2 text-xs font-medium flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                    group.muted
+                      ? 'border-teal-200 dark:border-teal-900/60 bg-teal-50/70 dark:bg-teal-950/30 text-teal-800 dark:text-teal-300 hover:bg-teal-100/70 dark:hover:bg-teal-950/50'
+                      : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  <span>{group.muted ? 'Grupo silenciado (reativar)' : 'Silenciar grupo'}</span>
+                  {group.muted ? (
+                    <Bell className="w-3.5 h-3.5 shrink-0" />
+                  ) : (
+                    <BellOff className="w-3.5 h-3.5 shrink-0" />
+                  )}
+                </button>
                 {!confirmClear ? (
                   <button
                     type="button"
