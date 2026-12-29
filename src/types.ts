@@ -104,6 +104,13 @@ export interface YouTubeShareMeta {
   title?: string;
 }
 
+export interface ReplyReference {
+  id: string;
+  senderName: string;
+  text: string;
+  isOutgoing?: boolean;
+}
+
 export interface ChatMessage {
   id: string;
   contactPeerId: string;
@@ -117,6 +124,7 @@ export interface ChatMessage {
   ratchetStep?: number;
   attachment?: MessageAttachmentMeta;
   youtubeShare?: YouTubeShareMeta;
+  replyTo?: ReplyReference;
   expiresAt?: number;
   viewOnce?: boolean;
   isViewed?: boolean;
@@ -274,3 +282,82 @@ export interface OfflineMessageEnvelope {
   iv: string;
   ts: number;
 }
+
+export const MAX_GROUP_MEMBERS = 20;
+
+export interface GroupMember {
+  peerId: string;
+  displayName: string;
+  publicKeyJwk?: PublicKeyJwk;
+  pqPublicKeyB64?: string;
+  joinedAt: number;
+}
+
+export interface SeloGroup {
+  id: string;
+  name: string;
+  creatorPeerId: string;
+  members: GroupMember[];
+  createdAt: number;
+  updatedAt: number;
+  lastMessageAt?: number;
+}
+
+export interface GroupMessage {
+  id: string;
+  groupId: string;
+  senderPeerId: string;
+  senderName: string;
+  direction: 'outgoing' | 'incoming';
+  text: string;
+  timestamp: number;
+  status: 'sending' | 'sent' | 'received' | 'partial';
+  attachment?: MessageAttachmentMeta;
+  replyTo?: ReplyReference;
+  viewOnce?: boolean;
+  isViewed?: boolean;
+}
+
+export type GroupSyncAction =
+  | 'invite'
+  | 'message'
+  | 'file'
+  | 'add-member'
+  | 'remove-member'
+  | 'leave'
+  | 'rename'
+  | 'clear-history'
+  | 'dissolve';
+
+export type LeaveGroupOptions =
+  | { mode: 'leave' }
+  | { mode: 'transfer'; newCreatorPeerId?: string }
+  | { mode: 'dissolve' };
+
+export interface GroupFilePointer {
+  id: string;
+  keyB64: string;
+  ivB64: string;
+  sha256: string;
+  deleteToken: string;
+  cipherSize: number;
+}
+
+export interface GroupSyncEvent {
+  action: GroupSyncAction;
+  groupId: string;
+  groupName?: string;
+  creatorPeerId?: string;
+  newCreatorPeerId?: string;
+  members?: GroupMember[];
+  targetPeerId?: string;
+  msgId?: string;
+  text?: string;
+  senderName?: string;
+  attachment?: MessageAttachmentMeta;
+  filePointer?: GroupFilePointer;
+  inlineFileB64?: string;
+  replyTo?: ReplyReference;
+  sentAt: number;
+}
+

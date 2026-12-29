@@ -163,7 +163,8 @@ export async function deleteRemoteEncryptedAttachment(
 }
 
 export async function downloadAndDecryptAttachment(
-  pointer: EncryptedBlobPointer
+  pointer: EncryptedBlobPointer,
+  skipDelete = false
 ): Promise<Uint8Array> {
   if (
     !HEX_64_RE.test(pointer.id) ||
@@ -243,8 +244,10 @@ export async function downloadAndDecryptAttachment(
     throw new Error('Não foi possível decifrar o arquivo recebido.');
   }
 
-  // Tell server to erase the encrypted blob immediately after verified decryption
-  void deleteRemoteEncryptedAttachment(pointer.id, pointer.deleteToken);
+  // Tell server to erase the encrypted blob immediately after verified decryption (1-to-1 only; groups rely on TTL)
+  if (!skipDelete) {
+    void deleteRemoteEncryptedAttachment(pointer.id, pointer.deleteToken);
+  }
 
   return new Uint8Array(plainBuf);
 }

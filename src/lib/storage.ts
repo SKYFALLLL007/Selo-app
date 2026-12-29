@@ -1,10 +1,12 @@
 import { clearAllAttachments } from './fileStore';
 import { getSecureItem, setSecureItem, removeSecureItem, wipeSecureStorage } from './secureLocalStore';
-import type { ChatMessage, Contact, PendingAliasRecord, UserIdentity } from '../types';
+import type { ChatMessage, Contact, GroupMessage, PendingAliasRecord, SeloGroup, UserIdentity } from '../types';
 
 const IDENTITY_KEY = 'selo_identity_v1';
 const CONTACTS_KEY = 'selo_contacts_v1';
 const MESSAGES_KEY = 'selo_messages_v1';
+const GROUPS_KEY = 'selo_groups_v1';
+const GROUP_MESSAGES_KEY = 'selo_group_messages_v1';
 const OUTBOX_KEY = 'selo_outbox_v1';
 const OUTBOX_HANDSHAKES_KEY = 'selo_outbox_handshakes_v1';
 const SEARCHABLE_KEY = 'selo_searchable_v1';
@@ -71,6 +73,36 @@ export function loadMessages(): ChatMessage[] {
 
 export function saveMessages(messages: ChatMessage[]): void {
   setSecureItem(MESSAGES_KEY, JSON.stringify(messages));
+}
+
+export function loadGroups(): SeloGroup[] {
+  try {
+    const raw = getSecureItem(GROUPS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as SeloGroup[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveGroups(groups: SeloGroup[]): void {
+  setSecureItem(GROUPS_KEY, JSON.stringify(groups));
+}
+
+export function loadGroupMessages(): GroupMessage[] {
+  try {
+    const raw = getSecureItem(GROUP_MESSAGES_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as GroupMessage[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveGroupMessages(groupMessages: GroupMessage[]): void {
+  setSecureItem(GROUP_MESSAGES_KEY, JSON.stringify(groupMessages.slice(-1000)));
 }
 
 export function loadOutbox(): QueuedOutboxItem[] {
@@ -162,6 +194,8 @@ export function wipeAllLocalData(): void {
     localStorage.removeItem(IDENTITY_KEY);
     localStorage.removeItem(CONTACTS_KEY);
     localStorage.removeItem(MESSAGES_KEY);
+    localStorage.removeItem(GROUPS_KEY);
+    localStorage.removeItem(GROUP_MESSAGES_KEY);
     localStorage.removeItem(OUTBOX_KEY);
     localStorage.removeItem(OUTBOX_HANDSHAKES_KEY);
     localStorage.removeItem(SEARCHABLE_KEY);

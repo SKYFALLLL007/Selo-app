@@ -30,6 +30,7 @@ import {
   Play,
   Radio,
   RefreshCw,
+  Reply,
   Search,
   Send,
   ShieldAlert,
@@ -41,6 +42,7 @@ import {
   Tv,
   Unlink,
   UserPlus,
+  Users,
   Video,
   Waves,
   Wifi,
@@ -137,12 +139,16 @@ import {
   loadContacts,
   loadIdentity,
   loadMessages,
+  loadGroupMessages,
+  loadGroups,
   loadOutbox,
   loadPendingAliases,
   loadPendingOutboxHandshakes,
   loadRevokedPeers,
   loadSearchablePreference,
   saveContacts,
+  saveGroupMessages,
+  saveGroups,
   saveIdentity,
   saveMessages,
   saveOutbox,
@@ -168,6 +174,8 @@ import {
   encodeFileRefWirePayload,
   encodeFileWirePayload,
   encodeGameWirePayload,
+  encodeGroupWirePayload,
+  encodeReplyWirePayload,
   encodeTextWireBytes,
   encodeYouTubeWirePayload,
   isPreviewableImageMime,
@@ -192,19 +200,26 @@ import {
   type IncomingSealedRelayMessage,
 } from './hooks/useLocalRelay';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
-import type {
-  ChatMessage,
-  Contact,
-  DirectoryPeer,
-  GameSyncEvent,
-  IncomingCallSignal,
-  MessageTransport,
-  PendingAliasRecord,
-  PendingConnectionRequest,
-  RatchetState,
-  UserIdentity,
-  VoiceMaskPreset,
-  YouTubeSyncEvent,
+import {
+  MAX_GROUP_MEMBERS,
+  type ChatMessage,
+  type Contact,
+  type DirectoryPeer,
+  type GameSyncEvent,
+  type GroupMember,
+  type GroupMessage,
+  type GroupSyncEvent,
+  type IncomingCallSignal,
+  type LeaveGroupOptions,
+  type MessageTransport,
+  type PendingAliasRecord,
+  type PendingConnectionRequest,
+  type RatchetState,
+  type ReplyReference,
+  type SeloGroup,
+  type UserIdentity,
+  type VoiceMaskPreset,
+  type YouTubeSyncEvent,
 } from './types';
 import {
   AttachmentBubble,
@@ -231,6 +246,8 @@ import {
 } from './components/GamesSandboxModal';
 import { VaultModal } from './components/VaultModal';
 import { VaultSafeIcon } from './components/VaultSafeIcon';
+import { CreateGroupModal } from './components/CreateGroupModal';
+import { GroupThreadPanel, type GroupUploadProgress } from './components/GroupThreadPanel';
 import { SeloSentinelModal } from './components/SeloSentinelModal';
 import { SeloMotorDigitalModal } from './components/SeloMotorDigitalModal';
 import {
@@ -303,6 +320,15 @@ export default function App() {
   const [messages, setMessages] = useState<ChatMessage[]>(() =>
     loadMessages().filter((m) => m.expiresAt === undefined || m.expiresAt > Date.now())
   );
+  const [groups, setGroups] = useState<SeloGroup[]>(() => loadGroups());
+  const [groupMessages, setGroupMessages] = useState<GroupMessage[]>(() => loadGroupMessages());
+  const [selectedGroupId, setSelectedGroupId] = useState<string | null>(null);
+  const [showCreateGroupModal, setShowCreateGroupModal] = useState(false);
+  const [unreadByGroup, setUnreadByGroup] = useState<Record<string, number>>({});
+  const [groupUploadProgress, setGroupUploadProgress] = useState<GroupUploadProgress | null>(null);
+  const [groupComposerError, setGroupComposerError] = useState('');
+  const [chatReplyTarget, setChatReplyTarget] = useState<ReplyReference | null>(null);
+  const [highlightedChatMsgId, setHighlightedChatMsgId] = useState<string | null>(null);
 
   const [appearance, setAppearance] = useState<AppearancePreferences>(() =>
     loadAppearancePreferences()
@@ -671,6 +697,14 @@ export default function App() {
   }, [messages]);
 
   useEffect(() => {
+    saveGroups(groups);
+  }, [groups]);
+
+  useEffect(() => {
+    saveGroupMessages(groupMessages);
+  }, [groupMessages]);
+
+  useEffect(() => {
     saveOutbox(outbox);
   }, [outbox]);
 
@@ -743,12 +777,16 @@ export default function App() {
   const identityRef = useRef(identity);
   const contactsRef = useRef(contacts);
   const messagesRef = useRef(messages);
+  const groupsRef = useRef(groups);
+  const groupMessagesRef = useRef(groupMessages);
   const outboxRef = useRef(outbox);
   const outboxHandshakesRef = useRef(outboxHandshakes);
   const pendingAliasesRef = useRef(pendingAliases);
   const revokedPeersRef = useRef(revokedPeers);
   const appearanceRef = useRef(appearance);
   const selectedPeerIdRef = useRef(selectedPeerId);
+  const selectedGroupIdRef = useRef(selectedGroupId);
+  const activeViewRef = useRef(activeView);
   const blindPushEnabledRef = useRef(blindPushEnabled);
   const pinConfigRef = useRef(pinConfig);
   const isAppLockedRef = useRef(isAppLocked);
@@ -821,12 +859,16 @@ export default function App() {
   identityRef.current = identity;
   contactsRef.current = contacts;
   messagesRef.current = messages;
+  groupsRef.current = groups;
+  groupMessagesRef.current = groupMessages;
   outboxRef.current = outbox;
   outboxHandshakesRef.current = outboxHandshakes;
   pendingAliasesRef.current = pendingAliases;
   revokedPeersRef.current = revokedPeers;
   appearanceRef.current = appearance;
   selectedPeerIdRef.current = selectedPeerId;
+  selectedGroupIdRef.current = selectedGroupId;
+  activeViewRef.current = activeView;
   blindPushEnabledRef.current = blindPushEnabled;
   pinConfigRef.current = pinConfig;
   isOnlineRef.current = isOnline;
@@ -1445,6 +1487,292 @@ export default function App() {
             updateContactRatchet(latestContact.peerId, res.nextRatchet);
 
             const decoded = decodeWirePayload(res.data);
+
+            if (decoded.kind === 'group') {
+              const ev = decoded.event;
+              const myId = identityRef.current;
+              if (!myId) return;
+              const senderPeerId = latestContact.peerId;
+              const senderName = latestContact.displayName || ev.senderName || 'Contato';
+              const existing = groupsRef.current.find((g) => g.id === ev.groupId);
+
+              if (ev.action === 'invite') {
+                if (!ev.groupName || !Array.isArray(ev.members) || ev.members.length === 0) return;
+                const includesMe = ev.members.some((m) => m.peerId === myId.peerId);
+                if (!includesMe) return;
+                const creatorId = ev.creatorPeerId || senderPeerId;
+                const nextGroup: SeloGroup = {
+                  id: ev.groupId,
+                  name: ev.groupName.slice(0, 48),
+                  creatorPeerId: creatorId,
+                  members: ev.members.slice(0, MAX_GROUP_MEMBERS),
+                  createdAt: existing?.createdAt || ev.sentAt,
+                  updatedAt: ev.sentAt,
+                  lastMessageAt: existing?.lastMessageAt || ev.sentAt,
+                };
+                setGroups((prev) => {
+                  const filtered = prev.filter((g) => g.id !== nextGroup.id);
+                  return [nextGroup, ...filtered];
+                });
+                if (!existing) {
+                  notifyIfNeeded(
+                    nextGroup.name,
+                    senderPeerId,
+                    `${senderName} adicionou você ao grupo ${nextGroup.name}`
+                  );
+                }
+                return;
+              }
+
+              if (!existing) return;
+              const isSenderMember = existing.members.some((m) => m.peerId === senderPeerId);
+              if (!isSenderMember) return;
+
+              if (ev.action === 'message') {
+                if (!ev.msgId || !ev.text || !ev.text.trim()) return;
+                const msgId = ev.msgId.slice(0, 64);
+                const msgText = ev.text.trim().slice(0, 4000);
+                setGroupMessages((prev) => {
+                  if (prev.some((m) => m.id === msgId)) return prev;
+                  return [
+                    ...prev,
+                    {
+                      id: msgId,
+                      groupId: existing.id,
+                      senderPeerId,
+                      senderName,
+                      direction: 'incoming' as const,
+                      text: msgText,
+                      timestamp: ev.sentAt || incoming.timestamp,
+                      status: 'received' as const,
+                      ...(ev.replyTo ? { replyTo: ev.replyTo } : {}),
+                    },
+                  ].slice(-1000);
+                });
+                setGroups((prev) =>
+                  prev.map((g) =>
+                    g.id === existing.id
+                      ? { ...g, lastMessageAt: Math.max(g.lastMessageAt || 0, ev.sentAt || incoming.timestamp), updatedAt: ev.sentAt || Date.now() }
+                      : g
+                  )
+                );
+                if (selectedGroupIdRef.current !== existing.id || activeViewRef.current !== 'chats' || isAppLockedRef.current) {
+                  setUnreadByGroup((prev) => ({
+                    ...prev,
+                    [existing.id]: (prev[existing.id] || 0) + 1,
+                  }));
+                }
+                notifyIfNeeded(existing.name, senderPeerId, `${senderName}: ${msgText.slice(0, 120)}`);
+                return;
+              }
+
+              if (ev.action === 'file') {
+                if (!ev.msgId || !ev.attachment) return;
+                if (!ev.filePointer && !ev.inlineFileB64) return;
+                const msgId = ev.msgId.slice(0, 64);
+                const att = ev.attachment;
+                const sandboxResult = seloThreatDefense.inspectFileInSandbox(
+                  att.name,
+                  att.mimeType,
+                  att.size,
+                  'incoming'
+                );
+                if (!sandboxResult.isSafe) return;
+                if (groupMessagesRef.current.some((m) => m.id === msgId)) return;
+
+                let fileBytes: Uint8Array | null = null;
+                try {
+                  if (ev.filePointer) {
+                    fileBytes = await downloadAndDecryptAttachment(ev.filePointer, true);
+                  } else if (ev.inlineFileB64) {
+                    const bin = atob(ev.inlineFileB64);
+                    const out = new Uint8Array(bin.length);
+                    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+                    fileBytes = out;
+                  }
+                } catch {
+                  return;
+                }
+                if (!fileBytes) return;
+
+                const cleanBlob = new Blob([fileBytes as unknown as BlobPart], {
+                  type: att.mimeType || 'application/octet-stream',
+                });
+                await saveAttachmentBlob(msgId, cleanBlob);
+                const isAudio = (att.mimeType || '').toLowerCase().startsWith('audio/');
+                const isImage = isPreviewableImageMime(att.mimeType || '');
+                const isVideo = isSafeVideoAttachment(att.mimeType || '', att.name);
+                const caption = isAudio
+                  ? 'Mensagem de áudio'
+                  : isImage
+                  ? 'Foto'
+                  : isVideo
+                  ? att.isVideoNote
+                    ? 'Vídeo rápido'
+                    : 'Vídeo'
+                  : att.name;
+
+                setGroupMessages((prev) => {
+                  if (prev.some((m) => m.id === msgId)) return prev;
+                  return [
+                    ...prev,
+                    {
+                      id: msgId,
+                      groupId: existing.id,
+                      senderPeerId,
+                      senderName,
+                      direction: 'incoming' as const,
+                      text: caption,
+                      timestamp: ev.sentAt || incoming.timestamp,
+                      status: 'received' as const,
+                      attachment: { ...att, size: fileBytes!.length },
+                      ...(att.viewOnce ? { viewOnce: true } : {}),
+                    },
+                  ].slice(-1000);
+                });
+                setGroups((prev) =>
+                  prev.map((g) =>
+                    g.id === existing.id
+                      ? { ...g, lastMessageAt: Math.max(g.lastMessageAt || 0, ev.sentAt || incoming.timestamp), updatedAt: ev.sentAt || Date.now() }
+                      : g
+                  )
+                );
+                if (selectedGroupIdRef.current !== existing.id || activeViewRef.current !== 'chats' || isAppLockedRef.current) {
+                  setUnreadByGroup((prev) => ({
+                    ...prev,
+                    [existing.id]: (prev[existing.id] || 0) + 1,
+                  }));
+                }
+                notifyIfNeeded(existing.name, senderPeerId, `${senderName}: ${caption}`);
+                return;
+              }
+
+              if (ev.action === 'add-member') {
+                if (senderPeerId !== existing.creatorPeerId || !Array.isArray(ev.members)) return;
+                setGroups((prev) =>
+                  prev.map((g) =>
+                    g.id === existing.id
+                      ? {
+                          ...g,
+                          name: ev.groupName ? ev.groupName.slice(0, 48) : g.name,
+                          members: ev.members!.slice(0, MAX_GROUP_MEMBERS),
+                          updatedAt: ev.sentAt,
+                        }
+                      : g
+                  )
+                );
+                return;
+              }
+
+              if (ev.action === 'remove-member') {
+                if (senderPeerId !== existing.creatorPeerId || !ev.targetPeerId) return;
+                if (ev.targetPeerId === myId.peerId) {
+                  setGroups((prev) => prev.filter((g) => g.id !== existing.id));
+                  setGroupMessages((prev) => prev.filter((m) => m.groupId !== existing.id));
+                  if (selectedGroupIdRef.current === existing.id) {
+                    setSelectedGroupId(null);
+                  }
+                } else {
+                  setGroups((prev) =>
+                    prev.map((g) =>
+                      g.id === existing.id
+                        ? {
+                            ...g,
+                            members: g.members.filter((m) => m.peerId !== ev.targetPeerId),
+                            updatedAt: ev.sentAt,
+                          }
+                        : g
+                    )
+                  );
+                }
+                return;
+              }
+
+              if (ev.action === 'leave') {
+                setGroups((prev) =>
+                  prev.map((g) => {
+                    if (g.id !== existing.id) return g;
+                    const nextMembers = g.members.filter((m) => m.peerId !== senderPeerId);
+                    let nextCreatorPeerId = g.creatorPeerId;
+                    if (senderPeerId === g.creatorPeerId) {
+                      const candidate = ev.newCreatorPeerId?.trim();
+                      if (candidate && nextMembers.some((m) => m.peerId === candidate)) {
+                        nextCreatorPeerId = candidate;
+                      } else if (nextMembers.length > 0) {
+                        nextCreatorPeerId = nextMembers[0].peerId;
+                      }
+                    }
+                    return {
+                      ...g,
+                      creatorPeerId: nextCreatorPeerId,
+                      members: nextMembers,
+                      updatedAt: ev.sentAt,
+                    };
+                  })
+                );
+                return;
+              }
+
+              if (ev.action === 'dissolve') {
+                if (senderPeerId !== existing.creatorPeerId) return;
+                const idsToDelete = groupMessagesRef.current
+                  .filter((m) => m.groupId === existing.id)
+                  .map((m) => m.id);
+                for (const msgId of idsToDelete) {
+                  void deleteAttachmentBlob(msgId);
+                }
+                setGroups((prev) => prev.filter((g) => g.id !== existing.id));
+                setGroupMessages((prev) => prev.filter((m) => m.groupId !== existing.id));
+                setUnreadByGroup((prev) => {
+                  if (!prev[existing.id]) return prev;
+                  const next = { ...prev };
+                  delete next[existing.id];
+                  return next;
+                });
+                if (selectedGroupIdRef.current === existing.id) {
+                  setSelectedGroupId(null);
+                }
+                return;
+              }
+
+              if (ev.action === 'rename') {
+                if (senderPeerId !== existing.creatorPeerId || !ev.groupName) return;
+                setGroups((prev) =>
+                  prev.map((g) =>
+                    g.id === existing.id
+                      ? { ...g, name: ev.groupName!.slice(0, 48), updatedAt: ev.sentAt }
+                      : g
+                  )
+                );
+                return;
+              }
+
+              if (ev.action === 'clear-history') {
+                if (senderPeerId !== existing.creatorPeerId) return;
+                const idsToDelete = groupMessagesRef.current
+                  .filter((m) => m.groupId === existing.id)
+                  .map((m) => m.id);
+                for (const msgId of idsToDelete) {
+                  void deleteAttachmentBlob(msgId);
+                }
+                setGroupMessages((prev) => prev.filter((m) => m.groupId !== existing.id));
+                setGroups((prev) =>
+                  prev.map((g) =>
+                    g.id === existing.id
+                      ? { ...g, lastMessageAt: undefined, updatedAt: ev.sentAt || Date.now() }
+                      : g
+                  )
+                );
+                setUnreadByGroup((prev) => {
+                  if (!prev[existing.id]) return prev;
+                  const next = { ...prev };
+                  delete next[existing.id];
+                  return next;
+                });
+                return;
+              }
+              return;
+            }
 
             if (decoded.kind === 'youtube') {
               const ev = decoded.event;
@@ -2186,6 +2514,26 @@ export default function App() {
                   ratchetStep: res.stepNumber,
                 });
               }
+              return;
+            }
+
+            if (decoded.kind === 'reply') {
+              appendMessageIdempotent({
+                id: incoming.id,
+                contactPeerId: latestContact.peerId,
+                direction: 'incoming',
+                plaintext: decoded.text,
+                timestamp: incoming.timestamp,
+                transport: 'local-network',
+                status: 'received',
+                ratchetStep: res.stepNumber,
+                replyTo: decoded.replyTo,
+              });
+              notifyIfNeeded(
+                latestContact.displayName,
+                latestContact.peerId,
+                'Nova mensagem privada recebida'
+              );
               return;
             }
 
@@ -3917,6 +4265,8 @@ export default function App() {
   useEffect(() => {
     setShowChatManageMenu(false);
     setShowInAppKeyboard(false);
+    setChatReplyTarget(null);
+    setHighlightedChatMsgId(null);
   }, [selectedPeerId]);
 
   useEffect(() => {
@@ -4166,6 +4516,30 @@ export default function App() {
     () => contacts.find((c) => c.peerId === selectedPeerId) || null,
     [contacts, selectedPeerId]
   );
+
+  const activeGroup = useMemo(
+    () => groups.find((g) => g.id === selectedGroupId) || null,
+    [groups, selectedGroupId]
+  );
+
+  const activeGroupMessages = useMemo(
+    () =>
+      selectedGroupId
+        ? groupMessages
+            .filter((m) => m.groupId === selectedGroupId)
+            .sort((a, b) => a.timestamp - b.timestamp)
+        : [],
+    [groupMessages, selectedGroupId]
+  );
+
+  const filteredGroups = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    const sorted = [...groups].sort(
+      (a, b) => (b.lastMessageAt || b.updatedAt || b.createdAt) - (a.lastMessageAt || a.updatedAt || a.createdAt)
+    );
+    if (!q) return sorted;
+    return sorted.filter((g) => g.name.toLowerCase().includes(q));
+  }, [groups, searchQuery]);
 
   const safetyModalContact = useMemo(
     () => (safetyModalPeerId ? contacts.find((c) => c.peerId === safetyModalPeerId) || null : null),
@@ -4699,11 +5073,13 @@ export default function App() {
       delete lastTypingSentAtRef.current[activeContact.peerId];
       sendTypingPacket(activeContact.peerId, false);
     }
+    const activeReply = chatReplyTarget || undefined;
     setComposerError('');
     setUnreadDividerByPeer(null);
     setSending(true);
     setDraftText('');
     setKeyboardCursorPos(0);
+    setChatReplyTarget(null);
     if (activeVideoCallRef.current) {
       setShowInAppKeyboard(false);
       composerTextareaRef.current?.blur();
@@ -4719,7 +5095,11 @@ export default function App() {
         const latestContact =
           contactsRef.current.find((c) => c.peerId === activeContact.peerId) || activeContact;
         const effId = latestContact.myLocalIdentity || identity;
-        const wireBytes = padWirePayload(encodeTextWireBytes(text));
+        const wireBytes = padWirePayload(
+          activeReply
+            ? encodeReplyWirePayload(text, activeReply)
+            : encodeTextWireBytes(text)
+        );
         const res = await ratchetEncryptBytes(effId, latestContact, wireBytes);
         updateContactRatchet(latestContact.peerId, res.nextRatchet);
 
@@ -4734,6 +5114,7 @@ export default function App() {
             status: 'sending',
             rawPacket: res.rawPacket,
             ratchetStep: res.stepNumber,
+            ...(activeReply ? { replyTo: activeReply } : {}),
           });
 
           const sent = await deliverRatchetPayload(
@@ -4777,6 +5158,7 @@ export default function App() {
             status: 'local-only',
             rawPacket: sealedOfflinePacket,
             ratchetStep: res.stepNumber,
+            ...(activeReply ? { replyTo: activeReply } : {}),
           });
 
           setPacketExportData({
@@ -5092,8 +5474,551 @@ export default function App() {
       setRevokedPeers(payload.revokedPeers);
       saveRevokedPeers(payload.revokedPeers);
     }
+    if (Array.isArray(payload.groups)) {
+      groupsRef.current = payload.groups;
+      setGroups(payload.groups);
+      saveGroups(payload.groups);
+    }
+    if (Array.isArray(payload.groupMessages)) {
+      groupMessagesRef.current = payload.groupMessages;
+      setGroupMessages(payload.groupMessages);
+      saveGroupMessages(payload.groupMessages);
+    }
     setShowVaultModal(false);
   }, []);
+
+  const fanOutGroupEvent = useCallback(
+    async (targetPeerIds: string[], event: GroupSyncEvent): Promise<{ delivered: number; attempted: number }> => {
+      const myId = identityRef.current;
+      if (!myId) return { delivered: 0, attempted: 0 };
+      const uniqueTargets = Array.from(new Set(targetPeerIds)).filter((id) => id && id !== myId.peerId);
+      let delivered = 0;
+      let attempted = 0;
+      const wireBytes = padWirePayload(encodeGroupWirePayload(event));
+
+      await Promise.all(
+        uniqueTargets.map(async (peerId) => {
+          const contact = contactsRef.current.find((c) => c.peerId === peerId);
+          if (!contact || contact.keyChangeBlocked || revokedPeersRef.current.includes(peerId)) return;
+          attempted += 1;
+          await withPeerLock(peerId, async () => {
+            try {
+              const latest = contactsRef.current.find((c) => c.peerId === peerId);
+              const activeMyId = identityRef.current;
+              if (!latest || !activeMyId || latest.keyChangeBlocked) return;
+              const effId = latest.myLocalIdentity || activeMyId;
+              const res = await ratchetEncryptBytes(effId, latest, wireBytes);
+              updateContactRatchet(latest.peerId, res.nextRatchet);
+              const sent = await deliverRatchetPayload(
+                { ...latest, ratchet: res.nextRatchet },
+                res.rawPacket,
+                res.envelope.id,
+                res.envelope.ts,
+                false,
+                'chat'
+              );
+              if (sent) delivered += 1;
+            } catch {
+              // Offline or out-of-sync peer; queued or skipped cleanly
+            }
+          });
+        })
+      );
+      return { delivered, attempted };
+    },
+    [deliverRatchetPayload, updateContactRatchet, withPeerLock]
+  );
+
+  const handleCreateGroup = useCallback(
+    async (name: string, selectedPeerIds: string[]) => {
+      const myId = identityRef.current;
+      if (!myId) return;
+      const now = Date.now();
+      const groupId = `grp_${crypto.randomUUID().replace(/-/g, '').slice(0, 20)}`;
+      const myMember: GroupMember = {
+        peerId: myId.peerId,
+        displayName: myId.displayName,
+        publicKeyJwk: myId.publicKeyJwk,
+        ...(myId.pqPublicKeyB64 ? { pqPublicKeyB64: myId.pqPublicKeyB64 } : {}),
+        joinedAt: now,
+      };
+      const invitedMembers: GroupMember[] = [];
+      for (const peerId of selectedPeerIds) {
+        if (invitedMembers.length >= MAX_GROUP_MEMBERS - 1) break;
+        const c = contactsRef.current.find((x) => x.peerId === peerId);
+        if (!c || c.keyChangeBlocked) continue;
+        invitedMembers.push({
+          peerId: c.peerId,
+          displayName: c.displayName,
+          publicKeyJwk: c.publicKeyJwk,
+          ...(c.pqPublicKeyB64 ? { pqPublicKeyB64: c.pqPublicKeyB64 } : {}),
+          joinedAt: now,
+        });
+      }
+      if (invitedMembers.length === 0) return;
+
+      const allMembers = [myMember, ...invitedMembers];
+      const newGroup: SeloGroup = {
+        id: groupId,
+        name: name.trim().slice(0, 48),
+        creatorPeerId: myId.peerId,
+        members: allMembers,
+        createdAt: now,
+        updatedAt: now,
+        lastMessageAt: now,
+      };
+      setGroups((prev) => [newGroup, ...prev]);
+      setSelectedPeerId(null);
+      setSelectedGroupId(groupId);
+      setActiveView('chats');
+      setShowCreateGroupModal(false);
+
+      await fanOutGroupEvent(
+        invitedMembers.map((m) => m.peerId),
+        {
+          action: 'invite',
+          groupId,
+          groupName: newGroup.name,
+          creatorPeerId: myId.peerId,
+          members: allMembers,
+          senderName: myId.displayName,
+          sentAt: now,
+        }
+      );
+    },
+    [fanOutGroupEvent]
+  );
+
+  const handleSendGroupMessage = useCallback(
+    async (groupId: string, rawText: string, replyTo?: ReplyReference) => {
+      const myId = identityRef.current;
+      const group = groupsRef.current.find((g) => g.id === groupId);
+      const text = rawText.trim().slice(0, 4000);
+      if (!myId || !group || !text) return;
+
+      const now = Date.now();
+      const msgId = `gm_${crypto.randomUUID().replace(/-/g, '').slice(0, 20)}`;
+      const localMsg: GroupMessage = {
+        id: msgId,
+        groupId,
+        senderPeerId: myId.peerId,
+        senderName: myId.displayName,
+        direction: 'outgoing',
+        text,
+        timestamp: now,
+        status: 'sending',
+        ...(replyTo ? { replyTo } : {}),
+      };
+      setGroupMessages((prev) => [...prev, localMsg].slice(-1000));
+      setGroups((prev) =>
+        prev.map((g) => (g.id === groupId ? { ...g, lastMessageAt: now, updatedAt: now } : g))
+      );
+
+      const res = await fanOutGroupEvent(
+        group.members.map((m) => m.peerId),
+        {
+          action: 'message',
+          groupId,
+          msgId,
+          text,
+          senderName: myId.displayName,
+          ...(replyTo ? { replyTo } : {}),
+          sentAt: now,
+        }
+      );
+      setGroupMessages((prev) =>
+        prev.map((m) =>
+          m.id === msgId
+            ? {
+                ...m,
+                status: res.attempted > 0 && res.delivered === res.attempted ? 'sent' : 'partial',
+              }
+            : m
+        )
+      );
+    },
+    [fanOutGroupEvent]
+  );
+
+  const handleSendGroupFile = useCallback(
+    async (
+      groupId: string,
+      file: File,
+      forceViewOnce = false,
+      isVideoNote = false
+    ): Promise<boolean> => {
+      const myId = identityRef.current;
+      const group = groupsRef.current.find((g) => g.id === groupId);
+      if (!myId || !group) return false;
+      if (file.size > MAX_ATTACHMENT_BYTES) {
+        setGroupComposerError('Arquivo grande demais (limite máximo: 100 MB).');
+        return false;
+      }
+      const sandboxCheck = seloThreatDefense.inspectFileInSandbox(
+        file.name,
+        file.type || 'application/octet-stream',
+        file.size,
+        'outgoing'
+      );
+      if (!sandboxCheck.isSafe) {
+        setGroupComposerError(sandboxCheck.details);
+        return false;
+      }
+
+      setGroupComposerError('');
+      try {
+        const shouldStrip = appearanceRef.current.stripMetadata !== false;
+        const sanitized = shouldStrip
+          ? await sanitizeFileMetadata(file)
+          : { file, stripped: false };
+        const cleanFile = sanitized.file;
+        if (cleanFile.size > MAX_ATTACHMENT_BYTES) {
+          setGroupComposerError('Arquivo grande demais após limpeza de metadados (máx. 100 MB).');
+          return false;
+        }
+        const safeName = sanitizeFileName(cleanFile.name);
+        const mimeType = cleanFile.type || 'application/octet-stream';
+        const isAudio = mimeType.toLowerCase().startsWith('audio/');
+        const isImage = isPreviewableImageMime(mimeType);
+        const isVideo = isSafeVideoAttachment(mimeType, safeName);
+        const isCircleVideoNote = Boolean(isVideoNote && isVideo);
+        const now = Date.now();
+        const msgId = `gf_${crypto.randomUUID().replace(/-/g, '').slice(0, 20)}`;
+
+        const attMeta = {
+          name: safeName,
+          mimeType,
+          size: cleanFile.size,
+          viewOnce: forceViewOnce,
+          metadataStripped: sanitized.stripped,
+          ...(isCircleVideoNote ? { isVideoNote: true } : {}),
+        };
+
+        let filePointer: GroupSyncEvent['filePointer'];
+        let inlineFileB64: string | undefined;
+
+        if (isRelayServerAvailable()) {
+          setGroupUploadProgress({ name: safeName, percent: 0, phase: 'encrypting' });
+          filePointer = await encryptAndUploadAttachment(cleanFile, (pct) => {
+            setGroupUploadProgress({ name: safeName, percent: pct, phase: 'uploading' });
+          });
+        } else {
+          if (cleanFile.size > 1_500_000) {
+            setGroupComposerError('Sem servidor de anexos disponível para arquivos maiores que 1,5 MB.');
+            return false;
+          }
+          const bytes = new Uint8Array(await cleanFile.arrayBuffer());
+          let bin = '';
+          const chunk = 0x8000;
+          for (let i = 0; i < bytes.length; i += chunk) {
+            bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
+          }
+          inlineFileB64 = btoa(bin);
+        }
+
+        await saveAttachmentBlob(msgId, cleanFile);
+        const caption = isAudio
+          ? 'Mensagem de áudio'
+          : isImage
+          ? 'Foto'
+          : isVideo
+          ? isCircleVideoNote
+            ? 'Vídeo rápido'
+            : 'Vídeo'
+          : safeName;
+
+        setGroupMessages((prev) =>
+          [
+            ...prev,
+            {
+              id: msgId,
+              groupId,
+              senderPeerId: myId.peerId,
+              senderName: myId.displayName,
+              direction: 'outgoing' as const,
+              text: caption,
+              timestamp: now,
+              status: 'sending' as const,
+              attachment: attMeta,
+              ...(forceViewOnce ? { viewOnce: true } : {}),
+            },
+          ].slice(-1000)
+        );
+        setGroups((prev) =>
+          prev.map((g) => (g.id === groupId ? { ...g, lastMessageAt: now, updatedAt: now } : g))
+        );
+
+        const res = await fanOutGroupEvent(
+          group.members.map((m) => m.peerId),
+          {
+            action: 'file',
+            groupId,
+            msgId,
+            senderName: myId.displayName,
+            attachment: attMeta,
+            ...(filePointer ? { filePointer } : {}),
+            ...(inlineFileB64 ? { inlineFileB64 } : {}),
+            sentAt: now,
+          }
+        );
+
+        setGroupMessages((prev) =>
+          prev.map((m) =>
+            m.id === msgId
+              ? {
+                  ...m,
+                  status: res.attempted > 0 && res.delivered === res.attempted ? 'sent' : 'partial',
+                }
+              : m
+          )
+        );
+        return true;
+      } catch (err) {
+        setGroupComposerError(
+          err instanceof Error ? err.message : 'Não foi possível enviar o anexo cifrado no grupo.'
+        );
+        return false;
+      } finally {
+        setGroupUploadProgress(null);
+      }
+    },
+    [fanOutGroupEvent]
+  );
+
+  const handleConsumeGroupViewOnce = useCallback((groupId: string, messageId: string) => {
+    setGroupMessages((prev) =>
+      prev.map((m) =>
+        m.groupId === groupId && m.id === messageId
+          ? {
+              ...m,
+              isViewed: true,
+              attachment: m.attachment ? { ...m.attachment, isViewed: true, viewedAt: Date.now() } : undefined,
+            }
+          : m
+      )
+    );
+    void deleteAttachmentBlob(messageId);
+  }, []);
+
+  const handleAddGroupMembers = useCallback(
+    async (groupId: string, peerIds: string[]) => {
+      const myId = identityRef.current;
+      const group = groupsRef.current.find((g) => g.id === groupId);
+      if (!myId || !group || group.creatorPeerId !== myId.peerId) return;
+
+      const now = Date.now();
+      const existingSet = new Set(group.members.map((m) => m.peerId));
+      const added: GroupMember[] = [];
+      for (const peerId of peerIds) {
+        if (existingSet.has(peerId)) continue;
+        if (group.members.length + added.length >= MAX_GROUP_MEMBERS) break;
+        const c = contactsRef.current.find((x) => x.peerId === peerId);
+        if (!c || c.keyChangeBlocked) continue;
+        added.push({
+          peerId: c.peerId,
+          displayName: c.displayName,
+          publicKeyJwk: c.publicKeyJwk,
+          ...(c.pqPublicKeyB64 ? { pqPublicKeyB64: c.pqPublicKeyB64 } : {}),
+          joinedAt: now,
+        });
+      }
+      if (added.length === 0) return;
+
+      const nextMembers = [...group.members, ...added];
+      setGroups((prev) =>
+        prev.map((g) => (g.id === groupId ? { ...g, members: nextMembers, updatedAt: now } : g))
+      );
+
+      await fanOutGroupEvent(
+        added.map((m) => m.peerId),
+        {
+          action: 'invite',
+          groupId,
+          groupName: group.name,
+          creatorPeerId: group.creatorPeerId,
+          members: nextMembers,
+          senderName: myId.displayName,
+          sentAt: now,
+        }
+      );
+      await fanOutGroupEvent(
+        group.members.map((m) => m.peerId),
+        {
+          action: 'add-member',
+          groupId,
+          groupName: group.name,
+          members: nextMembers,
+          senderName: myId.displayName,
+          sentAt: now,
+        }
+      );
+    },
+    [fanOutGroupEvent]
+  );
+
+  const handleRemoveGroupMember = useCallback(
+    async (groupId: string, targetPeerId: string) => {
+      const myId = identityRef.current;
+      const group = groupsRef.current.find((g) => g.id === groupId);
+      if (!myId || !group || group.creatorPeerId !== myId.peerId || targetPeerId === myId.peerId) return;
+
+      const now = Date.now();
+      const prevMemberIds = group.members.map((m) => m.peerId);
+      setGroups((prev) =>
+        prev.map((g) =>
+          g.id === groupId
+            ? { ...g, members: g.members.filter((m) => m.peerId !== targetPeerId), updatedAt: now }
+            : g
+        )
+      );
+      await fanOutGroupEvent(prevMemberIds, {
+        action: 'remove-member',
+        groupId,
+        targetPeerId,
+        senderName: myId.displayName,
+        sentAt: now,
+      });
+    },
+    [fanOutGroupEvent]
+  );
+
+  const handleRenameGroup = useCallback(
+    async (groupId: string, newName: string) => {
+      const myId = identityRef.current;
+      const group = groupsRef.current.find((g) => g.id === groupId);
+      const cleanName = newName.trim().slice(0, 48);
+      if (!myId || !group || group.creatorPeerId !== myId.peerId || cleanName.length < 2) return;
+      const now = Date.now();
+      setGroups((prev) =>
+        prev.map((g) => (g.id === groupId ? { ...g, name: cleanName, updatedAt: now } : g))
+      );
+      await fanOutGroupEvent(
+        group.members.map((m) => m.peerId),
+        {
+          action: 'rename',
+          groupId,
+          groupName: cleanName,
+          senderName: myId.displayName,
+          sentAt: now,
+        }
+      );
+    },
+    [fanOutGroupEvent]
+  );
+
+  const handleClearGroupMessages = useCallback(
+    async (groupId: string, clearForAll?: boolean) => {
+      const myId = identityRef.current;
+      const group = groupsRef.current.find((g) => g.id === groupId);
+      if (!myId || !group) return;
+
+      const idsToDelete = groupMessagesRef.current
+        .filter((m) => m.groupId === groupId)
+        .map((m) => m.id);
+      for (const msgId of idsToDelete) {
+        void deleteAttachmentBlob(msgId);
+      }
+
+      const now = Date.now();
+      setGroupMessages((prev) => {
+        const next = prev.filter((m) => m.groupId !== groupId);
+        groupMessagesRef.current = next;
+        return next;
+      });
+      setGroups((prev) => {
+        const next = prev.map((g) =>
+          g.id === groupId ? { ...g, lastMessageAt: undefined, updatedAt: now } : g
+        );
+        groupsRef.current = next;
+        return next;
+      });
+      setUnreadByGroup((prev) => {
+        if (!prev[groupId]) return prev;
+        const next = { ...prev };
+        delete next[groupId];
+        return next;
+      });
+
+      if (clearForAll && group.creatorPeerId === myId.peerId) {
+        await fanOutGroupEvent(
+          group.members.map((m) => m.peerId),
+          {
+            action: 'clear-history',
+            groupId,
+            senderName: myId.displayName,
+            sentAt: now,
+          }
+        );
+      }
+    },
+    [fanOutGroupEvent]
+  );
+
+  const handleLeaveGroup = useCallback(
+    async (groupId: string, options?: LeaveGroupOptions) => {
+      const myId = identityRef.current;
+      const group = groupsRef.current.find((g) => g.id === groupId);
+      if (!myId || !group) return;
+      const now = Date.now();
+      const peerIds = group.members.map((m) => m.peerId);
+      const isCreator = group.creatorPeerId === myId.peerId;
+
+      const idsToDelete = groupMessagesRef.current
+        .filter((m) => m.groupId === groupId)
+        .map((m) => m.id);
+      for (const msgId of idsToDelete) {
+        void deleteAttachmentBlob(msgId);
+      }
+
+      setGroups((prev) => prev.filter((g) => g.id !== groupId));
+      setGroupMessages((prev) => prev.filter((m) => m.groupId !== groupId));
+      setUnreadByGroup((prev) => {
+        if (!prev[groupId]) return prev;
+        const next = { ...prev };
+        delete next[groupId];
+        return next;
+      });
+      if (selectedGroupIdRef.current === groupId) {
+        setSelectedGroupId(null);
+      }
+
+      if (isCreator && options?.mode === 'dissolve') {
+        await fanOutGroupEvent(peerIds, {
+          action: 'dissolve',
+          groupId,
+          senderName: myId.displayName,
+          sentAt: now,
+        });
+        return;
+      }
+
+      if (isCreator) {
+        const remaining = group.members.filter((m) => m.peerId !== myId.peerId);
+        const requestedId =
+          options?.mode === 'transfer' ? options.newCreatorPeerId?.trim() : undefined;
+        const nextAdminId =
+          requestedId && remaining.some((m) => m.peerId === requestedId)
+            ? requestedId
+            : remaining[0]?.peerId;
+        await fanOutGroupEvent(peerIds, {
+          action: 'leave',
+          groupId,
+          ...(nextAdminId ? { newCreatorPeerId: nextAdminId } : {}),
+          senderName: myId.displayName,
+          sentAt: now,
+        });
+        return;
+      }
+
+      await fanOutGroupEvent(peerIds, {
+        action: 'leave',
+        groupId,
+        senderName: myId.displayName,
+        sentAt: now,
+      });
+    },
+    [fanOutGroupEvent]
+  );
 
   useEffect(() => {
     const syncAutoCreds = () => {
@@ -5125,6 +6050,8 @@ export default function App() {
       ]),
       messages.length,
       lastMsg?.id || '',
+      groups.map((g) => [g.id, g.name, g.members.length, g.updatedAt]),
+      groupMessages.length,
       revokedPeers,
       searchable,
       Boolean(pinConfig?.enabled),
@@ -5158,6 +6085,8 @@ export default function App() {
         messages: messagesRef.current.filter(
           (m) => m.expiresAt === undefined || m.expiresAt > Date.now()
         ),
+        ...(groupsRef.current.length > 0 ? { groups: groupsRef.current } : {}),
+        ...(groupMessagesRef.current.length > 0 ? { groupMessages: groupMessagesRef.current } : {}),
         pinConfig: pinConfigRef.current,
         appearance: appearanceRef.current,
         searchable,
@@ -5198,7 +6127,7 @@ export default function App() {
       window.clearTimeout(timer);
       document.removeEventListener('visibilitychange', handleVisibilityFlush);
     };
-  }, [identity, contacts, messages, revokedPeers, searchable, pinConfig, autoVaultCreds, isOnline]);
+  }, [identity, contacts, messages, groups, groupMessages, revokedPeers, searchable, pinConfig, autoVaultCreds, isOnline]);
 
 
 
@@ -6505,6 +7434,10 @@ export default function App() {
     setIdentity(null);
     setContacts([]);
     setMessages([]);
+    setGroups([]);
+    setGroupMessages([]);
+    setSelectedGroupId(null);
+    setUnreadByGroup({});
     setSelectedPeerId(null);
     setPendingRequests([]);
     setDirectoryMatches([]);
@@ -7176,7 +8109,7 @@ export default function App() {
     );
   }
 
-  const showMobileChatOnly = activeView === 'chats' && activeContact !== null;
+  const showMobileChatOnly = activeView === 'chats' && (activeContact !== null || activeGroup !== null);
   const lockMobileScreenHeight = !showMobileChatOnly && restingViewportHeight !== null;
 
   return (
@@ -7205,6 +8138,7 @@ export default function App() {
             onClick={() => {
               setActiveView('chats');
               setSelectedPeerId(null);
+              setSelectedGroupId(null);
             }}
             className="font-display text-lg font-bold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap cursor-pointer hover:opacity-85"
           >
@@ -7405,7 +8339,7 @@ export default function App() {
         <aside
           className={`${
             showMobileChatOnly || activeView !== 'chats' ? 'hidden md:flex' : 'flex'
-          } w-full md:w-[340px] lg:w-[360px] shrink-0 flex-col border-r border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 min-h-0`}
+          } relative w-full md:w-[340px] lg:w-[360px] shrink-0 flex-col border-r border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 min-h-0`}
         >
           {/* Identity & Local Status */}
           <div className="p-4 border-b border-slate-200 dark:border-slate-800 space-y-3">
@@ -7633,7 +8567,7 @@ export default function App() {
           {/* Contact List + Live Directory Results */}
           <div
             className={`flex-1 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800 ${
-              pinConfig?.enabled ? '' : 'pb-[calc(4.5rem+env(safe-area-inset-bottom))] md:pb-0'
+              pinConfig?.enabled ? 'pb-20' : 'pb-[calc(5rem+env(safe-area-inset-bottom))] md:pb-20'
             }`}
           >
             {isMultiSelectPulseMode && contacts.length > 0 && (
@@ -7669,7 +8603,69 @@ export default function App() {
               </div>
             )}
 
+            {filteredGroups.length > 0 && (
+              <div className="divide-y divide-slate-100 dark:divide-slate-800 border-b border-slate-200/80 dark:border-slate-800">
+                {filteredGroups.map((group) => {
+                  const isGroupSelected = selectedGroupId === group.id && activeView === 'chats';
+                  const gMsgs = groupMessages.filter((m) => m.groupId === group.id);
+                  const lastGMsg = gMsgs[gMsgs.length - 1];
+                  const gUnread = unreadByGroup[group.id] || 0;
+                  return (
+                    <button
+                      key={group.id}
+                      type="button"
+                      onClick={() => {
+                        setSelectedPeerId(null);
+                        setSelectedGroupId(group.id);
+                        setShowChatManageMenu(false);
+                        setActiveView('chats');
+                        setUnreadByGroup((prev) => {
+                          if (!prev[group.id]) return prev;
+                          const next = { ...prev };
+                          delete next[group.id];
+                          return next;
+                        });
+                      }}
+                      className={`w-full min-h-[66px] px-4 py-3 flex items-center gap-3 text-left transition-colors cursor-pointer ${
+                        isGroupSelected
+                          ? 'bg-teal-50/70 dark:bg-teal-950/50'
+                          : gUnread > 0
+                          ? 'bg-teal-50/35 dark:bg-teal-950/20 hover:bg-teal-50/60 dark:hover:bg-teal-950/35'
+                          : 'hover:bg-slate-50 dark:hover:bg-slate-800/60'
+                      }`}
+                    >
+                      <div className="h-11 w-11 rounded-full bg-teal-700 text-white flex items-center justify-center shrink-0">
+                        <Users className="w-5 h-5" />
+                      </div>
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+                            {group.name}
+                          </span>
+                          {gUnread > 0 ? (
+                            <span className="min-w-[20px] h-5 px-1.5 rounded-full bg-teal-700 text-white text-[11px] font-semibold inline-flex items-center justify-center shrink-0 tabular-nums">
+                              {gUnread}
+                            </span>
+                          ) : (
+                            <span className="text-[11px] text-slate-400 dark:text-slate-500 shrink-0 tabular-nums">
+                              {group.members.length}
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-xs text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                          {lastGMsg
+                            ? `${lastGMsg.direction === 'outgoing' ? 'Você' : lastGMsg.senderName}: ${lastGMsg.text}`
+                            : `${group.members.length} ${group.members.length === 1 ? 'participante' : 'participantes'} · grupo cifrado`}
+                        </p>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
             {filteredContacts.length === 0 &&
+            filteredGroups.length === 0 &&
             directoryMatches.length === 0 &&
             !searchingDirectory ? (
               <div className="p-6 text-center space-y-3">
@@ -7726,6 +8722,7 @@ export default function App() {
                         );
                         return;
                       }
+                      setSelectedGroupId(null);
                       setSelectedPeerId(contact.peerId);
                       setShowChatManageMenu(false);
                       setActiveView('chats');
@@ -7913,6 +8910,17 @@ export default function App() {
               </div>
             )}
           </div>
+
+          {/* Telegram-style Floating Button to Create Group */}
+          <button
+            type="button"
+            onClick={() => setShowCreateGroupModal(true)}
+            title="Criar grupo criptografado"
+            aria-label="Criar grupo"
+            className="absolute bottom-3.5 right-3.5 z-20 h-11 w-11 rounded-full bg-teal-700 hover:bg-teal-800 active:scale-95 text-white shadow-md shadow-teal-900/20 flex items-center justify-center transition-all cursor-pointer"
+          >
+            <Users className="w-5 h-5" />
+          </button>
         </aside>
 
         {/* Right Main Content */}
@@ -7948,7 +8956,30 @@ export default function App() {
             </div>
           )}
 
-          {activeView === 'chats' && !activeContact && (
+          {activeView === 'chats' && activeGroup && (
+            <GroupThreadPanel
+              group={activeGroup}
+              messages={activeGroupMessages}
+              contacts={contacts}
+              myPeerId={identity.peerId}
+              connectionState={connectionState}
+              voiceMask={appearance.voiceMask ?? 'off'}
+              uploadProgress={groupUploadProgress}
+              errorText={groupComposerError}
+              onClearError={() => setGroupComposerError('')}
+              onBack={() => setSelectedGroupId(null)}
+              onSendMessage={handleSendGroupMessage}
+              onSendFile={handleSendGroupFile}
+              onConsumeViewOnce={handleConsumeGroupViewOnce}
+              onAddMembers={handleAddGroupMembers}
+              onRemoveMember={handleRemoveGroupMember}
+              onRenameGroup={handleRenameGroup}
+              onClearMessages={handleClearGroupMessages}
+              onLeaveGroup={handleLeaveGroup}
+            />
+          )}
+
+          {activeView === 'chats' && !activeContact && !activeGroup && (
             <div className="flex-1 overflow-y-auto flex items-center justify-center p-6 sm:p-10">
               <div className="max-w-lg w-full rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 sm:p-8 space-y-6">
                 <div className="space-y-2">
@@ -7956,7 +8987,7 @@ export default function App() {
                     Conversas Privadas Anônimas
                   </h2>
                   <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-                    Selecione um contato ao lado ou busque pelo apelido para iniciar uma conversa privada.
+                    Selecione um contato ou grupo ao lado, ou crie um novo grupo criptografado para conversar em equipe.
                   </p>
                 </div>
 
@@ -7971,11 +9002,11 @@ export default function App() {
                   </button>
                   <button
                     type="button"
-                    onClick={() => setActiveView('my-key')}
+                    onClick={() => setShowCreateGroupModal(true)}
                     className="min-h-[48px] flex items-center justify-center gap-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-4 py-3 text-sm font-medium text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors cursor-pointer"
                   >
-                    <KeyRound className="w-4 h-4" />
-                    <span>Ver Minha Chave</span>
+                    <Users className="w-4 h-4" />
+                    <span>Criar Grupo</span>
                   </button>
                 </div>
 
@@ -8522,7 +9553,14 @@ export default function App() {
                           </div>
                         )}
                         <div
-                          className={`w-full flex flex-col ${isOutgoing ? 'items-end' : 'items-start'}`}
+                          id={`cmsg-${msg.id}`}
+                          className={`w-full flex flex-col rounded-xl transition-colors duration-300 ${
+                            isOutgoing ? 'items-end' : 'items-start'
+                          } ${
+                            highlightedChatMsgId === msg.id
+                              ? 'bg-teal-500/15 dark:bg-teal-400/15 ring-2 ring-teal-500/40 px-1 py-0.5'
+                              : ''
+                          }`}
                         >
                         <div
                           className={
@@ -8537,6 +9575,42 @@ export default function App() {
                                 }`
                           }
                         >
+                          {msg.replyTo && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const targetEl = document.getElementById(`cmsg-${msg.replyTo!.id}`);
+                                if (!targetEl) return;
+                                targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                                setHighlightedChatMsgId(msg.replyTo!.id);
+                                window.setTimeout(() => {
+                                  setHighlightedChatMsgId((cur) =>
+                                    cur === msg.replyTo!.id ? null : cur
+                                  );
+                                }, 1400);
+                              }}
+                              className={`mb-1.5 w-full text-left rounded-lg border-l-2 px-2.5 py-1.5 transition-colors cursor-pointer ${
+                                isOutgoing
+                                  ? 'border-teal-200 bg-white/15 hover:bg-white/25 text-white'
+                                  : 'border-teal-600 dark:border-teal-400 bg-slate-100 dark:bg-slate-800/90 hover:bg-slate-200/80 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100'
+                              }`}
+                            >
+                              <span
+                                className={`block text-[11px] font-semibold truncate ${
+                                  isOutgoing ? 'text-teal-100' : 'text-teal-700 dark:text-teal-400'
+                                }`}
+                              >
+                                {msg.replyTo.senderName}
+                              </span>
+                              <span
+                                className={`block text-xs line-clamp-2 break-words ${
+                                  isOutgoing ? 'text-white/90' : 'text-slate-600 dark:text-slate-300'
+                                }`}
+                              >
+                                {msg.replyTo.text}
+                              </span>
+                            </button>
+                          )}
                           {msg.attachment ? (
                             <AttachmentBubble
                               message={msg}
@@ -8684,29 +9758,63 @@ export default function App() {
                             )}
 
                           </div>
-                          {isPlainTextMessage && msg.plaintext.trim() && (
+                          <div className="flex items-center gap-0.5 shrink-0">
                             <button
                               type="button"
                               onClick={() => {
-                                void copyTextToClipboard(msg.plaintext).then((ok) => {
-                                  if (!ok) return;
-                                  setCopiedMsgId(msg.id);
-                                  window.setTimeout(() => {
-                                    setCopiedMsgId((cur) => (cur === msg.id ? null : cur));
-                                  }, 2000);
+                                const snippet = msg.attachment
+                                  ? msg.attachment.mimeType?.toLowerCase().startsWith('audio/')
+                                    ? 'Mensagem de áudio'
+                                    : isPreviewableImageMime(msg.attachment.mimeType || '')
+                                    ? 'Foto'
+                                    : isSafeVideoAttachment(msg.attachment.mimeType || '', msg.attachment.name)
+                                    ? msg.attachment.isVideoNote
+                                      ? 'Vídeo rápido'
+                                      : 'Vídeo'
+                                    : msg.attachment.name || 'Arquivo'
+                                  : isEncryptedPacketText
+                                  ? 'Mensagem Cifrada'
+                                  : msg.plaintext.slice(0, 140);
+                                setChatReplyTarget({
+                                  id: msg.id,
+                                  senderName: isOutgoing ? 'Você' : activeContact.displayName,
+                                  text: snippet || 'Mensagem',
+                                  isOutgoing,
                                 });
+                                setShowInAppKeyboard(true);
+                                window.requestAnimationFrame(() => composerTextareaRef.current?.focus());
                               }}
-                              className="shrink-0 inline-flex items-center justify-center p-1 rounded-md text-slate-400 hover:text-slate-700 dark:text-slate-500 dark:hover:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors cursor-pointer"
-                              title="Copiar mensagem"
-                              aria-label="Copiar mensagem"
+                              className="shrink-0 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-slate-400 hover:text-teal-700 dark:text-slate-500 dark:hover:text-teal-400 hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                              title="Responder mensagem"
+                              aria-label="Responder mensagem"
                             >
-                              {copiedMsgId === msg.id ? (
-                                <Check className="w-3 h-3 text-teal-600 dark:text-teal-400 shrink-0" />
-                              ) : (
-                                <Copy className="w-3 h-3 shrink-0" />
-                              )}
+                              <Reply className="w-3.5 h-3.5 shrink-0" />
+                              <span className="text-[11px] font-medium">Responder</span>
                             </button>
-                          )}
+                            {isPlainTextMessage && msg.plaintext.trim() && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  void copyTextToClipboard(msg.plaintext).then((ok) => {
+                                    if (!ok) return;
+                                    setCopiedMsgId(msg.id);
+                                    window.setTimeout(() => {
+                                      setCopiedMsgId((cur) => (cur === msg.id ? null : cur));
+                                    }, 2000);
+                                  });
+                                }}
+                                className="shrink-0 inline-flex items-center justify-center p-1 rounded-md text-slate-400 hover:text-slate-700 dark:text-slate-500 dark:hover:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                                title="Copiar mensagem"
+                                aria-label="Copiar mensagem"
+                              >
+                                {copiedMsgId === msg.id ? (
+                                  <Check className="w-3 h-3 text-teal-600 dark:text-teal-400 shrink-0" />
+                                ) : (
+                                  <Copy className="w-3 h-3 shrink-0" />
+                                )}
+                              </button>
+                            )}
+                          </div>
                         </div>
                         </div>
                       </React.Fragment>
@@ -8875,7 +9983,28 @@ export default function App() {
                     </div>
                   </div>
                 ) : (
-                  <div className="flex flex-col w-full max-w-full min-w-0 gap-1">
+                  <div className="flex flex-col w-full max-w-full min-w-0 gap-1.5">
+                    {chatReplyTarget && (
+                      <div className="flex items-center justify-between gap-2 rounded-xl border-l-4 border-teal-600 bg-teal-50/70 dark:bg-teal-950/50 border border-teal-200/70 dark:border-teal-800/60 px-3 py-2">
+                        <div className="min-w-0 flex-1">
+                          <p className="text-[11px] font-semibold text-teal-800 dark:text-teal-300 truncate flex items-center gap-1">
+                            <Reply className="w-3 h-3 shrink-0" />
+                            <span>Respondendo a {chatReplyTarget.senderName}</span>
+                          </p>
+                          <p className="text-xs text-slate-700 dark:text-slate-300 truncate">
+                            {chatReplyTarget.text}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setChatReplyTarget(null)}
+                          aria-label="Cancelar resposta"
+                          className="h-7 w-7 rounded-lg inline-flex items-center justify-center text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 hover:bg-white/60 dark:hover:bg-slate-800 shrink-0 cursor-pointer"
+                        >
+                          <X className="w-4 h-4" />
+                        </button>
+                      </div>
+                    )}
                     <form onSubmit={handleSendMessage} className="flex items-end gap-[8px] w-full max-w-full min-w-0">
                       <div className="flex-1 min-w-0 min-h-[48px] flex items-end rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 focus-within:ring-2 focus-within:ring-teal-600 focus-within:bg-white dark:focus-within:bg-slate-950 overflow-hidden">
                         <textarea
@@ -9561,12 +10690,22 @@ export default function App() {
           identity={identity}
           contacts={contacts}
           messages={messages}
+          groups={groups}
+          groupMessages={groupMessages}
           pinConfig={pinConfig}
           appearance={appearance}
           searchable={searchable}
           revokedPeers={revokedPeers}
           onRestoreVault={handleRestoreVault}
           onClose={() => setShowVaultModal(false)}
+        />
+      )}
+
+      {showCreateGroupModal && (
+        <CreateGroupModal
+          contacts={contacts}
+          onCreateGroup={(name, selectedPeerIds) => void handleCreateGroup(name, selectedPeerIds)}
+          onClose={() => setShowCreateGroupModal(false)}
         />
       )}
 

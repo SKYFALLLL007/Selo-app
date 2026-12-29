@@ -1,10 +1,16 @@
-import type {
-  ControlSyncEvent,
-  GameSyncAction,
-  GameSyncEvent,
-  MessageAttachmentMeta,
-  YouTubeSyncAction,
-  YouTubeSyncEvent,
+import {
+  MAX_GROUP_MEMBERS,
+  type ControlSyncEvent,
+  type GameSyncAction,
+  type GameSyncEvent,
+  type GroupMember,
+  type GroupSyncAction,
+  type GroupSyncEvent,
+  type MessageAttachmentMeta,
+  type PublicKeyJwk,
+  type ReplyReference,
+  type YouTubeSyncAction,
+  type YouTubeSyncEvent,
 } from '../types';
 
 const encoder = new TextEncoder();
@@ -18,6 +24,8 @@ const KIND_CONTROL = 0x03;
 const KIND_PADDED = 0x04;
 const KIND_GAME = 0x05;
 const KIND_FILE_REF = 0x06;
+const KIND_GROUP = 0x07;
+const KIND_REPLY = 0x08;
 
 export const MAX_INLINE_ATTACHMENT_BYTES = 3 * 1024 * 1024; // 3 MB inline over WS / offline
 export const MAX_ATTACHMENT_BYTES = 100 * 1024 * 1024; // 100 MB encrypted blob relay (Signal-style)
@@ -412,7 +420,176 @@ export type DecodedWirePayload =
   | { kind: 'file-ref'; meta: MessageAttachmentMeta; pointer: WireFileRefPointer }
   | { kind: 'youtube'; event: YouTubeSyncEvent }
   | { kind: 'control'; event: ControlSyncEvent }
-  | { kind: 'game'; event: GameSyncEvent };
+  | { kind: 'game'; event: GameSyncEvent }
+  | { kind: 'group'; event: GroupSyncEvent }
+  | { kind: 'reply'; text: string; replyTo: ReplyReference };
+
+function sanitizeReplyReference(raw: unknown): ReplyReference | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const r = raw as Record<string, unknown>;
+  const id = typeof r.id === 'string' ? r.id.trim().slice(0, 80) : '';
+  const senderName = typeof r.senderName === 'string' ? r.senderName.trim().slice(0, 48) : '';
+  const text = typeof r.text === 'string' ? r.text.trim().slice(0, 240) : '';
+  if (!id || !text) return undefined;
+  return {
+    id,
+    senderName: senderName || 'Contato',
+    text,
+    ...(typeof r.isOutgoing === 'boolean' ? { isOutgoing: r.isOutgoing } : {}),
+  };
+}
+
+export function encodeReplyWirePayload(text: string, replyTo: ReplyReference): Uint8Array {
+  const cleanReply = sanitizeReplyReference(replyTo);
+  if (!cleanReply) {
+    return encodeTextWireBytes(text);
+  }
+  const cleanText = String(text || '').trim().slice(0, 4000);
+  const jsonBytes = encoder.encode(JSON.stringify({ text: cleanText, replyTo: cleanReply }));
+  const out = new Uint8Array(6 + jsonBytes.length);
+  out.set(WIRE_MAGIC, 0);
+  out[5] = KIND_REPLY;
+  out.set(jsonBytes, 6);
+  return out;
+}
+
+const VALID_GROUP_ACTIONS = new Set<GroupSyncAction>([
+  'invite',
+  'message',
+  'file',
+  'add-member',
+  'remove-member',
+  'leave',
+  'rename',
+  'clear-history',
+  'dissolve',
+]);
+
+const GROUP_ID_RE = /^[a-zA-Z0-9_-]{8,64}$/;
+
+function sanitizeGroupMember(raw: unknown): GroupMember | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Record<string, unknown>;
+  const peerId = typeof r.peerId === 'string' ? r.peerId.trim().slice(0, 80) : '';
+  const displayName = typeof r.displayName === 'string' ? r.displayName.trim().slice(0, 48) : '';
+  if (!peerId || !displayName) return null;
+  const joinedAt =
+    typeof r.joinedAt === 'number' && Number.isFinite(r.joinedAt) && r.joinedAt > 0
+      ? Math.floor(r.joinedAt)
+      : Date.now();
+  let publicKeyJwk: PublicKeyJwk | undefined;
+  if (r.publicKeyJwk && typeof r.publicKeyJwk === 'object') {
+    const jwk = r.publicKeyJwk as Record<string, unknown>;
+    if (
+      jwk.kty === 'EC' &&
+      jwk.crv === 'P-256' &&
+      typeof jwk.x === 'string' &&
+      typeof jwk.y === 'string' &&
+      jwk.x.length <= 128 &&
+      jwk.y.length <= 128
+    ) {
+      publicKeyJwk = { kty: 'EC', crv: 'P-256', x: jwk.x, y: jwk.y };
+    }
+  }
+  const pqPublicKeyB64 =
+    typeof r.pqPublicKeyB64 === 'string' && r.pqPublicKeyB64.length > 0 && r.pqPublicKeyB64.length <= 4096
+      ? r.pqPublicKeyB64
+      : undefined;
+  return {
+    peerId,
+    displayName,
+    joinedAt,
+    ...(publicKeyJwk ? { publicKeyJwk } : {}),
+    ...(pqPublicKeyB64 ? { pqPublicKeyB64 } : {}),
+  };
+}
+
+function sanitizeGroupMembers(raw: unknown): GroupMember[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: GroupMember[] = [];
+  for (const item of raw) {
+    if (out.length >= MAX_GROUP_MEMBERS) break;
+    const member = sanitizeGroupMember(item);
+    if (!member || seen.has(member.peerId)) continue;
+    seen.add(member.peerId);
+    out.push(member);
+  }
+  return out;
+}
+
+export function encodeGroupWirePayload(event: GroupSyncEvent): Uint8Array {
+  const cleanGroupId = String(event.groupId || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
+  if (!GROUP_ID_RE.test(cleanGroupId)) {
+    throw new Error('ID do grupo inválido.');
+  }
+  if (!VALID_GROUP_ACTIONS.has(event.action)) {
+    throw new Error('Ação de grupo inválida.');
+  }
+  const cleanAttachment =
+    event.attachment && typeof event.attachment === 'object'
+      ? {
+          name: sanitizeFileName(String(event.attachment.name || 'arquivo-selo')),
+          mimeType: String(event.attachment.mimeType || 'application/octet-stream').slice(0, 120),
+          size: Math.min(Math.max(0, Math.floor(event.attachment.size || 0)), MAX_ATTACHMENT_BYTES),
+          viewOnce: Boolean(event.attachment.viewOnce),
+          ...(event.attachment.metadataStripped ? { metadataStripped: true } : {}),
+          ...(event.attachment.isVideoNote ? { isVideoNote: true } : {}),
+        }
+      : undefined;
+  const cleanFilePointer =
+    event.filePointer &&
+    HEX_64_RE.test(event.filePointer.id) &&
+    HEX_64_RE.test(event.filePointer.sha256) &&
+    HEX_64_RE.test(event.filePointer.deleteToken)
+      ? event.filePointer
+      : undefined;
+  const cleanInlineFileB64 =
+    typeof event.inlineFileB64 === 'string' &&
+    event.inlineFileB64.length > 0 &&
+    event.inlineFileB64.length <= 2_800_000
+      ? event.inlineFileB64
+      : undefined;
+  const clean: GroupSyncEvent = {
+    action: event.action,
+    groupId: cleanGroupId,
+    sentAt: Number.isFinite(event.sentAt) ? Math.floor(event.sentAt) : Date.now(),
+    ...(typeof event.groupName === 'string' && event.groupName.trim()
+      ? { groupName: event.groupName.trim().slice(0, 48) }
+      : {}),
+    ...(typeof event.creatorPeerId === 'string' && event.creatorPeerId.trim()
+      ? { creatorPeerId: event.creatorPeerId.trim().slice(0, 80) }
+      : {}),
+    ...(typeof event.newCreatorPeerId === 'string' && event.newCreatorPeerId.trim()
+      ? { newCreatorPeerId: event.newCreatorPeerId.trim().slice(0, 80) }
+      : {}),
+    ...(Array.isArray(event.members) && event.members.length > 0
+      ? { members: sanitizeGroupMembers(event.members) }
+      : {}),
+    ...(typeof event.targetPeerId === 'string' && event.targetPeerId.trim()
+      ? { targetPeerId: event.targetPeerId.trim().slice(0, 80) }
+      : {}),
+    ...(typeof event.msgId === 'string' && event.msgId.trim()
+      ? { msgId: event.msgId.trim().slice(0, 64) }
+      : {}),
+    ...(typeof event.text === 'string'
+      ? { text: event.text.trim().slice(0, 4000) }
+      : {}),
+    ...(typeof event.senderName === 'string' && event.senderName.trim()
+      ? { senderName: event.senderName.trim().slice(0, 48) }
+      : {}),
+    ...(cleanAttachment ? { attachment: cleanAttachment } : {}),
+    ...(cleanFilePointer ? { filePointer: cleanFilePointer } : {}),
+    ...(cleanInlineFileB64 ? { inlineFileB64: cleanInlineFileB64 } : {}),
+    ...(event.replyTo ? { replyTo: sanitizeReplyReference(event.replyTo) } : {}),
+  };
+  const jsonBytes = encoder.encode(JSON.stringify(clean));
+  const out = new Uint8Array(6 + jsonBytes.length);
+  out.set(WIRE_MAGIC, 0);
+  out[5] = KIND_GROUP;
+  out.set(jsonBytes, 6);
+  return out;
+}
 
 const VALID_YT_ACTIONS = new Set<YouTubeSyncAction>(['load', 'play', 'pause', 'seek', 'close']);
 
@@ -708,6 +885,113 @@ export function decodeWirePayload(bytes: Uint8Array): DecodedWirePayload {
         : {}),
     };
     return { kind: 'game', event };
+  }
+
+  if (kind === KIND_GROUP) {
+    const rawJson = JSON.parse(decoder.decode(bytes.subarray(6))) as Record<string, unknown>;
+    const action = rawJson.action as GroupSyncAction;
+    const groupId = typeof rawJson.groupId === 'string' ? rawJson.groupId.trim() : '';
+    if (!VALID_GROUP_ACTIONS.has(action) || !GROUP_ID_RE.test(groupId)) {
+      throw new Error('Evento de grupo inválido.');
+    }
+    const sentAt =
+      typeof rawJson.sentAt === 'number' && Number.isFinite(rawJson.sentAt)
+        ? Math.floor(rawJson.sentAt)
+        : Date.now();
+    const members = sanitizeGroupMembers(rawJson.members);
+    const rawAtt = rawJson.attachment && typeof rawJson.attachment === 'object'
+      ? (rawJson.attachment as Record<string, unknown>)
+      : null;
+    const attachment: MessageAttachmentMeta | undefined = rawAtt
+      ? {
+          name: sanitizeFileName(typeof rawAtt.name === 'string' ? rawAtt.name : 'arquivo-selo'),
+          mimeType:
+            typeof rawAtt.mimeType === 'string' && rawAtt.mimeType.trim()
+              ? rawAtt.mimeType.trim().slice(0, 120)
+              : 'application/octet-stream',
+          size:
+            typeof rawAtt.size === 'number' && Number.isFinite(rawAtt.size)
+              ? Math.min(Math.max(0, Math.floor(rawAtt.size)), MAX_ATTACHMENT_BYTES)
+              : 0,
+          viewOnce: Boolean(rawAtt.viewOnce),
+          ...(rawAtt.metadataStripped ? { metadataStripped: true } : {}),
+          ...(rawAtt.isVideoNote ? { isVideoNote: true } : {}),
+        }
+      : undefined;
+    const rawPtr = rawJson.filePointer && typeof rawJson.filePointer === 'object'
+      ? (rawJson.filePointer as Record<string, unknown>)
+      : null;
+    const ptrId = rawPtr && typeof rawPtr.id === 'string' ? rawPtr.id : '';
+    const ptrSha = rawPtr && typeof rawPtr.sha256 === 'string' ? rawPtr.sha256 : '';
+    const ptrDel = rawPtr && typeof rawPtr.deleteToken === 'string' ? rawPtr.deleteToken : '';
+    const ptrKey = rawPtr && typeof rawPtr.keyB64 === 'string' ? rawPtr.keyB64 : '';
+    const ptrIv = rawPtr && typeof rawPtr.ivB64 === 'string' ? rawPtr.ivB64 : '';
+    const ptrCipherSize =
+      rawPtr && typeof rawPtr.cipherSize === 'number' && Number.isFinite(rawPtr.cipherSize)
+        ? Math.floor(rawPtr.cipherSize)
+        : 0;
+    const filePointer =
+      rawPtr &&
+      HEX_64_RE.test(ptrId) &&
+      HEX_64_RE.test(ptrSha) &&
+      HEX_64_RE.test(ptrDel) &&
+      ptrKey.length >= 40 &&
+      ptrKey.length <= 64 &&
+      ptrIv.length >= 14 &&
+      ptrIv.length <= 32 &&
+      ptrCipherSize > 0 &&
+      ptrCipherSize <= MAX_ATTACHMENT_BYTES + 4096
+        ? { id: ptrId, keyB64: ptrKey, ivB64: ptrIv, sha256: ptrSha, deleteToken: ptrDel, cipherSize: ptrCipherSize }
+        : undefined;
+    const inlineFileB64 =
+      typeof rawJson.inlineFileB64 === 'string' &&
+      rawJson.inlineFileB64.length > 0 &&
+      rawJson.inlineFileB64.length <= 2_800_000
+        ? rawJson.inlineFileB64
+        : undefined;
+    const cleanReplyRef = sanitizeReplyReference(rawJson.replyTo);
+    const event: GroupSyncEvent = {
+      action,
+      groupId,
+      sentAt,
+      ...(typeof rawJson.groupName === 'string' && rawJson.groupName.trim()
+        ? { groupName: rawJson.groupName.trim().slice(0, 48) }
+        : {}),
+      ...(typeof rawJson.creatorPeerId === 'string' && rawJson.creatorPeerId.trim()
+        ? { creatorPeerId: rawJson.creatorPeerId.trim().slice(0, 80) }
+        : {}),
+      ...(typeof rawJson.newCreatorPeerId === 'string' && rawJson.newCreatorPeerId.trim()
+        ? { newCreatorPeerId: rawJson.newCreatorPeerId.trim().slice(0, 80) }
+        : {}),
+      ...(members.length > 0 ? { members } : {}),
+      ...(typeof rawJson.targetPeerId === 'string' && rawJson.targetPeerId.trim()
+        ? { targetPeerId: rawJson.targetPeerId.trim().slice(0, 80) }
+        : {}),
+      ...(typeof rawJson.msgId === 'string' && rawJson.msgId.trim()
+        ? { msgId: rawJson.msgId.trim().slice(0, 64) }
+        : {}),
+      ...(typeof rawJson.text === 'string'
+        ? { text: rawJson.text.trim().slice(0, 4000) }
+        : {}),
+      ...(typeof rawJson.senderName === 'string' && rawJson.senderName.trim()
+        ? { senderName: rawJson.senderName.trim().slice(0, 48) }
+        : {}),
+      ...(attachment ? { attachment } : {}),
+      ...(filePointer ? { filePointer } : {}),
+      ...(inlineFileB64 ? { inlineFileB64 } : {}),
+      ...(cleanReplyRef ? { replyTo: cleanReplyRef } : {}),
+    };
+    return { kind: 'group', event };
+  }
+
+  if (kind === KIND_REPLY) {
+    const rawJson = JSON.parse(decoder.decode(bytes.subarray(6))) as Record<string, unknown>;
+    const text = typeof rawJson.text === 'string' ? rawJson.text.trim().slice(0, 4000) : '';
+    const replyTo = sanitizeReplyReference(rawJson.replyTo);
+    if (!replyTo) {
+      return { kind: 'text', text };
+    }
+    return { kind: 'reply', text, replyTo };
   }
 
   throw new Error('Tipo de pacote desconhecido.');

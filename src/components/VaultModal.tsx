@@ -27,7 +27,7 @@ import {
   ZK_MIN_PASSWORD_LENGTH,
   type SeloVaultPayload,
 } from '../lib/vault';
-import type { Contact, ChatMessage, UserIdentity } from '../types';
+import type { Contact, ChatMessage, GroupMessage, SeloGroup, UserIdentity } from '../types';
 import type { PinLockConfig } from '../lib/pinLock';
 import type { AppearancePreferences } from '../lib/preferences';
 import { VaultSafeIcon } from './VaultSafeIcon';
@@ -49,6 +49,8 @@ interface VaultModalProps {
   identity: UserIdentity | null;
   contacts: Contact[];
   messages: ChatMessage[];
+  groups?: SeloGroup[];
+  groupMessages?: GroupMessage[];
   pinConfig: PinLockConfig | null;
   appearance: AppearancePreferences;
   searchable: boolean;
@@ -124,6 +126,8 @@ export const VaultModal: React.FC<VaultModalProps> = ({
   identity,
   contacts,
   messages,
+  groups,
+  groupMessages,
   pinConfig,
   appearance,
   searchable,
@@ -241,6 +245,8 @@ export const VaultModal: React.FC<VaultModalProps> = ({
       identity,
       contacts,
       messages: messages.filter((m) => m.expiresAt === undefined || m.expiresAt > Date.now()),
+      ...(groups && groups.length > 0 ? { groups } : {}),
+      ...(groupMessages && groupMessages.length > 0 ? { groupMessages } : {}),
       pinConfig,
       appearance,
       searchable,

@@ -1,0 +1,1314 @@
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowLeft,
+  Camera,
+  Check,
+  CheckCheck,
+  ChevronDown,
+  Lock,
+  LogOut,
+  Mic,
+  Paperclip,
+  Pencil,
+  Reply,
+  Send,
+  ShieldCheck,
+  Square,
+  Trash2,
+  UserMinus,
+  UserPlus,
+  Users,
+  X,
+} from 'lucide-react';
+import {
+  AttachmentBubble,
+  isSafeVideoAttachment,
+  SAFE_AUDIO_MIMES,
+} from './AttachmentBubble';
+import { FullscreenVideoRecorder } from './FullscreenVideoRecorder';
+import { SeloAdvancedKeyboard } from './SeloAdvancedKeyboard';
+import { isPreviewableImageMime } from '../lib/wirePayload';
+import { createVoiceMaskPipeline, type VoiceMaskPipeline } from '../lib/voiceMasking';
+import {
+  MAX_GROUP_MEMBERS,
+  type ChatMessage,
+  type Contact,
+  type GroupMessage,
+  type LeaveGroupOptions,
+  type ReplyReference,
+  type SeloGroup,
+  type VoiceMaskPreset,
+} from '../types';
+
+export interface GroupUploadProgress {
+  name: string;
+  percent: number;
+  phase: 'encrypting' | 'uploading';
+}
+
+interface GroupThreadPanelProps {
+  group: SeloGroup;
+  messages: GroupMessage[];
+  contacts: Contact[];
+  myPeerId: string;
+  connectionState: 'disconnected' | 'connecting' | 'connected';
+  voiceMask: VoiceMaskPreset;
+  uploadProgress: GroupUploadProgress | null;
+  errorText: string;
+  onClearError: () => void;
+  onBack: () => void;
+  onSendMessage: (groupId: string, text: string, replyTo?: ReplyReference) => Promise<void>;
+  onSendFile: (
+    groupId: string,
+    file: File,
+    forceViewOnce?: boolean,
+    isVideoNote?: boolean
+  ) => Promise<boolean>;
+  onConsumeViewOnce: (groupId: string, messageId: string) => void;
+  onAddMembers: (groupId: string, peerIds: string[]) => Promise<void>;
+  onRemoveMember: (groupId: string, targetPeerId: string) => Promise<void>;
+  onRenameGroup: (groupId: string, newName: string) => Promise<void>;
+  onClearMessages: (groupId: string, clearForAll?: boolean) => Promise<void>;
+  onLeaveGroup: (groupId: string, options?: LeaveGroupOptions) => Promise<void>;
+}
+
+function formatMessageTime(ts: number): string {
+  try {
+    return new Date(ts).toLocaleTimeString('pt-BR', {
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  } catch {
+    return '';
+  }
+}
+
+function formatDuration(sec: number): string {
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
+export const GroupThreadPanel: React.FC<GroupThreadPanelProps> = ({
+  group,
+  messages,
+  contacts,
+  myPeerId,
+  connectionState,
+  voiceMask,
+  uploadProgress,
+  errorText,
+  onClearError,
+  onBack,
+  onSendMessage,
+  onSendFile,
+  onConsumeViewOnce,
+  onAddMembers,
+  onRemoveMember,
+  onRenameGroup,
+  onClearMessages,
+  onLeaveGroup,
+}) => {
+  const [draftText, setDraftText] = useState('');
+  const [showInAppKeyboard, setShowInAppKeyboard] = useState(false);
+  const [keyboardCursorPos, setKeyboardCursorPos] = useState(0);
+  const [sending, setSending] = useState(false);
+  const [isRecordingAudio, setIsRecordingAudio] = useState(false);
+  const [recordingSeconds, setRecordingSeconds] = useState(0);
+  const [isRecordingVideoNote, setIsRecordingVideoNote] = useState(false);
+  const [localError, setLocalError] = useState('');
+  const [isThreadScrolledUp, setIsThreadScrolledUp] = useState(false);
+  const [replyTarget, setReplyTarget] = useState<ReplyReference | null>(null);
+  const [highlightedMsgId, setHighlightedMsgId] = useState<string | null>(null);
+
+  const [showInfo, setShowInfo] = useState(false);
+  const [editingName, setEditingName] = useState(false);
+  const [renameDraft, setRenameDraft] = useState(group.name);
+  const [confirmLeave, setConfirmLeave] = useState(false);
+  const [selectedSuccessorId, setSelectedSuccessorId] = useState('');
+  const [confirmClear, setConfirmClear] = useState(false);
+  const [clearForAll, setClearForAll] = useState(false);
+  const [addSelection, setAddSelection] = useState<string[]>([]);
+  const [infoError, setInfoError] = useState('');
+
+  const composerTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const fileAttachInputRef = useRef<HTMLInputElement | null>(null);
+  const threadScrollRef = useRef<HTMLDivElement | null>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const recordingStreamRef = useRef<MediaStream | null>(null);
+  const recVoiceMaskRef = useRef<VoiceMaskPipeline | null>(null);
+  const recordingChunksRef = useRef<Blob[]>([]);
+  const recordingTimerRef = useRef<number | null>(null);
+
+  const isCreator = group.creatorPeerId === myPeerId;
+  const activeError = localError || errorText;
+
+  const contactByPeerId = useMemo(() => {
+    const map = new Map<string, Contact>();
+    for (const c of contacts) map.set(c.peerId, c);
+    return map;
+  }, [contacts]);
+
+  const linkedOtherCount = useMemo(() => {
+    let count = 0;
+    for (const m of group.members) {
+      if (m.peerId === myPeerId) continue;
+      if (contactByPeerId.has(m.peerId)) count += 1;
+    }
+    return count;
+  }, [group.members, myPeerId, contactByPeerId]);
+
+  const otherMembers = useMemo(
+    () => group.members.filter((m) => m.peerId !== myPeerId),
+    [group.members, myPeerId]
+  );
+
+  const totalOtherCount = otherMembers.length;
+
+  const effectiveSuccessorId = useMemo(() => {
+    if (otherMembers.length === 0) return '';
+    return otherMembers.some((m) => m.peerId === selectedSuccessorId)
+      ? selectedSuccessorId
+      : otherMembers[0].peerId;
+  }, [otherMembers, selectedSuccessorId]);
+
+  const addableContacts = useMemo(() => {
+    const existing = new Set(group.members.map((m) => m.peerId));
+    return contacts.filter((c) => !existing.has(c.peerId) && !c.keyChangeBlocked);
+  }, [contacts, group.members]);
+
+  const cleanupAudioRecorder = useCallback(() => {
+    if (recordingTimerRef.current !== null) {
+      window.clearInterval(recordingTimerRef.current);
+      recordingTimerRef.current = null;
+    }
+    if (recVoiceMaskRef.current) {
+      try {
+        recVoiceMaskRef.current.cleanup();
+      } catch {
+        // Ignore cleanup errors
+      }
+      recVoiceMaskRef.current = null;
+    }
+    if (recordingStreamRef.current) {
+      try {
+        recordingStreamRef.current.getTracks().forEach((t) => t.stop());
+      } catch {
+        // Ignore stop errors
+      }
+      recordingStreamRef.current = null;
+    }
+    mediaRecorderRef.current = null;
+    recordingChunksRef.current = [];
+    setIsRecordingAudio(false);
+    setRecordingSeconds(0);
+  }, []);
+
+  const pinThreadToBottomNow = useCallback((smooth = false) => {
+    const container = threadScrollRef.current;
+    if (!container) return;
+    const targetTop = Math.max(0, container.scrollHeight - container.clientHeight);
+    if (smooth) {
+      container.scrollTo({ top: targetTop, behavior: 'smooth' });
+    } else {
+      container.scrollTop = targetTop;
+    }
+  }, []);
+
+  useEffect(() => {
+    setRenameDraft(group.name);
+  }, [group.name]);
+
+  useEffect(() => {
+    setReplyTarget(null);
+    setHighlightedMsgId(null);
+  }, [group.id]);
+
+  const jumpToMessage = useCallback((messageId: string) => {
+    const el = document.getElementById(`gmsg-${messageId}`);
+    if (!el) return;
+    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    setHighlightedMsgId(messageId);
+    window.setTimeout(() => {
+      setHighlightedMsgId((cur) => (cur === messageId ? null : cur));
+    }, 1400);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      cleanupAudioRecorder();
+    };
+  }, [group.id, cleanupAudioRecorder]);
+
+  useLayoutEffect(() => {
+    if (!isThreadScrolledUp) {
+      pinThreadToBottomNow(false);
+    }
+  }, [group.id, messages.length, showInAppKeyboard, pinThreadToBottomNow, isThreadScrolledUp]);
+
+  useEffect(() => {
+    if (!showInAppKeyboard) return;
+    const id = window.requestAnimationFrame(() => pinThreadToBottomNow(false));
+    const timer = window.setTimeout(() => pinThreadToBottomNow(false), 120);
+    return () => {
+      window.cancelAnimationFrame(id);
+      window.clearTimeout(timer);
+    };
+  }, [showInAppKeyboard, pinThreadToBottomNow]);
+
+  useEffect(() => {
+    const el = composerTextareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, 128)}px`;
+    if (showInAppKeyboard && document.activeElement === el) {
+      try {
+        const clamped = Math.max(0, Math.min(keyboardCursorPos, draftText.length));
+        el.setSelectionRange(clamped, clamped);
+      } catch {
+        // Ignore selection errors
+      }
+    }
+  }, [draftText, keyboardCursorPos, showInAppKeyboard]);
+
+  const handleSubmit = async (e?: React.FormEvent) => {
+    if (e && typeof e.preventDefault === 'function') e.preventDefault();
+    const clean = draftText.trim();
+    if (!clean || sending) return;
+    const activeReply = replyTarget || undefined;
+    setLocalError('');
+    onClearError();
+    setSending(true);
+    setDraftText('');
+    setKeyboardCursorPos(0);
+    setReplyTarget(null);
+    try {
+      await onSendMessage(group.id, clean, activeReply);
+      window.requestAnimationFrame(() => pinThreadToBottomNow(false));
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const handleInAppKeyboardChange = useCallback(
+    (nextVal: string, nextCursor: number) => {
+      setDraftText(nextVal);
+      setKeyboardCursorPos(nextCursor);
+      if (localError) setLocalError('');
+      onClearError();
+      window.requestAnimationFrame(() => {
+        const el = composerTextareaRef.current;
+        if (el) {
+          try {
+            el.setSelectionRange(nextCursor, nextCursor);
+          } catch {
+            // Ignore
+          }
+        }
+      });
+    },
+    [localError, onClearError]
+  );
+
+  const handleInAppKeyboardSubmit = useCallback(() => {
+    void handleSubmit();
+  }, [draftText, sending, group.id, replyTarget]);
+
+  const handleInAppKeyboardClose = useCallback(() => {
+    setShowInAppKeyboard(false);
+    composerTextareaRef.current?.blur();
+  }, []);
+
+  const handleStartRecordingAudio = async () => {
+    if (isRecordingAudio || sending) return;
+    if (connectionState !== 'connected') {
+      setLocalError('Conecte-se à Rede Local para enviar mensagens de áudio.');
+      return;
+    }
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+      setLocalError('Seu navegador não suporta gravação de áudio pelo microfone.');
+      return;
+    }
+    setLocalError('');
+    onClearError();
+    setShowInAppKeyboard(false);
+    try {
+      const rawStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      recordingStreamRef.current = rawStream;
+      recordingChunksRef.current = [];
+
+      let targetStream = rawStream;
+      if (voiceMask !== 'off') {
+        const maskPipeline = createVoiceMaskPipeline(rawStream, voiceMask);
+        recVoiceMaskRef.current = maskPipeline;
+        targetStream = maskPipeline.maskedStream;
+      } else {
+        recVoiceMaskRef.current = null;
+      }
+
+      const candidateMimes = [
+        'audio/webm;codecs=opus',
+        'audio/webm',
+        'audio/mp4',
+        'audio/ogg;codecs=opus',
+        'audio/ogg',
+      ];
+      const supportedMime =
+        typeof MediaRecorder.isTypeSupported === 'function'
+          ? candidateMimes.find((m) => MediaRecorder.isTypeSupported(m))
+          : undefined;
+
+      const recorder = supportedMime
+        ? new MediaRecorder(targetStream, { mimeType: supportedMime })
+        : new MediaRecorder(targetStream);
+      mediaRecorderRef.current = recorder;
+
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) {
+          recordingChunksRef.current.push(ev.data);
+        }
+      };
+
+      recorder.start(250);
+      setIsRecordingAudio(true);
+      setRecordingSeconds(0);
+      recordingTimerRef.current = window.setInterval(() => {
+        setRecordingSeconds((prev) => prev + 1);
+      }, 1000);
+    } catch {
+      cleanupAudioRecorder();
+      setLocalError('Permita o acesso ao microfone para gravar e enviar áudio.');
+    }
+  };
+
+  const handleCancelRecordingAudio = () => {
+    const rec = mediaRecorderRef.current;
+    if (rec && rec.state !== 'inactive') {
+      rec.onstop = null;
+      rec.stop();
+    }
+    cleanupAudioRecorder();
+  };
+
+  const handleStopAndSendAudio = () => {
+    const rec = mediaRecorderRef.current;
+    if (!rec) return;
+    const mime = (rec.mimeType || 'audio/webm').split(';')[0].trim() || 'audio/webm';
+    const ext = mime.includes('mp4')
+      ? 'm4a'
+      : mime.includes('ogg')
+      ? 'ogg'
+      : 'webm';
+
+    rec.onstop = () => {
+      const chunks = [...recordingChunksRef.current];
+      cleanupAudioRecorder();
+      if (chunks.length === 0) return;
+      const blob = new Blob(chunks, { type: mime });
+      if (blob.size < 256) return;
+      const file = new File([blob], `audio-${Date.now()}.${ext}`, { type: mime });
+      setSending(true);
+      void onSendFile(group.id, file, false, false).finally(() => {
+        setSending(false);
+        window.requestAnimationFrame(() => pinThreadToBottomNow(false));
+      });
+    };
+
+    if (rec.state !== 'inactive') {
+      rec.stop();
+    }
+  };
+
+  const handleRenameSubmit = async () => {
+    const clean = renameDraft.trim();
+    if (clean.length < 2) {
+      setInfoError('Nome muito curto (mínimo 2 caracteres).');
+      return;
+    }
+    setInfoError('');
+    await onRenameGroup(group.id, clean.slice(0, 48));
+    setEditingName(false);
+  };
+
+  const handleAddSubmit = async () => {
+    if (addSelection.length === 0) return;
+    if (group.members.length + addSelection.length > MAX_GROUP_MEMBERS) {
+      setInfoError(`Limite máximo de ${MAX_GROUP_MEMBERS} pessoas por grupo.`);
+      return;
+    }
+    setInfoError('');
+    await onAddMembers(group.id, addSelection);
+    setAddSelection([]);
+  };
+
+  return (
+    <div className="flex-1 min-h-0 flex flex-col">
+      {/* Conversation Header (exact match to 1-on-1 chat header) */}
+      <div className="shrink-0 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-3 sm:px-4 pt-[max(0.625rem,env(safe-area-inset-top))] pb-2.5 md:py-3 flex items-center justify-between gap-2 sm:gap-3 relative">
+        <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1">
+          <button
+            type="button"
+            onClick={() => {
+              setShowInAppKeyboard(false);
+              onBack();
+            }}
+            className="md:hidden min-h-[44px] min-w-[40px] -ml-2 flex items-center justify-center rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
+            aria-label="Voltar para contatos"
+          >
+            <ArrowLeft className="w-5 h-5" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setInfoError('');
+              setConfirmLeave(false);
+              setSelectedSuccessorId(otherMembers[0]?.peerId || '');
+              setConfirmClear(false);
+              setClearForAll(false);
+              setShowInfo(true);
+            }}
+            className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1 text-left cursor-pointer hover:opacity-85 transition-opacity"
+          >
+            <div className="relative shrink-0">
+              <div className="h-9 w-9 sm:h-10 sm:w-10 rounded-full bg-teal-700 text-white flex items-center justify-center overflow-hidden">
+                <Users className="w-4.5 h-4.5 sm:w-5 sm:h-5" />
+              </div>
+            </div>
+            <div className="min-w-0 flex-1">
+              <h2 className="text-sm sm:text-lg font-semibold text-slate-900 dark:text-slate-100 truncate leading-tight">
+                {group.name}
+              </h2>
+              <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 truncate tabular-nums flex items-center gap-1.5 leading-tight mt-0.5">
+                <span>
+                  {group.members.length} {group.members.length === 1 ? 'participante' : 'participantes'}
+                </span>
+                <span aria-hidden="true">·</span>
+                <span className="inline-flex items-center gap-1 text-teal-700 dark:text-teal-400 font-medium">
+                  <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                  <span>
+                    {linkedOtherCount < totalOtherCount
+                      ? `${linkedOtherCount}/${totalOtherCount} conectados`
+                      : 'Cifrado'}
+                  </span>
+                </span>
+              </p>
+            </div>
+          </button>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => {
+            setInfoError('');
+            setConfirmLeave(false);
+            setConfirmClear(false);
+            setClearForAll(false);
+            setShowInfo(true);
+          }}
+          className="h-10 w-10 sm:w-auto sm:px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 inline-flex items-center justify-center gap-1.5 text-xs sm:text-sm font-medium shrink-0 cursor-pointer"
+          aria-label="Membros do grupo"
+          title="Membros do grupo"
+        >
+          <Users className="w-4 h-4 shrink-0" />
+          <span className="hidden sm:inline">Membros</span>
+        </button>
+      </div>
+
+      {/* Notice when some group members are not direct contacts yet */}
+      {linkedOtherCount < totalOtherCount && (
+        <div className="shrink-0 px-4 py-2 bg-amber-50 dark:bg-amber-950/40 border-b border-amber-200/70 dark:border-amber-800/60 text-xs text-amber-900 dark:text-amber-200">
+          Alguns participantes ainda não estão nos seus contatos diretos — as mensagens são entregues apenas para quem você já conectou as chaves.
+        </div>
+      )}
+
+      {/* Thread (exact match to 1-on-1 chat scroll area, typography, bubbles & AttachmentBubble) */}
+      <div className="flex-1 min-h-0 relative flex flex-col">
+        <div
+          ref={threadScrollRef}
+          onScroll={() => {
+            const el = threadScrollRef.current;
+            if (!el) return;
+            const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+            setIsThreadScrolledUp(distanceFromBottom > 120);
+          }}
+          className="flex-1 min-h-0 selo-chat-scroll px-2 py-2.5 sm:px-4 sm:py-4"
+        >
+          {messages.length === 0 ? (
+            <div className="min-h-full w-full flex flex-col justify-center gap-3">
+              <div className="max-w-md mx-auto rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 text-center space-y-2">
+                <Lock className="w-5 h-5 text-teal-700 dark:text-teal-400 mx-auto" />
+                <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  Grupo cifrado pronto: {group.name}
+                </p>
+                <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                  Envie mensagens, áudios, fotos, vídeos ou arquivos com a mesma criptografia ponta a ponta das conversas individuais.
+                </p>
+              </div>
+            </div>
+          ) : (
+            <div className="min-h-full w-full flex flex-col justify-end gap-2.5">
+              {messages.map((msg) => {
+                const isOutgoing = msg.direction === 'outgoing';
+                const attMime = (msg.attachment?.mimeType || '').split(';')[0].trim().toLowerCase();
+                const isRegularAudioBubble =
+                  Boolean(msg.attachment) &&
+                  SAFE_AUDIO_MIMES.has(attMime) &&
+                  !msg.attachment?.viewOnce &&
+                  !msg.viewOnce &&
+                  !msg.attachment?.isViewed &&
+                  !msg.isViewed;
+                const isRegularImageBubble =
+                  Boolean(msg.attachment) &&
+                  isPreviewableImageMime(attMime) &&
+                  !msg.attachment?.viewOnce &&
+                  !msg.viewOnce &&
+                  !msg.attachment?.isViewed &&
+                  !msg.isViewed;
+                const isRegularVideoBubble =
+                  Boolean(msg.attachment) &&
+                  isSafeVideoAttachment(attMime, msg.attachment?.name) &&
+                  !msg.attachment?.viewOnce &&
+                  !msg.viewOnce &&
+                  !msg.attachment?.isViewed &&
+                  !msg.isViewed;
+                const isPlainTextMessage = !msg.attachment;
+                const isIncomingFullText = !isOutgoing && isPlainTextMessage;
+
+                const adaptedMessage: ChatMessage = {
+                  id: msg.id,
+                  contactPeerId: group.id,
+                  direction: msg.direction,
+                  plaintext: msg.text,
+                  timestamp: msg.timestamp,
+                  transport: 'local-network',
+                  status:
+                    msg.status === 'sent'
+                      ? 'delivered'
+                      : msg.status === 'received'
+                      ? 'received'
+                      : 'queued',
+                  attachment: msg.attachment,
+                  viewOnce: msg.viewOnce,
+                  isViewed: msg.isViewed,
+                };
+
+                const senderDisplayLabel = isOutgoing
+                  ? 'Você'
+                  : contactByPeerId.get(msg.senderPeerId)?.displayName || msg.senderName;
+                const snippetText = msg.attachment
+                  ? msg.text || msg.attachment.name || 'Anexo'
+                  : msg.text.slice(0, 140);
+                const isHighlighted = highlightedMsgId === msg.id;
+
+                return (
+                  <div
+                    key={msg.id}
+                    id={`gmsg-${msg.id}`}
+                    className={`w-full flex flex-col rounded-xl transition-colors duration-300 ${
+                      isOutgoing ? 'items-end' : 'items-start'
+                    } ${isHighlighted ? 'bg-teal-500/15 dark:bg-teal-400/15 ring-2 ring-teal-500/40 px-1 py-0.5' : ''}`}
+                  >
+                    {!isOutgoing && (
+                      <span className="text-[11px] font-semibold text-teal-700 dark:text-teal-400 px-0.5 mb-0.5 truncate max-w-[85%]">
+                        {senderDisplayLabel}
+                      </span>
+                    )}
+                    <div
+                      className={
+                        isRegularAudioBubble || isRegularImageBubble || isRegularVideoBubble
+                          ? 'max-w-[94%] sm:max-w-[82%] selo-protected-chat'
+                          : isIncomingFullText
+                          ? 'w-fit max-w-[85%] sm:max-w-[78%] px-0.5 py-0.5 text-[16px] leading-[1.35] whitespace-pre-wrap break-words text-[#1f1f1f] dark:text-[#e3e3e3] selo-protected-chat'
+                          : `w-fit max-w-[85%] sm:max-w-[78%] rounded-2xl px-2.5 py-1.5 text-[16px] leading-[1.35] whitespace-pre-wrap break-words selo-protected-chat ${
+                              isOutgoing
+                                ? 'bg-teal-700 text-slate-50 rounded-br-sm'
+                                : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-[#1f1f1f] dark:text-[#e3e3e3] rounded-bl-sm'
+                            }`
+                      }
+                    >
+                      {msg.replyTo && (
+                        <button
+                          type="button"
+                          onClick={() => jumpToMessage(msg.replyTo!.id)}
+                          className={`mb-1.5 w-full text-left rounded-lg border-l-2 px-2.5 py-1.5 transition-colors cursor-pointer ${
+                            isOutgoing
+                              ? 'border-teal-200 bg-white/15 hover:bg-white/25 text-white'
+                              : 'border-teal-600 dark:border-teal-400 bg-slate-100 dark:bg-slate-800/90 hover:bg-slate-200/80 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100'
+                          }`}
+                        >
+                          <span
+                            className={`block text-[11px] font-semibold truncate ${
+                              isOutgoing ? 'text-teal-100' : 'text-teal-700 dark:text-teal-400'
+                            }`}
+                          >
+                            {msg.replyTo.senderName}
+                          </span>
+                          <span
+                            className={`block text-xs line-clamp-2 break-words ${
+                              isOutgoing ? 'text-white/90' : 'text-slate-600 dark:text-slate-300'
+                            }`}
+                          >
+                            {msg.replyTo.text}
+                          </span>
+                        </button>
+                      )}
+                      {msg.attachment ? (
+                        <AttachmentBubble
+                          message={adaptedMessage}
+                          isOutgoing={isOutgoing}
+                          onConsumeViewOnce={() => onConsumeViewOnce(group.id, msg.id)}
+                          onMediaLoaded={() => {
+                            if (!isThreadScrolledUp) pinThreadToBottomNow(false);
+                          }}
+                        />
+                      ) : (
+                        <span className="block break-words select-text">{msg.text}</span>
+                      )}
+                    </div>
+
+                    <div
+                      className={`mt-1 flex items-center gap-1.5 text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 tabular-nums px-0.5 ${
+                        isIncomingFullText ? 'w-full justify-between' : ''
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                        <span>{formatMessageTime(msg.timestamp)}</span>
+                        <span
+                          className="inline-flex items-center"
+                          title={
+                            msg.status === 'sent'
+                              ? 'Entregue'
+                              : msg.status === 'received'
+                              ? 'Recebida'
+                              : 'Enviando / Na fila'
+                          }
+                        >
+                          {msg.status === 'sent' || msg.status === 'received' ? (
+                            <CheckCheck className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500 shrink-0" />
+                          ) : (
+                            <Check className="w-3 h-3 text-slate-400 dark:text-slate-500 shrink-0" />
+                          )}
+                        </span>
+                        <span aria-hidden="true">·</span>
+                        <span>
+                          {msg.status === 'sent'
+                            ? 'Entregue'
+                            : msg.status === 'received'
+                            ? 'Recebida'
+                            : msg.status === 'partial'
+                            ? 'Entrega parcial'
+                            : 'Enviando...'}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setReplyTarget({
+                            id: msg.id,
+                            senderName: senderDisplayLabel,
+                            text: snippetText,
+                            isOutgoing,
+                          });
+                          setShowInAppKeyboard(true);
+                          window.requestAnimationFrame(() => composerTextareaRef.current?.focus());
+                        }}
+                        className="shrink-0 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-slate-400 hover:text-teal-700 dark:text-slate-500 dark:hover:text-teal-400 hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                        title="Responder mensagem"
+                        aria-label="Responder mensagem"
+                      >
+                        <Reply className="w-3.5 h-3.5 shrink-0" />
+                        <span className="text-[11px] font-medium">Responder</span>
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        {isThreadScrolledUp && (
+          <button
+            type="button"
+            onClick={() => {
+              pinThreadToBottomNow(true);
+              setIsThreadScrolledUp(false);
+            }}
+            aria-label="Ir para o final"
+            className="absolute right-3 bottom-3 h-10 w-10 rounded-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 shadow-md flex items-center justify-center text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 cursor-pointer"
+          >
+            <ChevronDown className="w-5 h-5" />
+          </button>
+        )}
+      </div>
+
+      {/* Message & Audio Composer (exact match to 1-on-1 chat composer) */}
+      <div
+        className={`shrink-0 w-full max-w-full min-w-0 overflow-hidden bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 ${
+          showInAppKeyboard
+            ? 'p-2.5 sm:p-3.5 space-y-2'
+            : 'p-3 sm:p-4 pb-[calc(0.75rem+env(safe-area-inset-bottom))] sm:pb-[calc(1rem+env(safe-area-inset-bottom))] space-y-2'
+        }`}
+      >
+        <input
+          ref={fileAttachInputRef}
+          type="file"
+          className="hidden"
+          onChange={(e) => {
+            const f = e.target.files?.[0];
+            if (f) {
+              setSending(true);
+              void onSendFile(group.id, f).finally(() => {
+                setSending(false);
+                window.requestAnimationFrame(() => pinThreadToBottomNow(false));
+              });
+            }
+            e.target.value = '';
+          }}
+        />
+
+        {uploadProgress && (
+          <div className="rounded-xl border border-teal-200 dark:border-teal-800 bg-teal-50/70 dark:bg-teal-950/40 px-3 py-2 space-y-1.5">
+            <div className="flex items-center justify-between gap-2 text-xs font-medium text-teal-900 dark:text-teal-200">
+              <span className="truncate">
+                {uploadProgress.phase === 'encrypting'
+                  ? `Cifrando ${uploadProgress.name}...`
+                  : `Enviando cifrado: ${uploadProgress.name}`}
+              </span>
+              <span className="tabular-nums shrink-0 font-semibold">
+                {uploadProgress.phase === 'encrypting' ? '...' : `${uploadProgress.percent}%`}
+              </span>
+            </div>
+            <div className="h-1.5 w-full rounded-full bg-teal-200/70 dark:bg-teal-900 overflow-hidden">
+              <div
+                className="h-full rounded-full bg-emerald-600 dark:bg-emerald-400 transition-all duration-150"
+                style={{
+                  width: `${uploadProgress.phase === 'encrypting' ? 12 : Math.max(8, uploadProgress.percent)}%`,
+                }}
+              />
+            </div>
+          </div>
+        )}
+
+        {activeError && (
+          <p className="text-xs font-medium text-red-600 dark:text-red-400" role="alert">
+            {activeError}
+          </p>
+        )}
+
+        {isRecordingAudio ? (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-red-200 dark:border-red-900 bg-red-50/70 dark:bg-red-950/30 px-3.5 py-2">
+            <div className="flex items-center gap-2.5 text-sm font-medium text-red-700 dark:text-red-300">
+              <span className="h-2.5 w-2.5 rounded-full bg-red-600 shrink-0" />
+              <span>Gravando áudio</span>
+              <span className="font-mono tabular-nums text-xs text-red-800 dark:text-red-200">
+                {formatDuration(recordingSeconds)}
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={handleCancelRecordingAudio}
+                className="min-h-[44px] inline-flex items-center gap-1.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3.5 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <X className="w-4 h-4" />
+                <span>Cancelar</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleStopAndSendAudio}
+                className="min-h-[44px] inline-flex items-center gap-1.5 rounded-xl bg-teal-700 px-4 py-2 text-xs font-medium text-white hover:bg-teal-800 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <Square className="w-3.5 h-3.5 fill-current" />
+                <span>Enviar Áudio</span>
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="flex flex-col w-full max-w-full min-w-0 gap-1.5">
+            {replyTarget && (
+              <div className="flex items-center justify-between gap-2 rounded-xl border-l-4 border-teal-600 bg-teal-50/70 dark:bg-teal-950/50 border border-teal-200/70 dark:border-teal-800/60 px-3 py-2">
+                <div className="min-w-0 flex-1">
+                  <p className="text-[11px] font-semibold text-teal-800 dark:text-teal-300 truncate flex items-center gap-1">
+                    <Reply className="w-3 h-3 shrink-0" />
+                    <span>Respondendo a {replyTarget.senderName}</span>
+                  </p>
+                  <p className="text-xs text-slate-700 dark:text-slate-300 truncate">
+                    {replyTarget.text}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setReplyTarget(null)}
+                  aria-label="Cancelar resposta"
+                  className="h-7 w-7 rounded-lg inline-flex items-center justify-center text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 hover:bg-white/60 dark:hover:bg-slate-800 shrink-0 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            )}
+            <form onSubmit={(e) => void handleSubmit(e)} className="flex items-end gap-[8px] w-full max-w-full min-w-0">
+              <div className="flex-1 min-w-0 min-h-[48px] flex items-end rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 focus-within:ring-2 focus-within:ring-teal-600 focus-within:bg-white dark:focus-within:bg-slate-950 overflow-hidden">
+                <textarea
+                  ref={composerTextareaRef}
+                  rows={1}
+                  cols={1}
+                  value={draftText}
+                  inputMode="none"
+                  data-selo-local-kb="true"
+                  autoComplete="off"
+                  autoCorrect="off"
+                  autoCapitalize="off"
+                  spellCheck={false}
+                  data-form-type="other"
+                  data-lpignore="true"
+                  onFocus={() => {
+                    const pos = composerTextareaRef.current?.selectionEnd ?? draftText.length;
+                    setKeyboardCursorPos(pos);
+                    setShowInAppKeyboard(true);
+                  }}
+                  onChange={(e) => {
+                    const nextVal = e.target.value;
+                    const nextPos = e.target.selectionEnd ?? nextVal.length;
+                    setDraftText(nextVal);
+                    setKeyboardCursorPos(nextPos);
+                    if (localError) setLocalError('');
+                    onClearError();
+                  }}
+                  onKeyUp={(e) => {
+                    const pos = (e.target as HTMLTextAreaElement).selectionEnd ?? draftText.length;
+                    setKeyboardCursorPos(pos);
+                  }}
+                  onSelect={(e) => {
+                    const pos = (e.target as HTMLTextAreaElement).selectionEnd ?? draftText.length;
+                    setKeyboardCursorPos(pos);
+                  }}
+                  onClick={(e) => {
+                    const pos = (e.target as HTMLTextAreaElement).selectionEnd ?? draftText.length;
+                    setKeyboardCursorPos(pos);
+                    setShowInAppKeyboard(true);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !e.shiftKey) {
+                      e.preventDefault();
+                      void handleSubmit(e);
+                    }
+                  }}
+                  placeholder="Mensagem cifrada"
+                  className="flex-1 min-w-0 w-full min-h-[46px] max-h-32 overflow-y-auto bg-transparent leading-[1.35] pl-3.5 pr-1 py-2.5 text-[16px] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none resize-none"
+                />
+                <button
+                  type="button"
+                  disabled={sending}
+                  onClick={() => {
+                    fileAttachInputRef.current?.click();
+                  }}
+                  title="Enviar arquivo ou foto"
+                  aria-label="Enviar arquivo ou foto"
+                  className="h-[46px] w-[40px] flex-none inline-flex items-center justify-center leading-none rounded-r-xl text-teal-700 dark:text-teal-400 hover:bg-slate-100 dark:hover:bg-slate-800/70 transition-colors cursor-pointer disabled:opacity-45"
+                >
+                  <Paperclip className="w-[20px] h-[20px] shrink-0 text-teal-700 dark:text-teal-400 -rotate-45" />
+                </button>
+              </div>
+              <button
+                type="button"
+                disabled={connectionState !== 'connected' || sending}
+                onClick={() => {
+                  if (connectionState !== 'connected') {
+                    setLocalError('Conecte-se à Rede Local para gravar vídeo.');
+                    return;
+                  }
+                  setLocalError('');
+                  onClearError();
+                  setShowInAppKeyboard(false);
+                  setIsRecordingVideoNote(true);
+                }}
+                title="Gravar vídeo"
+                aria-label="Gravar vídeo"
+                className="h-[48px] w-[48px] flex-none inline-flex items-center justify-center leading-none rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors cursor-pointer disabled:opacity-45"
+              >
+                <Camera className="w-[20px] h-[20px] shrink-0 text-teal-700 dark:text-teal-400" />
+              </button>
+              {draftText.trim().length > 0 ? (
+                <button
+                  type="submit"
+                  disabled={sending}
+                  aria-label="Enviar mensagem"
+                  title="Enviar"
+                  className="h-[48px] w-[48px] flex-none inline-flex items-center justify-center leading-none rounded-xl bg-teal-700 text-white hover:bg-teal-800 disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                >
+                  <Send className="w-[20px] h-[20px] shrink-0" />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={sending}
+                  onClick={() => {
+                    if (connectionState !== 'connected') {
+                      setLocalError('Conecte-se à Rede Local para gravar áudio.');
+                      return;
+                    }
+                    void handleStartRecordingAudio();
+                  }}
+                  aria-label="Gravar mensagem de áudio"
+                  title="Gravar áudio"
+                  className={`h-[48px] w-[48px] flex-none inline-flex items-center justify-center leading-none rounded-xl transition-colors cursor-pointer disabled:opacity-45 ${
+                    connectionState === 'connected'
+                      ? 'bg-teal-700 text-white hover:bg-teal-800'
+                      : 'border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-teal-700 dark:text-teal-400 opacity-50'
+                  }`}
+                >
+                  <Mic className="w-[20px] h-[20px] shrink-0" />
+                </button>
+              )}
+            </form>
+          </div>
+        )}
+      </div>
+
+      {/* Teclado Seguro SeloChat Avançado (mesmo teclado e comportamento do chat 1-a-1) */}
+      {showInAppKeyboard && (
+        <SeloAdvancedKeyboard
+          value={draftText}
+          cursorPosition={keyboardCursorPos}
+          onChange={handleInAppKeyboardChange}
+          onSubmit={handleInAppKeyboardSubmit}
+          onClose={handleInAppKeyboardClose}
+        />
+      )}
+
+      {/* Gravador de Vídeo Circular */}
+      {isRecordingVideoNote && (
+        <FullscreenVideoRecorder
+          peerName={group.name}
+          viewOnce={false}
+          onCancel={() => setIsRecordingVideoNote(false)}
+          onSend={async (videoFile) => {
+            const ok = await onSendFile(group.id, videoFile, false, true);
+            if (ok) {
+              setIsRecordingVideoNote(false);
+              window.requestAnimationFrame(() => pinThreadToBottomNow(false));
+            }
+            return ok;
+          }}
+        />
+      )}
+
+      {/* Members & Settings Modal */}
+      {showInfo && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4"
+          onClick={() => setShowInfo(false)}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl overflow-hidden flex flex-col max-h-[88dvh]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
+              <div className="min-w-0 flex-1">
+                {editingName ? (
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      maxLength={48}
+                      value={renameDraft}
+                      onChange={(e) => setRenameDraft(e.target.value)}
+                      className="flex-1 min-w-0 h-9 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-2.5 text-sm text-slate-900 dark:text-slate-100"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => void handleRenameSubmit()}
+                      className="h-9 px-3 rounded-lg bg-teal-700 text-white text-xs font-medium cursor-pointer"
+                    >
+                      Salvar
+                    </button>
+                  </div>
+                ) : (
+                  <div className="flex items-center gap-2 min-w-0">
+                    <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100 truncate">
+                      {group.name}
+                    </h3>
+                    {isCreator && (
+                      <button
+                        type="button"
+                        onClick={() => setEditingName(true)}
+                        aria-label="Renomear grupo"
+                        className="p-1 rounded-md text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                )}
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  {group.members.length}/{MAX_GROUP_MEMBERS} participantes
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowInfo(false)}
+                aria-label="Fechar"
+                className="h-8 w-8 rounded-lg inline-flex items-center justify-center text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4 overflow-y-auto flex-1">
+              <div className="space-y-2">
+                {!confirmClear ? (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmClear(true)}
+                    className="w-full min-h-[40px] rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 px-3.5 py-2 text-xs font-medium text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/40 hover:border-rose-200 dark:hover:border-rose-900/60 flex items-center justify-between gap-2 transition-colors cursor-pointer"
+                  >
+                    <span>Limpar Conversas</span>
+                    <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                  </button>
+                ) : (
+                  <div className="rounded-xl border border-rose-200 dark:border-rose-900/60 bg-rose-50/70 dark:bg-rose-950/30 p-3 space-y-2.5">
+                    <p className="text-xs font-medium text-rose-900 dark:text-rose-200 leading-relaxed">
+                      Apagar permanentemente todas as mensagens, áudios, fotos e arquivos deste grupo?
+                    </p>
+                    {isCreator && (
+                      <label className="flex items-center gap-2 text-[11px] font-medium text-slate-700 dark:text-slate-300 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={clearForAll}
+                          onChange={(e) => setClearForAll(e.target.checked)}
+                          className="w-3.5 h-3.5 rounded border-slate-300 text-rose-600 focus:ring-rose-600 cursor-pointer shrink-0"
+                        />
+                        <span>Limpar também para todos os participantes</span>
+                      </label>
+                    )}
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setConfirmClear(false);
+                          setClearForAll(false);
+                        }}
+                        className="flex-1 min-h-[36px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-300 cursor-pointer"
+                      >
+                        Cancelar
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const all = isCreator && clearForAll;
+                          setConfirmClear(false);
+                          setClearForAll(false);
+                          setShowInfo(false);
+                          void onClearMessages(group.id, all);
+                        }}
+                        className="flex-1 min-h-[36px] rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                        <span>Limpar tudo</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                <p className="text-xs font-medium text-slate-700 dark:text-slate-300 pt-1">
+                  Participantes
+                </p>
+                <div className="divide-y divide-slate-100 dark:divide-slate-800 rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden">
+                  {group.members.map((member) => {
+                    const isMe = member.peerId === myPeerId;
+                    const isMemberCreator = member.peerId === group.creatorPeerId;
+                    const linkedContact = contactByPeerId.get(member.peerId);
+                    const displayLabel = isMe
+                      ? `${member.displayName} (você)`
+                      : linkedContact?.displayName || member.displayName;
+                    return (
+                      <div
+                        key={member.peerId}
+                        className="px-3.5 py-2.5 flex items-center justify-between gap-2 bg-white dark:bg-slate-900"
+                      >
+                        <div className="min-w-0">
+                          <p className="text-sm font-medium text-slate-900 dark:text-slate-100 truncate">
+                            {displayLabel}
+                          </p>
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                            {isMemberCreator
+                              ? 'Administrador'
+                              : isMe || linkedContact
+                              ? 'Chave direta conectada'
+                              : 'Sem contato direto ainda'}
+                          </p>
+                        </div>
+                        {isCreator && !isMe && (
+                          <button
+                            type="button"
+                            onClick={() => void onRemoveMember(group.id, member.peerId)}
+                            title="Remover participante"
+                            aria-label={`Remover ${displayLabel}`}
+                            className="h-8 w-8 rounded-lg inline-flex items-center justify-center text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer shrink-0"
+                          >
+                            <UserMinus className="w-4 h-4" />
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {isCreator && addableContacts.length > 0 && group.members.length < MAX_GROUP_MEMBERS && (
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <p className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                      Adicionar contatos
+                    </p>
+                    {addSelection.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => void handleAddSubmit()}
+                        className="inline-flex items-center gap-1 rounded-lg bg-teal-700 hover:bg-teal-800 px-2.5 py-1 text-[11px] font-medium text-white cursor-pointer"
+                      >
+                        <UserPlus className="w-3 h-3" />
+                        <span>Adicionar ({addSelection.length})</span>
+                      </button>
+                    )}
+                  </div>
+                  <div className="divide-y divide-slate-100 dark:divide-slate-800 rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden max-h-40 overflow-y-auto">
+                    {addableContacts.map((contact) => {
+                      const checked = addSelection.includes(contact.peerId);
+                      return (
+                        <button
+                          key={contact.peerId}
+                          type="button"
+                          onClick={() =>
+                            setAddSelection((prev) =>
+                              prev.includes(contact.peerId)
+                                ? prev.filter((id) => id !== contact.peerId)
+                                : [...prev, contact.peerId]
+                            )
+                          }
+                          className={`w-full px-3.5 py-2 flex items-center justify-between gap-2 text-left text-xs cursor-pointer ${
+                            checked
+                              ? 'bg-teal-50/70 dark:bg-teal-950/40 text-teal-900 dark:text-teal-200'
+                              : 'hover:bg-slate-50 dark:hover:bg-slate-800/60 text-slate-800 dark:text-slate-200'
+                          }`}
+                        >
+                          <span className="truncate font-medium">{contact.displayName}</span>
+                          {checked && <Check className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {infoError && (
+                <p className="text-xs font-medium text-rose-600 dark:text-rose-400">{infoError}</p>
+              )}
+
+              <div className="pt-2 border-t border-slate-100 dark:border-slate-800">
+                {!confirmLeave ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedSuccessorId(otherMembers[0]?.peerId || '');
+                      setConfirmLeave(true);
+                    }}
+                    className="w-full min-h-[40px] rounded-xl border border-rose-200 dark:border-rose-900/60 bg-rose-50/60 dark:bg-rose-950/30 text-rose-700 dark:text-rose-300 text-xs font-medium flex items-center justify-center gap-1.5 hover:bg-rose-100/70 dark:hover:bg-rose-950/50 cursor-pointer"
+                  >
+                    <LogOut className="w-3.5 h-3.5" />
+                    <span>Sair do grupo</span>
+                  </button>
+                ) : isCreator && otherMembers.length > 0 ? (
+                  <div className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/80 dark:bg-slate-800/50 p-3 space-y-2.5">
+                    <p className="text-xs font-medium text-slate-800 dark:text-slate-200 leading-relaxed">
+                      Como administrador, escolha se deseja passar o controle para outro participante ou encerrar o grupo para todos:
+                    </p>
+                    <div className="space-y-1">
+                      <label
+                        htmlFor={`group-successor-${group.id}`}
+                        className="block text-[11px] font-medium text-slate-600 dark:text-slate-400"
+                      >
+                        Novo administrador ao sair
+                      </label>
+                      <select
+                        id={`group-successor-${group.id}`}
+                        value={effectiveSuccessorId}
+                        onChange={(e) => setSelectedSuccessorId(e.target.value)}
+                        className="w-full min-h-[36px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-teal-700/30"
+                      >
+                        {otherMembers.map((m) => {
+                          const linked = contactByPeerId.get(m.peerId);
+                          return (
+                            <option key={m.peerId} value={m.peerId}>
+                              {linked?.displayName || m.displayName}
+                            </option>
+                          );
+                        })}
+                      </select>
+                    </div>
+                    <div className="flex flex-col gap-2 pt-0.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setConfirmLeave(false);
+                          setShowInfo(false);
+                          void onLeaveGroup(group.id, {
+                            mode: 'transfer',
+                            newCreatorPeerId: effectiveSuccessorId,
+                          });
+                        }}
+                        className="w-full min-h-[38px] rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-medium px-3 cursor-pointer"
+                      >
+                        Sair e passar admin
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setConfirmLeave(false);
+                          setShowInfo(false);
+                          void onLeaveGroup(group.id, { mode: 'dissolve' });
+                        }}
+                        className="w-full min-h-[38px] rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-medium px-3 cursor-pointer"
+                      >
+                        Encerrar grupo para todos
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmLeave(false)}
+                        className="w-full min-h-[36px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-300 cursor-pointer"
+                      >
+                        Cancelar
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setConfirmLeave(false)}
+                      className="flex-1 min-h-[40px] rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-300 cursor-pointer"
+                    >
+                      Cancelar
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setConfirmLeave(false);
+                        setShowInfo(false);
+                        void onLeaveGroup(group.id, isCreator ? { mode: 'dissolve' } : { mode: 'leave' });
+                      }}
+                      className="flex-1 min-h-[40px] rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-medium cursor-pointer"
+                    >
+                      Confirmar saída
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

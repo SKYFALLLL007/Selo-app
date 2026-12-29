@@ -1,4 +1,4 @@
-import type { Contact, ChatMessage, UserIdentity } from '../types';
+import type { Contact, ChatMessage, GroupMessage, SeloGroup, UserIdentity } from '../types';
 import type { PinLockConfig } from './pinLock';
 import type { AppearancePreferences } from './preferences';
 import { seloMotorTelemetry } from './seloMotorTelemetry';
@@ -12,6 +12,8 @@ export interface SeloVaultPayload {
   identity: UserIdentity;
   contacts: Contact[];
   messages: ChatMessage[];
+  groups?: SeloGroup[];
+  groupMessages?: GroupMessage[];
   pinConfig: PinLockConfig | null;
   appearance: AppearancePreferences;
   searchable: boolean;
@@ -447,9 +449,24 @@ export function compactVaultPayloadForCloud(payload: SeloVaultPayload): SeloVaul
   while (trimmed.length > 0 && JSON.stringify({ ...candidate, messages: trimmed }).length > CLOUD_VAULT_SAFE_JSON_BYTES) {
     trimmed = trimmed.slice(Math.max(1, Math.floor(trimmed.length * 0.25)));
   }
-  return {
+  candidate = {
     ...candidate,
     messages: trimmed,
+  };
+  if (JSON.stringify(candidate).length <= CLOUD_VAULT_SAFE_JSON_BYTES) {
+    return candidate;
+  }
+  // If still over budget, trim oldest groupMessages while keeping every group & contact intact
+  let trimmedGroupMsgs = Array.isArray(candidate.groupMessages) ? candidate.groupMessages.slice(-300) : [];
+  while (
+    trimmedGroupMsgs.length > 0 &&
+    JSON.stringify({ ...candidate, groupMessages: trimmedGroupMsgs }).length > CLOUD_VAULT_SAFE_JSON_BYTES
+  ) {
+    trimmedGroupMsgs = trimmedGroupMsgs.slice(Math.max(1, Math.floor(trimmedGroupMsgs.length * 0.25)));
+  }
+  return {
+    ...candidate,
+    ...(candidate.groupMessages ? { groupMessages: trimmedGroupMsgs } : {}),
   };
 }
 
