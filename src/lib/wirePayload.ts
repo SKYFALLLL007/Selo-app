@@ -455,6 +455,8 @@ export function encodeReplyWirePayload(text: string, replyTo: ReplyReference): U
 
 const VALID_GROUP_ACTIONS = new Set<GroupSyncAction>([
   'invite',
+  'invite-accept',
+  'invite-decline',
   'message',
   'file',
   'add-member',
@@ -566,8 +568,14 @@ export function encodeGroupWirePayload(event: GroupSyncEvent): Uint8Array {
     ...(Array.isArray(event.members) && event.members.length > 0
       ? { members: sanitizeGroupMembers(event.members) }
       : {}),
+    ...(typeof event.memberCount === 'number' && Number.isFinite(event.memberCount) && event.memberCount >= 1
+      ? { memberCount: Math.min(Math.floor(event.memberCount), MAX_GROUP_MEMBERS) }
+      : {}),
     ...(typeof event.targetPeerId === 'string' && event.targetPeerId.trim()
       ? { targetPeerId: event.targetPeerId.trim().slice(0, 80) }
+      : {}),
+    ...(typeof event.targetName === 'string' && event.targetName.trim()
+      ? { targetName: event.targetName.trim().slice(0, 48) }
       : {}),
     ...(typeof event.msgId === 'string' && event.msgId.trim()
       ? { msgId: event.msgId.trim().slice(0, 64) }
@@ -964,8 +972,14 @@ export function decodeWirePayload(bytes: Uint8Array): DecodedWirePayload {
         ? { newCreatorPeerId: rawJson.newCreatorPeerId.trim().slice(0, 80) }
         : {}),
       ...(members.length > 0 ? { members } : {}),
+      ...(typeof rawJson.memberCount === 'number' && Number.isFinite(rawJson.memberCount) && rawJson.memberCount >= 1
+        ? { memberCount: Math.min(Math.floor(rawJson.memberCount), MAX_GROUP_MEMBERS) }
+        : {}),
       ...(typeof rawJson.targetPeerId === 'string' && rawJson.targetPeerId.trim()
         ? { targetPeerId: rawJson.targetPeerId.trim().slice(0, 80) }
+        : {}),
+      ...(typeof rawJson.targetName === 'string' && rawJson.targetName.trim()
+        ? { targetName: rawJson.targetName.trim().slice(0, 48) }
         : {}),
       ...(typeof rawJson.msgId === 'string' && rawJson.msgId.trim()
         ? { msgId: rawJson.msgId.trim().slice(0, 64) }

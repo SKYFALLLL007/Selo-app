@@ -143,11 +143,14 @@ import {
   loadMessages,
   loadGroupMessages,
   loadGroups,
+  loadBlockedGroupIds,
+  loadPendingGroupInvites,
   loadOutbox,
   loadPendingAliases,
   loadPendingOutboxHandshakes,
   loadRevokedPeers,
   loadSearchablePreference,
+  saveBlockedGroupIds,
   saveContacts,
   saveGroupMessages,
   saveGroups,
@@ -155,6 +158,7 @@ import {
   saveMessages,
   saveOutbox,
   savePendingAliases,
+  savePendingGroupInvites,
   savePendingOutboxHandshakes,
   saveRevokedPeers,
   saveSearchablePreference,
@@ -216,6 +220,7 @@ import {
   type MessageTransport,
   type PendingAliasRecord,
   type PendingConnectionRequest,
+  type PendingGroupInvite,
   type RatchetState,
   type ReplyReference,
   type SeloGroup,
@@ -324,6 +329,11 @@ export default function App() {
   );
   const [groups, setGroups] = useState<SeloGroup[]>(() => loadGroups());
   const [groupMessages, setGroupMessages] = useState<GroupMessage[]>(() => loadGroupMessages());
+  const [pendingGroupInvites, setPendingGroupInvites] = useState<PendingGroupInvite[]>(() =>
+    loadPendingGroupInvites()
+  );
+  const [blockedGroupIds, setBlockedGroupIds] = useState<string[]>(() => loadBlockedGroupIds());
+  const [blockInviteMap, setBlockInviteMap] = useState<Record<string, boolean>>({});
   const [selectedGroupId, setSelectedGroupId] = useState<string | null>(null);
   const [showCreateGroupModal, setShowCreateGroupModal] = useState(false);
   const [unreadByGroup, setUnreadByGroup] = useState<Record<string, number>>({});
@@ -707,6 +717,14 @@ export default function App() {
   }, [groupMessages]);
 
   useEffect(() => {
+    savePendingGroupInvites(pendingGroupInvites);
+  }, [pendingGroupInvites]);
+
+  useEffect(() => {
+    saveBlockedGroupIds(blockedGroupIds);
+  }, [blockedGroupIds]);
+
+  useEffect(() => {
     saveOutbox(outbox);
   }, [outbox]);
 
@@ -781,6 +799,8 @@ export default function App() {
   const messagesRef = useRef(messages);
   const groupsRef = useRef(groups);
   const groupMessagesRef = useRef(groupMessages);
+  const pendingGroupInvitesRef = useRef(pendingGroupInvites);
+  const blockedGroupIdsRef = useRef(blockedGroupIds);
   const outboxRef = useRef(outbox);
   const outboxHandshakesRef = useRef(outboxHandshakes);
   const pendingAliasesRef = useRef(pendingAliases);
@@ -858,11 +878,16 @@ export default function App() {
       ephemeral?: boolean;
     }) => boolean
   >(() => false);
+  const fanOutGroupEventRef = useRef<
+    (targetPeerIds: string[], event: GroupSyncEvent) => Promise<{ delivered: number; attempted: number }>
+  >(async () => ({ delivered: 0, attempted: 0 }));
   identityRef.current = identity;
   contactsRef.current = contacts;
   messagesRef.current = messages;
   groupsRef.current = groups;
   groupMessagesRef.current = groupMessages;
+  pendingGroupInvitesRef.current = pendingGroupInvites;
+  blockedGroupIdsRef.current = blockedGroupIds;
   outboxRef.current = outbox;
   outboxHandshakesRef.current = outboxHandshakes;
   pendingAliasesRef.current = pendingAliases;
@@ -1401,6 +1426,38 @@ export default function App() {
     );
   }, [setPeerTyping, setPeerRecordingAudio]);
 
+  const appendGroupSystemMessage = useCallback(
+    (groupId: string, msgId: string, text: string, timestamp: number) => {
+      const cleanText = text.trim().slice(0, 240);
+      if (!groupId || !msgId || !cleanText) return;
+      const ts = Number.isFinite(timestamp) && timestamp > 0 ? timestamp : Date.now();
+      setGroupMessages((prev) => {
+        if (prev.some((m) => m.id === msgId)) return prev;
+        const sysMsg: GroupMessage = {
+          id: msgId,
+          groupId,
+          senderPeerId: 'system',
+          senderName: 'Sistema',
+          direction: 'system',
+          text: cleanText,
+          timestamp: ts,
+          status: 'received',
+        };
+        const next = [...prev, sysMsg].slice(-1000);
+        groupMessagesRef.current = next;
+        return next;
+      });
+      setGroups((prev) =>
+        prev.map((g) =>
+          g.id === groupId
+            ? { ...g, lastMessageAt: Math.max(g.lastMessageAt || 0, ts), updatedAt: Math.max(g.updatedAt || 0, ts) }
+            : g
+        )
+      );
+    },
+    []
+  );
+
   const notifyIfNeeded = useCallback(
     (_senderName: string, peerId: string, _body: string, blindSafeBody?: string, groupId?: string) => {
       if (typeof document === 'undefined') return;
@@ -1510,37 +1567,121 @@ export default function App() {
               const existing = groupsRef.current.find((g) => g.id === ev.groupId);
 
               if (ev.action === 'invite') {
-                if (!ev.groupName || !Array.isArray(ev.members) || ev.members.length === 0) return;
-                const includesMe = ev.members.some((m) => m.peerId === myId.peerId);
-                if (!includesMe) return;
+                if (!ev.groupName) return;
+                if (blockedGroupIdsRef.current.includes(ev.groupId)) return;
+                if (existing) return;
                 const creatorId = ev.creatorPeerId || senderPeerId;
-                const nextGroup: SeloGroup = {
-                  id: ev.groupId,
-                  name: ev.groupName.slice(0, 48),
+                const computedCount =
+                  typeof ev.memberCount === 'number' && ev.memberCount >= 1
+                    ? ev.memberCount
+                    : Array.isArray(ev.members) && ev.members.length > 0
+                    ? Math.max(1, ev.members.length - 1)
+                    : 1;
+                const inviteRecord: PendingGroupInvite = {
+                  groupId: ev.groupId,
+                  groupName: ev.groupName.slice(0, 48),
                   creatorPeerId: creatorId,
-                  members: ev.members.slice(0, MAX_GROUP_MEMBERS),
-                  createdAt: existing?.createdAt || ev.sentAt,
-                  updatedAt: ev.sentAt,
-                  lastMessageAt: existing?.lastMessageAt || ev.sentAt,
-                  ...(existing?.muted ? { muted: true } : {}),
+                  inviterPeerId: senderPeerId,
+                  inviterName: senderName,
+                  memberCount: Math.min(computedCount, MAX_GROUP_MEMBERS),
+                  receivedAt: ev.sentAt || incoming.timestamp,
                 };
-                setGroups((prev) => {
-                  const filtered = prev.filter((g) => g.id !== nextGroup.id);
-                  return [nextGroup, ...filtered];
-                });
-                if (!existing) {
+                const alreadyPending = pendingGroupInvitesRef.current.some(
+                  (inv) => inv.groupId === ev.groupId
+                );
+                setPendingGroupInvites((prev) => [
+                  inviteRecord,
+                  ...prev.filter((inv) => inv.groupId !== ev.groupId),
+                ]);
+                if (!alreadyPending) {
                   notifyIfNeeded(
-                    nextGroup.name,
+                    inviteRecord.groupName,
                     senderPeerId,
-                    `${senderName} adicionou você ao grupo ${nextGroup.name}`,
+                    `${senderName} convidou você para o grupo ${inviteRecord.groupName}`,
                     undefined,
-                    nextGroup.id
+                    inviteRecord.groupId
                   );
                 }
                 return;
               }
 
               if (!existing) return;
+
+              if (ev.action === 'invite-accept') {
+                if (existing.creatorPeerId !== myId.peerId) return;
+                const pendingEntry = (existing.pendingInvites || []).find(
+                  (m) => m.peerId === senderPeerId
+                );
+                if (!pendingEntry) return;
+                if (existing.members.some((m) => m.peerId === senderPeerId)) return;
+                if (existing.members.length >= MAX_GROUP_MEMBERS) return;
+                const acceptedMember: GroupMember = {
+                  peerId: latestContact.peerId,
+                  displayName: latestContact.displayName || pendingEntry.displayName,
+                  publicKeyJwk: latestContact.publicKeyJwk,
+                  ...(latestContact.pqPublicKeyB64
+                    ? { pqPublicKeyB64: latestContact.pqPublicKeyB64 }
+                    : {}),
+                  joinedAt: ev.sentAt || Date.now(),
+                };
+                const nextMembers = [...existing.members, acceptedMember].slice(0, MAX_GROUP_MEMBERS);
+                const nextPending = (existing.pendingInvites || []).filter(
+                  (m) => m.peerId !== senderPeerId
+                );
+                const updatedAt = ev.sentAt || Date.now();
+                setGroups((prev) => {
+                  const next = prev.map((g) =>
+                    g.id === existing.id
+                      ? { ...g, members: nextMembers, pendingInvites: nextPending, updatedAt }
+                      : g
+                  );
+                  groupsRef.current = next;
+                  return next;
+                });
+                const broadcastTargets = nextMembers.map((m) => m.peerId);
+                appendGroupSystemMessage(
+                  existing.id,
+                  `gsys_join_${existing.id}_${acceptedMember.peerId}_${updatedAt}`,
+                  `${acceptedMember.displayName} entrou no grupo`,
+                  updatedAt
+                );
+                const addMemberEvent: GroupSyncEvent = {
+                  action: 'add-member',
+                  groupId: existing.id,
+                  groupName: existing.name,
+                  creatorPeerId: existing.creatorPeerId,
+                  targetPeerId: acceptedMember.peerId,
+                  targetName: acceptedMember.displayName,
+                  members: nextMembers,
+                  senderName: myId.displayName,
+                  sentAt: updatedAt,
+                };
+                // Run outside the current withPeerLock(senderPeerId) to prevent self-deadlock.
+                window.setTimeout(() => {
+                  void fanOutGroupEventRef.current(broadcastTargets, addMemberEvent);
+                }, 0);
+                return;
+              }
+
+              if (ev.action === 'invite-decline') {
+                if (existing.creatorPeerId !== myId.peerId) return;
+                if (!(existing.pendingInvites || []).some((m) => m.peerId === senderPeerId)) return;
+                setGroups((prev) =>
+                  prev.map((g) =>
+                    g.id === existing.id
+                      ? {
+                          ...g,
+                          pendingInvites: (g.pendingInvites || []).filter(
+                            (m) => m.peerId !== senderPeerId
+                          ),
+                          updatedAt: ev.sentAt || Date.now(),
+                        }
+                      : g
+                  )
+                );
+                return;
+              }
+
               const isSenderMember = existing.members.some((m) => m.peerId === senderPeerId);
               if (!isSenderMember) return;
 
@@ -1681,18 +1822,55 @@ export default function App() {
 
               if (ev.action === 'add-member') {
                 if (senderPeerId !== existing.creatorPeerId || !Array.isArray(ev.members)) return;
+                const nextMembers = ev.members.slice(0, MAX_GROUP_MEMBERS);
+                const acceptedIds = new Set(nextMembers.map((m) => m.peerId));
+                const prevMemberIds = new Set(existing.members.map((m) => m.peerId));
+                const joinedTs = ev.sentAt || incoming.timestamp;
                 setGroups((prev) =>
                   prev.map((g) =>
                     g.id === existing.id
                       ? {
                           ...g,
                           name: ev.groupName ? ev.groupName.slice(0, 48) : g.name,
-                          members: ev.members!.slice(0, MAX_GROUP_MEMBERS),
-                          updatedAt: ev.sentAt,
+                          members: nextMembers,
+                          pendingInvites: (g.pendingInvites || []).filter(
+                            (m) => !acceptedIds.has(m.peerId)
+                          ),
+                          updatedAt: joinedTs,
                         }
                       : g
                   )
                 );
+                if (ev.targetPeerId) {
+                  const joinedMember = nextMembers.find((m) => m.peerId === ev.targetPeerId);
+                  const joinedContact = contactsRef.current.find((c) => c.peerId === ev.targetPeerId);
+                  const joinedName =
+                    ev.targetPeerId === myId.peerId
+                      ? myId.displayName
+                      : joinedContact?.displayName || ev.targetName || joinedMember?.displayName || 'Participante';
+                  appendGroupSystemMessage(
+                    existing.id,
+                    `gsys_join_${existing.id}_${ev.targetPeerId}_${joinedTs}`,
+                    `${joinedName} entrou no grupo`,
+                    joinedTs
+                  );
+                } else {
+                  for (const m of nextMembers) {
+                    if (!prevMemberIds.has(m.peerId)) {
+                      const joinedContact = contactsRef.current.find((c) => c.peerId === m.peerId);
+                      const joinedName =
+                        m.peerId === myId.peerId
+                          ? myId.displayName
+                          : joinedContact?.displayName || m.displayName || 'Participante';
+                      appendGroupSystemMessage(
+                        existing.id,
+                        `gsys_join_${existing.id}_${m.peerId}_${joinedTs}`,
+                        `${joinedName} entrou no grupo`,
+                        joinedTs
+                      );
+                    }
+                  }
+                }
                 return;
               }
 
@@ -1705,22 +1883,46 @@ export default function App() {
                     setSelectedGroupId(null);
                   }
                 } else {
+                  const removeTs = ev.sentAt || incoming.timestamp;
+                  const adminName =
+                    latestContact.displayName ||
+                    existing.members.find((m) => m.peerId === senderPeerId)?.displayName ||
+                    ev.senderName ||
+                    'Administrador';
+                  const removedContact = contactsRef.current.find((c) => c.peerId === ev.targetPeerId);
+                  const removedName =
+                    removedContact?.displayName ||
+                    existing.members.find((m) => m.peerId === ev.targetPeerId)?.displayName ||
+                    ev.targetName ||
+                    'Participante';
                   setGroups((prev) =>
                     prev.map((g) =>
                       g.id === existing.id
                         ? {
                             ...g,
                             members: g.members.filter((m) => m.peerId !== ev.targetPeerId),
-                            updatedAt: ev.sentAt,
+                            updatedAt: removeTs,
                           }
                         : g
                     )
+                  );
+                  appendGroupSystemMessage(
+                    existing.id,
+                    `gsys_rm_${existing.id}_${ev.targetPeerId}_${removeTs}`,
+                    `${adminName} removeu ${removedName} do grupo`,
+                    removeTs
                   );
                 }
                 return;
               }
 
               if (ev.action === 'leave') {
+                const leaveTs = ev.sentAt || incoming.timestamp;
+                const leaverName =
+                  latestContact.displayName ||
+                  existing.members.find((m) => m.peerId === senderPeerId)?.displayName ||
+                  ev.senderName ||
+                  'Participante';
                 setGroups((prev) =>
                   prev.map((g) => {
                     if (g.id !== existing.id) return g;
@@ -1738,9 +1940,15 @@ export default function App() {
                       ...g,
                       creatorPeerId: nextCreatorPeerId,
                       members: nextMembers,
-                      updatedAt: ev.sentAt,
+                      updatedAt: leaveTs,
                     };
                   })
+                );
+                appendGroupSystemMessage(
+                  existing.id,
+                  `gsys_leave_${existing.id}_${senderPeerId}_${leaveTs}`,
+                  `${leaverName} saiu do grupo`,
+                  leaveTs
                 );
                 return;
               }
@@ -2633,7 +2841,7 @@ export default function App() {
         }
       });
     },
-    [appendMessageIdempotent, deliverRatchetPayload, notifyIfNeeded, updateContactRatchet, withPeerLock]
+    [appendGroupSystemMessage, appendMessageIdempotent, deliverRatchetPayload, notifyIfNeeded, updateContactRatchet, withPeerLock]
   );
 
   const handleIncomingSealedMessage = useCallback(
@@ -5577,14 +5785,18 @@ export default function App() {
               const effId = latest.myLocalIdentity || activeMyId;
               const res = await ratchetEncryptBytes(effId, latest, wireBytes);
               updateContactRatchet(latest.peerId, res.nextRatchet);
+              const isSilentGroupEvent =
+                event.action !== 'message' &&
+                event.action !== 'file' &&
+                event.action !== 'invite';
               const sent = await deliverRatchetPayload(
                 { ...latest, ratchet: res.nextRatchet },
                 res.rawPacket,
                 res.envelope.id,
                 res.envelope.ts,
                 false,
-                'chat',
-                false,
+                isSilentGroupEvent ? 'control' : 'chat',
+                isSilentGroupEvent,
                 event.groupId
               );
               if (sent) delivered += 1;
@@ -5598,6 +5810,7 @@ export default function App() {
     },
     [deliverRatchetPayload, updateContactRatchet, withPeerLock]
   );
+  fanOutGroupEventRef.current = fanOutGroupEvent;
 
   const handleCreateGroup = useCallback(
     async (name: string, selectedPeerIds: string[]) => {
@@ -5627,12 +5840,12 @@ export default function App() {
       }
       if (invitedMembers.length === 0) return;
 
-      const allMembers = [myMember, ...invitedMembers];
       const newGroup: SeloGroup = {
         id: groupId,
         name: name.trim().slice(0, 48),
         creatorPeerId: myId.peerId,
-        members: allMembers,
+        members: [myMember],
+        pendingInvites: invitedMembers,
         createdAt: now,
         updatedAt: now,
         lastMessageAt: now,
@@ -5650,11 +5863,106 @@ export default function App() {
           groupId,
           groupName: newGroup.name,
           creatorPeerId: myId.peerId,
-          members: allMembers,
+          memberCount: 1,
           senderName: myId.displayName,
           sentAt: now,
         }
       );
+    },
+    [fanOutGroupEvent]
+  );
+
+  const handleAcceptGroupInvite = useCallback(
+    async (invite: PendingGroupInvite) => {
+      const myId = identityRef.current;
+      if (!myId) return;
+      const now = Date.now();
+      setPendingGroupInvites((prev) => prev.filter((i) => i.groupId !== invite.groupId));
+      setBlockedGroupIds((prev) => prev.filter((id) => id !== invite.groupId));
+      setBlockInviteMap((prev) => {
+        if (!prev[invite.groupId]) return prev;
+        const next = { ...prev };
+        delete next[invite.groupId];
+        return next;
+      });
+
+      const myMember: GroupMember = {
+        peerId: myId.peerId,
+        displayName: myId.displayName,
+        publicKeyJwk: myId.publicKeyJwk,
+        ...(myId.pqPublicKeyB64 ? { pqPublicKeyB64: myId.pqPublicKeyB64 } : {}),
+        joinedAt: now,
+      };
+      const creatorContact = contactsRef.current.find(
+        (c) => c.peerId === invite.creatorPeerId
+      );
+      const initialMembers: GroupMember[] = [myMember];
+      if (creatorContact && creatorContact.peerId !== myId.peerId) {
+        initialMembers.push({
+          peerId: creatorContact.peerId,
+          displayName: creatorContact.displayName,
+          publicKeyJwk: creatorContact.publicKeyJwk,
+          ...(creatorContact.pqPublicKeyB64
+            ? { pqPublicKeyB64: creatorContact.pqPublicKeyB64 }
+            : {}),
+          joinedAt: invite.receivedAt || now,
+        });
+      }
+
+      const existing = groupsRef.current.find((g) => g.id === invite.groupId);
+      if (!existing) {
+        const joinedGroup: SeloGroup = {
+          id: invite.groupId,
+          name: invite.groupName,
+          creatorPeerId: invite.creatorPeerId,
+          members: initialMembers,
+          createdAt: invite.receivedAt || now,
+          updatedAt: now,
+          lastMessageAt: now,
+        };
+        setGroups((prev) => [joinedGroup, ...prev.filter((g) => g.id !== joinedGroup.id)]);
+      }
+      setSelectedPeerId(null);
+      setSelectedGroupId(invite.groupId);
+      setActiveView('chats');
+
+      const replyTargetPeer = creatorContact ? invite.creatorPeerId : invite.inviterPeerId;
+      await fanOutGroupEvent([replyTargetPeer], {
+        action: 'invite-accept',
+        groupId: invite.groupId,
+        senderName: myId.displayName,
+        sentAt: now,
+      });
+    },
+    [fanOutGroupEvent]
+  );
+
+  const handleDeclineGroupInvite = useCallback(
+    async (invite: PendingGroupInvite, blockReinvites = false) => {
+      const myId = identityRef.current;
+      setPendingGroupInvites((prev) => prev.filter((i) => i.groupId !== invite.groupId));
+      setBlockInviteMap((prev) => {
+        if (!prev[invite.groupId]) return prev;
+        const next = { ...prev };
+        delete next[invite.groupId];
+        return next;
+      });
+      if (blockReinvites) {
+        setBlockedGroupIds((prev) =>
+          prev.includes(invite.groupId) ? prev : [...prev, invite.groupId]
+        );
+      }
+      if (!myId) return;
+      const now = Date.now();
+      const targetPeer = contactsRef.current.some((c) => c.peerId === invite.creatorPeerId)
+        ? invite.creatorPeerId
+        : invite.inviterPeerId;
+      await fanOutGroupEvent([targetPeer], {
+        action: 'invite-decline',
+        groupId: invite.groupId,
+        senderName: myId.displayName,
+        sentAt: now,
+      });
     },
     [fanOutGroupEvent]
   );
@@ -5877,11 +6185,15 @@ export default function App() {
       if (!myId || !group || group.creatorPeerId !== myId.peerId) return;
 
       const now = Date.now();
-      const existingSet = new Set(group.members.map((m) => m.peerId));
+      const existingPending = group.pendingInvites || [];
+      const existingSet = new Set([
+        ...group.members.map((m) => m.peerId),
+        ...existingPending.map((m) => m.peerId),
+      ]);
       const added: GroupMember[] = [];
       for (const peerId of peerIds) {
         if (existingSet.has(peerId)) continue;
-        if (group.members.length + added.length >= MAX_GROUP_MEMBERS) break;
+        if (group.members.length + existingPending.length + added.length >= MAX_GROUP_MEMBERS) break;
         const c = contactsRef.current.find((x) => x.peerId === peerId);
         if (!c || c.keyChangeBlocked) continue;
         added.push({
@@ -5894,9 +6206,9 @@ export default function App() {
       }
       if (added.length === 0) return;
 
-      const nextMembers = [...group.members, ...added];
+      const nextPending = [...existingPending, ...added];
       setGroups((prev) =>
-        prev.map((g) => (g.id === groupId ? { ...g, members: nextMembers, updatedAt: now } : g))
+        prev.map((g) => (g.id === groupId ? { ...g, pendingInvites: nextPending, updatedAt: now } : g))
       );
 
       await fanOutGroupEvent(
@@ -5906,18 +6218,7 @@ export default function App() {
           groupId,
           groupName: group.name,
           creatorPeerId: group.creatorPeerId,
-          members: nextMembers,
-          senderName: myId.displayName,
-          sentAt: now,
-        }
-      );
-      await fanOutGroupEvent(
-        group.members.map((m) => m.peerId),
-        {
-          action: 'add-member',
-          groupId,
-          groupName: group.name,
-          members: nextMembers,
+          memberCount: group.members.length,
           senderName: myId.displayName,
           sentAt: now,
         }
@@ -5933,7 +6234,26 @@ export default function App() {
       if (!myId || !group || group.creatorPeerId !== myId.peerId || targetPeerId === myId.peerId) return;
 
       const now = Date.now();
+      const isPendingInvite = (group.pendingInvites || []).some((m) => m.peerId === targetPeerId);
+      if (isPendingInvite) {
+        setGroups((prev) =>
+          prev.map((g) =>
+            g.id === groupId
+              ? {
+                  ...g,
+                  pendingInvites: (g.pendingInvites || []).filter((m) => m.peerId !== targetPeerId),
+                  updatedAt: now,
+                }
+              : g
+          )
+        );
+        return;
+      }
+
       const prevMemberIds = group.members.map((m) => m.peerId);
+      const removedMember = group.members.find((m) => m.peerId === targetPeerId);
+      const removedContact = contactsRef.current.find((c) => c.peerId === targetPeerId);
+      const removedName = removedContact?.displayName || removedMember?.displayName || 'Participante';
       setGroups((prev) =>
         prev.map((g) =>
           g.id === groupId
@@ -5941,15 +6261,22 @@ export default function App() {
             : g
         )
       );
+      appendGroupSystemMessage(
+        groupId,
+        `gsys_rm_${groupId}_${targetPeerId}_${now}`,
+        `${myId.displayName} removeu ${removedName} do grupo`,
+        now
+      );
       await fanOutGroupEvent(prevMemberIds, {
         action: 'remove-member',
         groupId,
         targetPeerId,
+        targetName: removedName,
         senderName: myId.displayName,
         sentAt: now,
       });
     },
-    [fanOutGroupEvent]
+    [appendGroupSystemMessage, fanOutGroupEvent]
   );
 
   const handleRenameGroup = useCallback(
@@ -6038,6 +6365,10 @@ export default function App() {
         .map((m) => m.id);
       for (const msgId of idsToDelete) {
         void deleteAttachmentBlob(msgId);
+      }
+
+      if (options?.blockReinvites) {
+        setBlockedGroupIds((prev) => (prev.includes(groupId) ? prev : [...prev, groupId]));
       }
 
       setGroups((prev) => prev.filter((g) => g.id !== groupId));
@@ -8247,15 +8578,17 @@ export default function App() {
             }`}
           >
             <span>Conversas</span>
-            {totalUnreadCount + pendingRequests.length > 0 && (
+            {totalUnreadCount + pendingRequests.length + pendingGroupInvites.length > 0 && (
               <span
                 className={`min-w-5 h-5 px-1.5 rounded-full text-[11px] font-bold text-white inline-flex items-center justify-center tabular-nums ${
-                  pendingRequests.length > 0 ? 'bg-red-600' : 'bg-teal-600 dark:bg-teal-500'
+                  pendingRequests.length + pendingGroupInvites.length > 0
+                    ? 'bg-red-600'
+                    : 'bg-teal-600 dark:bg-teal-500'
                 }`}
               >
-                {totalUnreadCount + pendingRequests.length > 99
+                {totalUnreadCount + pendingRequests.length + pendingGroupInvites.length > 99
                   ? '99+'
-                  : totalUnreadCount + pendingRequests.length}
+                  : totalUnreadCount + pendingRequests.length + pendingGroupInvites.length}
               </span>
             )}
           </button>
@@ -8388,14 +8721,16 @@ export default function App() {
           />
         )}
 
-      {pendingRequests.length > 0 && (activeView !== 'chats' || showMobileChatOnly) && (
+      {pendingRequests.length + pendingGroupInvites.length > 0 && (activeView !== 'chats' || showMobileChatOnly) && (
         <div className="shrink-0 border-b border-teal-200 dark:border-teal-800 bg-teal-50 dark:bg-teal-950/70 px-3 sm:px-4 py-2 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0 text-xs sm:text-sm font-medium text-teal-900 dark:text-teal-100">
             <UserPlus className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
             <span className="truncate">
-              {pendingRequests.length === 1
-                ? `Novo convite de ${pendingRequests[0].fromName}`
-                : `${pendingRequests.length} novos convites aguardando`}
+              {pendingRequests.length + pendingGroupInvites.length === 1
+                ? pendingRequests.length === 1
+                  ? `Novo convite de ${pendingRequests[0].fromName}`
+                  : `Convite para o grupo ${pendingGroupInvites[0].groupName}`
+                : `${pendingRequests.length + pendingGroupInvites.length} novos convites aguardando`}
             </span>
           </div>
           <button
@@ -8403,6 +8738,7 @@ export default function App() {
             onClick={() => {
               setActiveView('chats');
               setSelectedPeerId(null);
+              setSelectedGroupId(null);
             }}
             className="min-h-[30px] rounded-lg bg-teal-700 hover:bg-teal-800 px-3 py-1 text-xs font-semibold text-white cursor-pointer whitespace-nowrap shrink-0"
           >
@@ -8597,6 +8933,71 @@ export default function App() {
             </button>
           </div>
 
+          {/* Pending Group Invites */}
+          {pendingGroupInvites.length > 0 && (
+            <div className="p-3 bg-teal-50/60 dark:bg-teal-950/40 border-b border-teal-200 dark:border-teal-800 space-y-2">
+              <p className="text-xs font-semibold text-teal-900 dark:text-teal-200">
+                Convites de Grupo ({pendingGroupInvites.length})
+              </p>
+              {pendingGroupInvites.map((invite) => (
+                <div
+                  key={invite.groupId}
+                  className="rounded-xl border border-teal-200 dark:border-teal-800 bg-white dark:bg-slate-900 p-3 space-y-2"
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="h-9 w-9 rounded-full bg-teal-700 text-white flex items-center justify-center shrink-0">
+                      <Users className="w-4 h-4" />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <p className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+                        {invite.groupName}
+                      </p>
+                      <p className="text-xs text-slate-600 dark:text-slate-300 truncate">
+                        Convite de {invite.inviterName} · {invite.memberCount}{' '}
+                        {invite.memberCount === 1 ? 'participante' : 'participantes'}
+                      </p>
+                    </div>
+                  </div>
+                  <label className="flex items-center gap-2 text-[11px] font-medium text-slate-600 dark:text-slate-300 cursor-pointer select-none px-0.5">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(blockInviteMap[invite.groupId])}
+                      onChange={(e) =>
+                        setBlockInviteMap((prev) => ({
+                          ...prev,
+                          [invite.groupId]: e.target.checked,
+                        }))
+                      }
+                      className="w-3.5 h-3.5 rounded border-slate-300 text-rose-600 focus:ring-rose-600 cursor-pointer shrink-0"
+                    />
+                    <span>Bloquear novos convites deste grupo</span>
+                  </label>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void handleAcceptGroupInvite(invite)}
+                      className="flex-1 min-h-[36px] rounded-lg bg-teal-700 text-white text-xs font-medium hover:bg-teal-800 cursor-pointer"
+                    >
+                      Aceitar
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void handleDeclineGroupInvite(
+                          invite,
+                          Boolean(blockInviteMap[invite.groupId])
+                        )
+                      }
+                      className="min-h-[36px] px-3 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                    >
+                      Recusar
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
           {/* Pending Requests from Local Network */}
           {pendingRequests.length > 0 && (
             <div className="p-3 bg-teal-50/60 dark:bg-teal-950/40 border-b border-teal-200 dark:border-teal-800 space-y-2">
@@ -8740,7 +9141,9 @@ export default function App() {
                         </div>
                         <p className="text-xs text-slate-500 dark:text-slate-400 truncate mt-0.5">
                           {lastGMsg
-                            ? `${lastGMsg.direction === 'outgoing' ? 'Você' : lastGMsg.senderName}: ${lastGMsg.text}`
+                            ? lastGMsg.direction === 'system'
+                              ? lastGMsg.text
+                              : `${lastGMsg.direction === 'outgoing' ? 'Você' : lastGMsg.senderName}: ${lastGMsg.text}`
                             : `${group.members.length} ${group.members.length === 1 ? 'participante' : 'participantes'} · grupo cifrado`}
                         </p>
                       </div>
@@ -10279,15 +10682,17 @@ export default function App() {
         >
           <span className="relative inline-flex">
             <MessageSquareLock className="w-5 h-5" strokeWidth={activeView === 'chats' ? 2.4 : 2} />
-            {totalUnreadCount + pendingRequests.length > 0 && (
+            {totalUnreadCount + pendingRequests.length + pendingGroupInvites.length > 0 && (
               <span
                 className={`absolute -top-1 -right-2 h-4 min-w-4 px-1 rounded-full text-[10px] font-bold text-white flex items-center justify-center tabular-nums ${
-                  pendingRequests.length > 0 ? 'bg-red-600' : 'bg-emerald-600 dark:bg-emerald-500'
+                  pendingRequests.length + pendingGroupInvites.length > 0
+                    ? 'bg-red-600'
+                    : 'bg-emerald-600 dark:bg-emerald-500'
                 }`}
               >
-                {totalUnreadCount + pendingRequests.length > 99
+                {totalUnreadCount + pendingRequests.length + pendingGroupInvites.length > 99
                   ? '99+'
-                  : totalUnreadCount + pendingRequests.length}
+                  : totalUnreadCount + pendingRequests.length + pendingGroupInvites.length}
               </span>
             )}
           </span>

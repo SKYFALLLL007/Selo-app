@@ -298,10 +298,21 @@ export interface SeloGroup {
   name: string;
   creatorPeerId: string;
   members: GroupMember[];
+  pendingInvites?: GroupMember[];
   createdAt: number;
   updatedAt: number;
   lastMessageAt?: number;
   muted?: boolean;
+}
+
+export interface PendingGroupInvite {
+  groupId: string;
+  groupName: string;
+  creatorPeerId: string;
+  inviterPeerId: string;
+  inviterName: string;
+  memberCount: number;
+  receivedAt: number;
 }
 
 export interface GroupMessage {
@@ -309,7 +320,7 @@ export interface GroupMessage {
   groupId: string;
   senderPeerId: string;
   senderName: string;
-  direction: 'outgoing' | 'incoming';
+  direction: 'outgoing' | 'incoming' | 'system';
   text: string;
   timestamp: number;
   status: 'sending' | 'sent' | 'received' | 'partial';
@@ -321,6 +332,8 @@ export interface GroupMessage {
 
 export type GroupSyncAction =
   | 'invite'
+  | 'invite-accept'
+  | 'invite-decline'
   | 'message'
   | 'file'
   | 'add-member'
@@ -331,9 +344,9 @@ export type GroupSyncAction =
   | 'dissolve';
 
 export type LeaveGroupOptions =
-  | { mode: 'leave' }
-  | { mode: 'transfer'; newCreatorPeerId?: string }
-  | { mode: 'dissolve' };
+  | { mode: 'leave'; blockReinvites?: boolean }
+  | { mode: 'transfer'; newCreatorPeerId?: string; blockReinvites?: boolean }
+  | { mode: 'dissolve'; blockReinvites?: boolean };
 
 export interface GroupFilePointer {
   id: string;
@@ -351,7 +364,9 @@ export interface GroupSyncEvent {
   creatorPeerId?: string;
   newCreatorPeerId?: string;
   members?: GroupMember[];
+  memberCount?: number;
   targetPeerId?: string;
+  targetName?: string;
   msgId?: string;
   text?: string;
   senderName?: string;

@@ -129,6 +129,7 @@ export const GroupThreadPanel: React.FC<GroupThreadPanelProps> = ({
   const [editingName, setEditingName] = useState(false);
   const [renameDraft, setRenameDraft] = useState(group.name);
   const [confirmLeave, setConfirmLeave] = useState(false);
+  const [blockReinvitesOnLeave, setBlockReinvitesOnLeave] = useState(false);
   const [selectedSuccessorId, setSelectedSuccessorId] = useState('');
   const [confirmClear, setConfirmClear] = useState(false);
   const [clearForAll, setClearForAll] = useState(false);
@@ -176,10 +177,15 @@ export const GroupThreadPanel: React.FC<GroupThreadPanelProps> = ({
       : otherMembers[0].peerId;
   }, [otherMembers, selectedSuccessorId]);
 
+  const pendingInvites = useMemo(() => group.pendingInvites || [], [group.pendingInvites]);
+
   const addableContacts = useMemo(() => {
-    const existing = new Set(group.members.map((m) => m.peerId));
+    const existing = new Set([
+      ...group.members.map((m) => m.peerId),
+      ...pendingInvites.map((m) => m.peerId),
+    ]);
     return contacts.filter((c) => !existing.has(c.peerId) && !c.keyChangeBlocked);
-  }, [contacts, group.members]);
+  }, [contacts, group.members, pendingInvites]);
 
   const cleanupAudioRecorder = useCallback(() => {
     if (recordingTimerRef.current !== null) {
@@ -436,7 +442,7 @@ export const GroupThreadPanel: React.FC<GroupThreadPanelProps> = ({
 
   const handleAddSubmit = async () => {
     if (addSelection.length === 0) return;
-    if (group.members.length + addSelection.length > MAX_GROUP_MEMBERS) {
+    if (group.members.length + pendingInvites.length + addSelection.length > MAX_GROUP_MEMBERS) {
       setInfoError(`Limite máximo de ${MAX_GROUP_MEMBERS} pessoas por grupo.`);
       return;
     }
@@ -561,6 +567,20 @@ export const GroupThreadPanel: React.FC<GroupThreadPanelProps> = ({
           ) : (
             <div className="min-h-full w-full flex flex-col justify-end gap-2.5">
               {messages.map((msg) => {
+                if (msg.direction === 'system') {
+                  return (
+                    <div
+                      key={msg.id}
+                      id={`gmsg-${msg.id}`}
+                      className="w-full flex justify-center py-1"
+                    >
+                      <span className="max-w-[90%] rounded-full bg-slate-200/75 dark:bg-slate-800/85 border border-slate-300/40 dark:border-slate-700/60 px-3 py-1 text-[12px] font-medium text-slate-600 dark:text-slate-300 text-center leading-snug">
+                        {msg.text}
+                      </span>
+                    </div>
+                  );
+                }
+
                 const isOutgoing = msg.direction === 'outgoing';
                 const attMime = (msg.attachment?.mimeType || '').split(';')[0].trim().toLowerCase();
                 const isRegularAudioBubble =
@@ -1007,17 +1027,24 @@ export const GroupThreadPanel: React.FC<GroupThreadPanelProps> = ({
         />
       )}
 
-      {/* Members & Settings Modal */}
+      {/* Members & Settings Modal (Fullscreen) */}
       {showInfo && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4"
-          onClick={() => setShowInfo(false)}
+          className="fixed inset-0 z-50 h-dvh w-full flex flex-col bg-white dark:bg-slate-900 overflow-hidden"
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Informações do grupo ${group.name}`}
         >
-          <div
-            className="w-full max-w-md rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl overflow-hidden flex flex-col max-h-[88dvh]"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
+          <div className="shrink-0 px-4 sm:px-6 pt-[max(0.75rem,env(safe-area-inset-top))] pb-3 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
+            <div className="max-w-2xl mx-auto w-full flex items-center justify-between gap-2.5">
+              <button
+                type="button"
+                onClick={() => setShowInfo(false)}
+                aria-label="Voltar"
+                className="h-10 w-10 -ml-2 rounded-xl inline-flex items-center justify-center text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
+              >
+                <ArrowLeft className="w-5 h-5" />
+              </button>
               <div className="min-w-0 flex-1">
                 {editingName ? (
                   <div className="flex items-center gap-2">
@@ -1046,7 +1073,7 @@ export const GroupThreadPanel: React.FC<GroupThreadPanelProps> = ({
                         type="button"
                         onClick={() => setEditingName(true)}
                         aria-label="Renomear grupo"
-                        className="p-1 rounded-md text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                        className="p-1.5 rounded-md text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
                       >
                         <Pencil className="w-3.5 h-3.5" />
                       </button>
@@ -1061,18 +1088,20 @@ export const GroupThreadPanel: React.FC<GroupThreadPanelProps> = ({
                 type="button"
                 onClick={() => setShowInfo(false)}
                 aria-label="Fechar"
-                className="h-8 w-8 rounded-lg inline-flex items-center justify-center text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
+                className="h-10 w-10 -mr-1 rounded-xl inline-flex items-center justify-center text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
               >
-                <X className="w-4 h-4" />
+                <X className="w-5 h-5" />
               </button>
             </div>
+          </div>
 
-            <div className="p-5 space-y-4 overflow-y-auto flex-1">
+          <div className="flex-1 min-h-0 overflow-y-auto px-4 sm:px-6 py-5">
+            <div className="max-w-2xl mx-auto w-full space-y-5">
               <div className="space-y-2">
                 <button
                   type="button"
                   onClick={() => onToggleMute(group.id)}
-                  className={`w-full min-h-[40px] rounded-xl border px-3.5 py-2 text-xs font-medium flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                  className={`w-full min-h-[44px] rounded-xl border px-3.5 py-2.5 text-xs font-medium flex items-center justify-between gap-2 transition-colors cursor-pointer ${
                     group.muted
                       ? 'border-teal-200 dark:border-teal-900/60 bg-teal-50/70 dark:bg-teal-950/30 text-teal-800 dark:text-teal-300 hover:bg-teal-100/70 dark:hover:bg-teal-950/50'
                       : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
@@ -1184,7 +1213,45 @@ export const GroupThreadPanel: React.FC<GroupThreadPanelProps> = ({
                 </div>
               </div>
 
-              {isCreator && addableContacts.length > 0 && group.members.length < MAX_GROUP_MEMBERS && (
+              {isCreator && pendingInvites.length > 0 && (
+                <div className="space-y-2">
+                  <p className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                    Aguardando aceite ({pendingInvites.length})
+                  </p>
+                  <div className="divide-y divide-slate-100 dark:divide-slate-800 rounded-xl border border-amber-200 dark:border-amber-900/60 bg-amber-50/40 dark:bg-amber-950/20 overflow-hidden">
+                    {pendingInvites.map((invited) => {
+                      const linked = contactByPeerId.get(invited.peerId);
+                      const label = linked?.displayName || invited.displayName;
+                      return (
+                        <div
+                          key={invited.peerId}
+                          className="px-3.5 py-2.5 flex items-center justify-between gap-2"
+                        >
+                          <div className="min-w-0">
+                            <p className="text-xs font-medium text-slate-900 dark:text-slate-100 truncate">
+                              {label}
+                            </p>
+                            <p className="text-[11px] text-amber-700 dark:text-amber-300">
+                              Convite enviado · aguardando resposta
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => void onRemoveMember(group.id, invited.peerId)}
+                            title="Cancelar convite"
+                            aria-label={`Cancelar convite de ${label}`}
+                            className="h-7 w-7 rounded-lg inline-flex items-center justify-center text-slate-500 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer shrink-0"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {isCreator && addableContacts.length > 0 && group.members.length + pendingInvites.length < MAX_GROUP_MEMBERS && (
                 <div className="space-y-2">
                   <div className="flex items-center justify-between">
                     <p className="text-xs font-medium text-slate-700 dark:text-slate-300">
@@ -1194,14 +1261,14 @@ export const GroupThreadPanel: React.FC<GroupThreadPanelProps> = ({
                       <button
                         type="button"
                         onClick={() => void handleAddSubmit()}
-                        className="inline-flex items-center gap-1 rounded-lg bg-teal-700 hover:bg-teal-800 px-2.5 py-1 text-[11px] font-medium text-white cursor-pointer"
+                        className="inline-flex items-center gap-1 rounded-lg bg-teal-700 hover:bg-teal-800 px-3 py-1.5 text-xs font-medium text-white cursor-pointer"
                       >
-                        <UserPlus className="w-3 h-3" />
+                        <UserPlus className="w-3.5 h-3.5" />
                         <span>Adicionar ({addSelection.length})</span>
                       </button>
                     )}
                   </div>
-                  <div className="divide-y divide-slate-100 dark:divide-slate-800 rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden max-h-40 overflow-y-auto">
+                  <div className="divide-y divide-slate-100 dark:divide-slate-800 rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden">
                     {addableContacts.map((contact) => {
                       const checked = addSelection.includes(contact.peerId);
                       return (
@@ -1215,7 +1282,7 @@ export const GroupThreadPanel: React.FC<GroupThreadPanelProps> = ({
                                 : [...prev, contact.peerId]
                             )
                           }
-                          className={`w-full px-3.5 py-2 flex items-center justify-between gap-2 text-left text-xs cursor-pointer ${
+                          className={`w-full px-3.5 py-3 flex items-center justify-between gap-2 text-left text-sm cursor-pointer transition-colors ${
                             checked
                               ? 'bg-teal-50/70 dark:bg-teal-950/40 text-teal-900 dark:text-teal-200'
                               : 'hover:bg-slate-50 dark:hover:bg-slate-800/60 text-slate-800 dark:text-slate-200'
@@ -1233,106 +1300,148 @@ export const GroupThreadPanel: React.FC<GroupThreadPanelProps> = ({
               {infoError && (
                 <p className="text-xs font-medium text-rose-600 dark:text-rose-400">{infoError}</p>
               )}
+            </div>
+          </div>
 
-              <div className="pt-2 border-t border-slate-100 dark:border-slate-800">
-                {!confirmLeave ? (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSelectedSuccessorId(otherMembers[0]?.peerId || '');
-                      setConfirmLeave(true);
-                    }}
-                    className="w-full min-h-[40px] rounded-xl border border-rose-200 dark:border-rose-900/60 bg-rose-50/60 dark:bg-rose-950/30 text-rose-700 dark:text-rose-300 text-xs font-medium flex items-center justify-center gap-1.5 hover:bg-rose-100/70 dark:hover:bg-rose-950/50 cursor-pointer"
-                  >
-                    <LogOut className="w-3.5 h-3.5" />
-                    <span>Sair do grupo</span>
-                  </button>
-                ) : isCreator && otherMembers.length > 0 ? (
-                  <div className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/80 dark:bg-slate-800/50 p-3 space-y-2.5">
-                    <p className="text-xs font-medium text-slate-800 dark:text-slate-200 leading-relaxed">
-                      Como administrador, escolha se deseja passar o controle para outro participante ou encerrar o grupo para todos:
-                    </p>
-                    <div className="space-y-1">
-                      <label
-                        htmlFor={`group-successor-${group.id}`}
-                        className="block text-[11px] font-medium text-slate-600 dark:text-slate-400"
-                      >
-                        Novo administrador ao sair
-                      </label>
-                      <select
-                        id={`group-successor-${group.id}`}
-                        value={effectiveSuccessorId}
-                        onChange={(e) => setSelectedSuccessorId(e.target.value)}
-                        className="w-full min-h-[36px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-teal-700/30"
-                      >
-                        {otherMembers.map((m) => {
-                          const linked = contactByPeerId.get(m.peerId);
-                          return (
-                            <option key={m.peerId} value={m.peerId}>
-                              {linked?.displayName || m.displayName}
-                            </option>
-                          );
-                        })}
-                      </select>
-                    </div>
-                    <div className="flex flex-col gap-2 pt-0.5">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setConfirmLeave(false);
-                          setShowInfo(false);
-                          void onLeaveGroup(group.id, {
-                            mode: 'transfer',
-                            newCreatorPeerId: effectiveSuccessorId,
-                          });
-                        }}
-                        className="w-full min-h-[38px] rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-medium px-3 cursor-pointer"
-                      >
-                        Sair e passar admin
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setConfirmLeave(false);
-                          setShowInfo(false);
-                          void onLeaveGroup(group.id, { mode: 'dissolve' });
-                        }}
-                        className="w-full min-h-[38px] rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-medium px-3 cursor-pointer"
-                      >
-                        Encerrar grupo para todos
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setConfirmLeave(false)}
-                        className="w-full min-h-[36px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-300 cursor-pointer"
-                      >
-                        Cancelar
-                      </button>
-                    </div>
+          <div className="shrink-0 px-4 sm:px-6 pt-3 pb-[max(0.875rem,env(safe-area-inset-bottom))] border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 max-h-[60dvh] overflow-y-auto">
+            <div className="max-w-2xl mx-auto w-full">
+              {!confirmLeave ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedSuccessorId(otherMembers[0]?.peerId || '');
+                    setBlockReinvitesOnLeave(false);
+                    setConfirmLeave(true);
+                  }}
+                  className="w-full min-h-[44px] rounded-xl border border-rose-200 dark:border-rose-900/60 bg-rose-50/60 dark:bg-rose-950/30 text-rose-700 dark:text-rose-300 text-xs font-medium flex items-center justify-center gap-1.5 hover:bg-rose-100/70 dark:hover:bg-rose-950/50 cursor-pointer"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  <span>Sair do grupo</span>
+                </button>
+              ) : isCreator && otherMembers.length > 0 ? (
+                <div className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/80 dark:bg-slate-800/50 p-3 space-y-2.5">
+                  <p className="text-xs font-medium text-slate-800 dark:text-slate-200 leading-relaxed">
+                    Como administrador, escolha se deseja passar o controle para outro participante ou encerrar o grupo para todos:
+                  </p>
+                  <div className="space-y-1">
+                    <label
+                      htmlFor={`group-successor-${group.id}`}
+                      className="block text-[11px] font-medium text-slate-600 dark:text-slate-400"
+                    >
+                      Novo administrador ao sair
+                    </label>
+                    <select
+                      id={`group-successor-${group.id}`}
+                      value={effectiveSuccessorId}
+                      onChange={(e) => setSelectedSuccessorId(e.target.value)}
+                      className="w-full min-h-[36px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-teal-700/30"
+                    >
+                      {otherMembers.map((m) => {
+                        const linked = contactByPeerId.get(m.peerId);
+                        return (
+                          <option key={m.peerId} value={m.peerId}>
+                            {linked?.displayName || m.displayName}
+                          </option>
+                        );
+                      })}
+                    </select>
                   </div>
-                ) : (
+                  <label className="flex items-center gap-2 text-[11px] font-medium text-slate-700 dark:text-slate-300 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={blockReinvitesOnLeave}
+                      onChange={(e) => setBlockReinvitesOnLeave(e.target.checked)}
+                      className="w-3.5 h-3.5 rounded border-slate-300 text-rose-600 focus:ring-rose-600 cursor-pointer shrink-0"
+                    />
+                    <span>Bloquear novos convites deste grupo</span>
+                  </label>
+                  <div className="flex flex-col gap-2 pt-0.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const block = blockReinvitesOnLeave;
+                        setConfirmLeave(false);
+                        setBlockReinvitesOnLeave(false);
+                        setShowInfo(false);
+                        void onLeaveGroup(group.id, {
+                          mode: 'transfer',
+                          newCreatorPeerId: effectiveSuccessorId,
+                          ...(block ? { blockReinvites: true } : {}),
+                        });
+                      }}
+                      className="w-full min-h-[40px] rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-medium px-3 cursor-pointer"
+                    >
+                      Sair e passar admin
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setConfirmLeave(false);
+                        setBlockReinvitesOnLeave(false);
+                        setShowInfo(false);
+                        void onLeaveGroup(group.id, { mode: 'dissolve' });
+                      }}
+                      className="w-full min-h-[40px] rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-medium px-3 cursor-pointer"
+                    >
+                      Encerrar grupo para todos
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setConfirmLeave(false);
+                        setBlockReinvitesOnLeave(false);
+                      }}
+                      className="w-full min-h-[38px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-300 cursor-pointer"
+                    >
+                      Cancelar
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  {!isCreator && (
+                    <label className="flex items-center gap-2 text-[11px] font-medium text-slate-700 dark:text-slate-300 cursor-pointer select-none px-0.5">
+                      <input
+                        type="checkbox"
+                        checked={blockReinvitesOnLeave}
+                        onChange={(e) => setBlockReinvitesOnLeave(e.target.checked)}
+                        className="w-3.5 h-3.5 rounded border-slate-300 text-rose-600 focus:ring-rose-600 cursor-pointer shrink-0"
+                      />
+                      <span>Bloquear novos convites deste grupo</span>
+                    </label>
+                  )}
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
-                      onClick={() => setConfirmLeave(false)}
-                      className="flex-1 min-h-[40px] rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-300 cursor-pointer"
+                      onClick={() => {
+                        setConfirmLeave(false);
+                        setBlockReinvitesOnLeave(false);
+                      }}
+                      className="flex-1 min-h-[44px] rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-300 cursor-pointer"
                     >
                       Cancelar
                     </button>
                     <button
                       type="button"
                       onClick={() => {
+                        const block = blockReinvitesOnLeave;
                         setConfirmLeave(false);
+                        setBlockReinvitesOnLeave(false);
                         setShowInfo(false);
-                        void onLeaveGroup(group.id, isCreator ? { mode: 'dissolve' } : { mode: 'leave' });
+                        void onLeaveGroup(
+                          group.id,
+                          isCreator
+                            ? { mode: 'dissolve' }
+                            : { mode: 'leave', ...(block ? { blockReinvites: true } : {}) }
+                        );
                       }}
-                      className="flex-1 min-h-[40px] rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-medium cursor-pointer"
+                      className="flex-1 min-h-[44px] rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-medium cursor-pointer"
                     >
                       Confirmar saída
                     </button>
                   </div>
-                )}
-              </div>
+                </div>
+              )}
             </div>
           </div>
         </div>

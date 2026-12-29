@@ -1,12 +1,22 @@
 import { clearAllAttachments } from './fileStore';
 import { getSecureItem, setSecureItem, removeSecureItem, wipeSecureStorage } from './secureLocalStore';
-import type { ChatMessage, Contact, GroupMessage, PendingAliasRecord, SeloGroup, UserIdentity } from '../types';
+import type {
+  ChatMessage,
+  Contact,
+  GroupMessage,
+  PendingAliasRecord,
+  PendingGroupInvite,
+  SeloGroup,
+  UserIdentity,
+} from '../types';
 
 const IDENTITY_KEY = 'selo_identity_v1';
 const CONTACTS_KEY = 'selo_contacts_v1';
 const MESSAGES_KEY = 'selo_messages_v1';
 const GROUPS_KEY = 'selo_groups_v1';
 const GROUP_MESSAGES_KEY = 'selo_group_messages_v1';
+const PENDING_GROUP_INVITES_KEY = 'selo_pending_group_invites_v1';
+const BLOCKED_GROUPS_KEY = 'selo_blocked_groups_v1';
 const OUTBOX_KEY = 'selo_outbox_v1';
 const OUTBOX_HANDSHAKES_KEY = 'selo_outbox_handshakes_v1';
 const SEARCHABLE_KEY = 'selo_searchable_v1';
@@ -105,6 +115,43 @@ export function saveGroupMessages(groupMessages: GroupMessage[]): void {
   setSecureItem(GROUP_MESSAGES_KEY, JSON.stringify(groupMessages.slice(-1000)));
 }
 
+export function loadPendingGroupInvites(): PendingGroupInvite[] {
+  try {
+    const raw = getSecureItem(PENDING_GROUP_INVITES_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as PendingGroupInvite[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function savePendingGroupInvites(invites: PendingGroupInvite[]): void {
+  setSecureItem(PENDING_GROUP_INVITES_KEY, JSON.stringify(invites.slice(-50)));
+}
+
+export function loadBlockedGroupIds(): string[] {
+  try {
+    const raw = getSecureItem(BLOCKED_GROUPS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? parsed.filter((x): x is string => typeof x === 'string' && x.length > 0)
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveBlockedGroupIds(groupIds: string[]): void {
+  try {
+    const unique = Array.from(new Set(groupIds.filter((x) => typeof x === 'string' && x.length > 0))).slice(-300);
+    setSecureItem(BLOCKED_GROUPS_KEY, JSON.stringify(unique));
+  } catch {
+    // Ignore storage restriction
+  }
+}
+
 export function loadOutbox(): QueuedOutboxItem[] {
   try {
     const raw = getSecureItem(OUTBOX_KEY);
@@ -196,6 +243,8 @@ export function wipeAllLocalData(): void {
     localStorage.removeItem(MESSAGES_KEY);
     localStorage.removeItem(GROUPS_KEY);
     localStorage.removeItem(GROUP_MESSAGES_KEY);
+    localStorage.removeItem(PENDING_GROUP_INVITES_KEY);
+    localStorage.removeItem(BLOCKED_GROUPS_KEY);
     localStorage.removeItem(OUTBOX_KEY);
     localStorage.removeItem(OUTBOX_HANDSHAKES_KEY);
     localStorage.removeItem(SEARCHABLE_KEY);

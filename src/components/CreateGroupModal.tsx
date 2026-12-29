@@ -1,5 +1,5 @@
-import React, { useMemo, useState } from 'react';
-import { Check, ShieldCheck, Users, X } from 'lucide-react';
+import React, { useMemo, useRef, useState } from 'react';
+import { ArrowLeft, Check, ShieldCheck, Users, X } from 'lucide-react';
 import { MAX_GROUP_MEMBERS, type Contact } from '../types';
 
 interface CreateGroupModalProps {
@@ -16,6 +16,7 @@ export const CreateGroupModal: React.FC<CreateGroupModalProps> = ({
   const [name, setName] = useState('');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [error, setError] = useState('');
+  const scrollBodyRef = useRef<HTMLDivElement>(null);
 
   const availableContacts = useMemo(
     () => contacts.filter((c) => !c.keyChangeBlocked),
@@ -32,6 +33,7 @@ export const CreateGroupModal: React.FC<CreateGroupModalProps> = ({
       }
       if (prev.length >= maxSelectable) {
         setError(`Limite máximo de ${MAX_GROUP_MEMBERS} pessoas por grupo (contando você).`);
+        scrollBodyRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
         return prev;
       }
       return [...prev, peerId];
@@ -43,10 +45,12 @@ export const CreateGroupModal: React.FC<CreateGroupModalProps> = ({
     const cleanName = name.trim();
     if (cleanName.length < 2) {
       setError('Digite um nome para o grupo (mínimo 2 caracteres).');
+      scrollBodyRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
       return;
     }
     if (selectedIds.length === 0) {
       setError('Selecione pelo menos 1 contato para criar o grupo.');
+      scrollBodyRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
       return;
     }
     onCreateGroup(cleanName.slice(0, 48), selectedIds);
@@ -54,15 +58,22 @@ export const CreateGroupModal: React.FC<CreateGroupModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4"
-      onClick={onClose}
+      className="fixed inset-0 z-50 h-dvh w-full flex flex-col bg-white dark:bg-slate-900 overflow-hidden"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Novo Grupo"
     >
-      <div
-        className="w-full max-w-md rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl overflow-hidden flex flex-col max-h-[88dvh]"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-3">
+      <div className="shrink-0 px-4 sm:px-6 pt-[max(0.75rem,env(safe-area-inset-top))] pb-3 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
+        <div className="max-w-2xl mx-auto w-full flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Voltar"
+              className="h-10 w-10 -ml-2 rounded-xl inline-flex items-center justify-center text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
+            >
+              <ArrowLeft className="w-5 h-5" />
+            </button>
             <div className="h-9 w-9 rounded-xl bg-teal-50 dark:bg-teal-950/80 text-teal-700 dark:text-teal-300 flex items-center justify-center shrink-0">
               <Users className="w-4.5 h-4.5" />
             </div>
@@ -70,7 +81,7 @@ export const CreateGroupModal: React.FC<CreateGroupModalProps> = ({
               <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100 truncate">
                 Novo Grupo
               </h2>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
                 Até {MAX_GROUP_MEMBERS} pessoas · criptografado ponta a ponta
               </p>
             </div>
@@ -79,14 +90,25 @@ export const CreateGroupModal: React.FC<CreateGroupModalProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Fechar"
-            className="h-8 w-8 rounded-lg inline-flex items-center justify-center text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+            className="h-10 w-10 -mr-1 rounded-xl inline-flex items-center justify-center text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
           >
-            <X className="w-4 h-4" />
+            <X className="w-5 h-5" />
           </button>
         </div>
+      </div>
 
-        <form onSubmit={handleSubmit} className="flex-1 min-h-0 flex flex-col">
-          <div className="p-5 space-y-4 overflow-y-auto flex-1">
+      <form onSubmit={handleSubmit} className="flex-1 min-h-0 flex flex-col">
+        <div ref={scrollBodyRef} className="flex-1 min-h-0 overflow-y-auto px-4 sm:px-6 py-5">
+          <div className="max-w-2xl mx-auto w-full space-y-5">
+            {error && (
+              <div
+                role="alert"
+                className="rounded-xl border border-rose-200 dark:border-rose-900/60 bg-rose-50/80 dark:bg-rose-950/40 px-3.5 py-2.5 text-xs font-medium text-rose-700 dark:text-rose-300"
+              >
+                {error}
+              </div>
+            )}
+
             <div className="space-y-1.5">
               <label
                 htmlFor="selo-group-name"
@@ -120,11 +142,11 @@ export const CreateGroupModal: React.FC<CreateGroupModalProps> = ({
               </div>
 
               {availableContacts.length === 0 ? (
-                <div className="rounded-xl border border-dashed border-slate-200 dark:border-slate-700 p-4 text-center text-xs text-slate-500 dark:text-slate-400">
+                <div className="rounded-xl border border-dashed border-slate-200 dark:border-slate-700 p-5 text-center text-xs text-slate-500 dark:text-slate-400">
                   Adicione pelo menos um contato antes de criar um grupo.
                 </div>
               ) : (
-                <div className="divide-y divide-slate-100 dark:divide-slate-800 rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden max-h-64 overflow-y-auto">
+                <div className="divide-y divide-slate-100 dark:divide-slate-800 rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden">
                   {availableContacts.map((contact) => {
                     const checked = selectedIds.includes(contact.peerId);
                     return (
@@ -132,21 +154,21 @@ export const CreateGroupModal: React.FC<CreateGroupModalProps> = ({
                         key={contact.peerId}
                         type="button"
                         onClick={() => toggleContact(contact.peerId)}
-                        className={`w-full px-3.5 py-2.5 flex items-center justify-between gap-3 text-left transition-colors cursor-pointer ${
+                        className={`w-full px-3.5 py-3 flex items-center justify-between gap-3 text-left transition-colors cursor-pointer ${
                           checked
                             ? 'bg-teal-50/70 dark:bg-teal-950/40'
                             : 'hover:bg-slate-50 dark:hover:bg-slate-800/60'
                         }`}
                       >
-                        <div className="flex items-center gap-2.5 min-w-0">
+                        <div className="flex items-center gap-3 min-w-0">
                           {contact.avatarDataUrl ? (
                             <img
                               src={contact.avatarDataUrl}
                               alt=""
-                              className="h-8 w-8 rounded-full object-cover shrink-0"
+                              className="h-9 w-9 rounded-full object-cover shrink-0"
                             />
                           ) : (
-                            <div className="h-8 w-8 rounded-full bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold flex items-center justify-center shrink-0">
+                            <div className="h-9 w-9 rounded-full bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold flex items-center justify-center shrink-0">
                               {contact.displayName.slice(0, 2).toUpperCase()}
                             </div>
                           )}
@@ -169,37 +191,37 @@ export const CreateGroupModal: React.FC<CreateGroupModalProps> = ({
                 </div>
               )}
             </div>
+          </div>
+        </div>
 
-            <div className="rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200/80 dark:border-slate-800 px-3 py-2.5 flex items-start gap-2 text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
+        <div className="shrink-0 px-4 sm:px-6 pt-3 pb-[max(0.875rem,env(safe-area-inset-bottom))] border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
+          <div className="max-w-2xl mx-auto w-full space-y-3">
+            <div className="rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200/80 dark:border-slate-800 px-3.5 py-2.5 flex items-start gap-2.5 text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
               <ShieldCheck className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0 mt-0.5" />
               <span>
                 Cada mensagem é cifrada separadamente para cada participante com as chaves 1-a-1. O servidor não vê o nome nem quem está no grupo.
               </span>
             </div>
 
-            {error && (
-              <p className="text-xs font-medium text-rose-600 dark:text-rose-400">{error}</p>
-            )}
+            <div className="flex items-center justify-end gap-2.5">
+              <button
+                type="button"
+                onClick={onClose}
+                className="min-h-[44px] px-4 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={availableContacts.length === 0}
+                className="min-h-[44px] px-5 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-xs font-medium transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+              >
+                Criar grupo
+              </button>
+            </div>
           </div>
-
-          <div className="px-5 py-3.5 border-t border-slate-100 dark:border-slate-800 flex items-center justify-end gap-2 bg-slate-50/50 dark:bg-slate-900/50">
-            <button
-              type="button"
-              onClick={onClose}
-              className="min-h-[40px] px-4 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-            >
-              Cancelar
-            </button>
-            <button
-              type="submit"
-              disabled={availableContacts.length === 0}
-              className="min-h-[40px] px-4 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-xs font-medium transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
-            >
-              Criar grupo
-            </button>
-          </div>
-        </form>
-      </div>
+        </div>
+      </form>
     </div>
   );
 };
