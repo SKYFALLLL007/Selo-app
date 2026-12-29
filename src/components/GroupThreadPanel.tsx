@@ -10,6 +10,7 @@ import {
   Lock,
   LogOut,
   Mic,
+  MoreVertical,
   Paperclip,
   Pencil,
   Reply,
@@ -20,6 +21,7 @@ import {
   UserMinus,
   UserPlus,
   Users,
+  Video,
   X,
 } from 'lucide-react';
 import {
@@ -28,13 +30,16 @@ import {
   SAFE_AUDIO_MIMES,
 } from './AttachmentBubble';
 import { FullscreenVideoRecorder } from './FullscreenVideoRecorder';
+import { GroupLiveVideoPanel } from './GroupLiveVideoPanel';
 import { SeloAdvancedKeyboard } from './SeloAdvancedKeyboard';
-import { isPreviewableImageMime } from '../lib/wirePayload';
+import { compressProfileAvatar } from '../lib/avatar';
+import { isPreviewableImageMime, isValidSafeAvatarDataUrl } from '../lib/wirePayload';
 import { createVoiceMaskPipeline, type VoiceMaskPipeline } from '../lib/voiceMasking';
 import {
   MAX_GROUP_MEMBERS,
   type ChatMessage,
   type Contact,
+  type GroupLiveVideoState,
   type GroupMessage,
   type LeaveGroupOptions,
   type ReplyReference,
@@ -70,9 +75,18 @@ interface GroupThreadPanelProps {
   onAddMembers: (groupId: string, peerIds: string[]) => Promise<void>;
   onRemoveMember: (groupId: string, targetPeerId: string) => Promise<void>;
   onRenameGroup: (groupId: string, newName: string) => Promise<void>;
+  onUpdateGroupAvatar: (groupId: string, avatarDataUrl: string) => Promise<void>;
   onClearMessages: (groupId: string, clearForAll?: boolean) => Promise<void>;
   onLeaveGroup: (groupId: string, options?: LeaveGroupOptions) => Promise<void>;
   onToggleMute: (groupId: string) => void;
+  liveVideo: GroupLiveVideoState | null;
+  liveLocalStream: MediaStream | null;
+  onLiveRemoteCanvasRef: (canvas: HTMLCanvasElement | null) => void;
+  onStartLiveVideo: (groupId: string) => Promise<void>;
+  onAcceptLiveVideo: (groupId: string) => Promise<void>;
+  onDismissOrEndLiveVideo: (groupId: string) => void;
+  onToggleLiveCamera: () => void;
+  onSwitchLiveCamera: () => Promise<void>;
 }
 
 function formatMessageTime(ts: number): string {
@@ -109,9 +123,18 @@ export const GroupThreadPanel: React.FC<GroupThreadPanelProps> = ({
   onAddMembers,
   onRemoveMember,
   onRenameGroup,
+  onUpdateGroupAvatar,
   onClearMessages,
   onLeaveGroup,
   onToggleMute,
+  liveVideo,
+  liveLocalStream,
+  onLiveRemoteCanvasRef,
+  onStartLiveVideo,
+  onAcceptLiveVideo,
+  onDismissOrEndLiveVideo,
+  onToggleLiveCamera,
+  onSwitchLiveCamera,
 }) => {
   const [draftText, setDraftText] = useState('');
   const [showInAppKeyboard, setShowInAppKeyboard] = useState(false);
@@ -125,6 +148,7 @@ export const GroupThreadPanel: React.FC<GroupThreadPanelProps> = ({
   const [replyTarget, setReplyTarget] = useState<ReplyReference | null>(null);
   const [highlightedMsgId, setHighlightedMsgId] = useState<string | null>(null);
 
+  const [showGroupMenu, setShowGroupMenu] = useState(false);
   const [showInfo, setShowInfo] = useState(false);
   const [editingName, setEditingName] = useState(false);
   const [renameDraft, setRenameDraft] = useState(group.name);
@@ -135,9 +159,11 @@ export const GroupThreadPanel: React.FC<GroupThreadPanelProps> = ({
   const [clearForAll, setClearForAll] = useState(false);
   const [addSelection, setAddSelection] = useState<string[]>([]);
   const [infoError, setInfoError] = useState('');
+  const [updatingAvatar, setUpdatingAvatar] = useState(false);
 
   const composerTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const fileAttachInputRef = useRef<HTMLInputElement | null>(null);
+  const groupAvatarInputRef = useRef<HTMLInputElement | null>(null);
   const threadScrollRef = useRef<HTMLDivElement | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const recordingStreamRef = useRef<MediaStream | null>(null);
@@ -454,15 +480,15 @@ export const GroupThreadPanel: React.FC<GroupThreadPanelProps> = ({
   return (
     <div className="flex-1 min-h-0 flex flex-col">
       {/* Conversation Header (exact match to 1-on-1 chat header) */}
-      <div className="shrink-0 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-3 sm:px-4 pt-[max(0.625rem,env(safe-area-inset-top))] pb-2.5 md:py-3 flex items-center justify-between gap-2 sm:gap-3 relative">
-        <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1">
+      <div className="shrink-0 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-2.5 sm:px-4 pt-[max(0.625rem,env(safe-area-inset-top))] pb-2.5 md:py-3 flex items-center justify-between gap-2 sm:gap-3 relative">
+        <div className="flex items-center gap-1.5 sm:gap-3 min-w-0 flex-1">
           <button
             type="button"
             onClick={() => {
               setShowInAppKeyboard(false);
               onBack();
             }}
-            className="md:hidden min-h-[44px] min-w-[40px] -ml-2 flex items-center justify-center rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
+            className="md:hidden min-h-[44px] min-w-[36px] -ml-1.5 flex items-center justify-center rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
             aria-label="Voltar para contatos"
           >
             <ArrowLeft className="w-5 h-5" />
@@ -482,7 +508,15 @@ export const GroupThreadPanel: React.FC<GroupThreadPanelProps> = ({
           >
             <div className="relative shrink-0">
               <div className="h-9 w-9 sm:h-10 sm:w-10 rounded-full bg-teal-700 text-white flex items-center justify-center overflow-hidden">
-                <Users className="w-4.5 h-4.5 sm:w-5 sm:h-5" />
+                {group.avatarDataUrl && isValidSafeAvatarDataUrl(group.avatarDataUrl) ? (
+                  <img
+                    src={group.avatarDataUrl}
+                    alt={group.name}
+                    className="h-full w-full object-cover"
+                  />
+                ) : (
+                  <Users className="w-4.5 h-4.5 sm:w-5 sm:h-5" />
+                )}
               </div>
             </div>
             <div className="min-w-0 flex-1">
@@ -497,46 +531,177 @@ export const GroupThreadPanel: React.FC<GroupThreadPanelProps> = ({
                   />
                 )}
               </div>
-              <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 truncate tabular-nums flex items-center gap-1.5 leading-tight mt-0.5">
-                <span>
-                  {group.members.length} {group.members.length === 1 ? 'participante' : 'participantes'}
+              <div className="text-[15px] text-slate-500 dark:text-slate-400 tabular-nums flex flex-wrap items-center gap-x-1.5 gap-y-0.5 leading-snug mt-0.5">
+                <span className="whitespace-nowrap">
+                  {group.members.length} {group.members.length === 1 ? 'membro' : 'membros'}
                 </span>
-                <span aria-hidden="true">·</span>
-                <span className="inline-flex items-center gap-1 text-teal-700 dark:text-teal-400 font-medium">
-                  <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                <span aria-hidden="true" className="hidden sm:inline shrink-0">·</span>
+                <span className="inline-flex items-center gap-1 text-teal-700 dark:text-teal-400 font-medium shrink-0 whitespace-nowrap">
+                  <ShieldCheck className="w-4 h-4 shrink-0" />
                   <span>
                     {linkedOtherCount < totalOtherCount
                       ? `${linkedOtherCount}/${totalOtherCount} conectados`
                       : 'Cifrado'}
                   </span>
                 </span>
-              </p>
+              </div>
             </div>
           </button>
         </div>
 
-        <button
-          type="button"
-          onClick={() => {
-            setInfoError('');
-            setConfirmLeave(false);
-            setConfirmClear(false);
-            setClearForAll(false);
-            setShowInfo(true);
-          }}
-          className="h-10 w-10 sm:w-auto sm:px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 inline-flex items-center justify-center gap-1.5 text-xs sm:text-sm font-medium shrink-0 cursor-pointer"
-          aria-label="Membros do grupo"
-          title="Membros do grupo"
-        >
-          <Users className="w-4 h-4 shrink-0" />
-          <span className="hidden sm:inline">Membros</span>
-        </button>
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => {
+              if (liveVideo && liveVideo.groupId === group.id) {
+                onDismissOrEndLiveVideo(group.id);
+              } else {
+                void onStartLiveVideo(group.id);
+              }
+            }}
+            disabled={!(liveVideo && liveVideo.groupId === group.id) && connectionState !== 'connected'}
+            aria-label={
+              liveVideo && liveVideo.groupId === group.id
+                ? liveVideo.role === 'host'
+                  ? 'Encerrar transmissão ao vivo para todos'
+                  : 'Fechar transmissão ao vivo para mim'
+                : 'Iniciar transmissão de vídeo ao vivo no grupo'
+            }
+            title={
+              liveVideo && liveVideo.groupId === group.id
+                ? liveVideo.role === 'host'
+                  ? 'Encerrar transmissão para todos'
+                  : 'Fechar vídeo para mim'
+                : connectionState !== 'connected'
+                ? 'Conecte-se à Rede Local para iniciar vídeo'
+                : 'Transmitir vídeo ao vivo (sem áudio)'
+            }
+            className={`min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-xl border px-2.5 py-1.5 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+              liveVideo && liveVideo.groupId === group.id
+                ? 'border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-950/50 text-red-600 dark:text-red-400 hover:bg-red-100 dark:hover:bg-red-900/50'
+                : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-teal-700 dark:text-teal-400 hover:bg-slate-50 dark:hover:bg-slate-700'
+            }`}
+          >
+            {liveVideo && liveVideo.groupId === group.id ? (
+              <X className="w-4 h-4 text-red-600 dark:text-red-400" />
+            ) : (
+              <Video className="w-4 h-4" />
+            )}
+          </button>
+
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setShowGroupMenu((v) => !v)}
+              title="Opções do grupo"
+              aria-label="Opções do grupo"
+              className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-2 py-1.5 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors cursor-pointer"
+            >
+              <MoreVertical className="w-4 h-4" />
+            </button>
+
+            {showGroupMenu && (
+              <>
+                <div
+                  className="fixed inset-0 z-30"
+                  aria-hidden="true"
+                  onClick={() => setShowGroupMenu(false)}
+                />
+                <div className="absolute right-0 mt-1.5 w-64 max-h-[75dvh] overflow-y-auto rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl p-1.5 z-40 space-y-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowGroupMenu(false);
+                      setInfoError('');
+                      setConfirmLeave(false);
+                      setSelectedSuccessorId(otherMembers[0]?.peerId || '');
+                      setConfirmClear(false);
+                      setClearForAll(false);
+                      setShowInfo(true);
+                    }}
+                    className="w-full min-h-[40px] flex items-center gap-2.5 rounded-xl px-3 py-2 text-xs sm:text-sm font-medium text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer text-left"
+                  >
+                    <Users className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
+                    <span className="truncate">Membros e informações</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowGroupMenu(false);
+                      onToggleMute(group.id);
+                    }}
+                    className="w-full min-h-[40px] flex items-center gap-2.5 rounded-xl px-3 py-2 text-xs sm:text-sm font-medium text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer text-left"
+                  >
+                    {group.muted ? (
+                      <Bell className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
+                    ) : (
+                      <BellOff className="w-4 h-4 text-slate-500 dark:text-slate-400 shrink-0" />
+                    )}
+                    <span className="truncate">
+                      {group.muted ? 'Reativar notificações' : 'Silenciar grupo'}
+                    </span>
+                  </button>
+
+                  <div className="my-1 border-t border-slate-200 dark:border-slate-800" />
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowGroupMenu(false);
+                      setInfoError('');
+                      setConfirmLeave(false);
+                      setClearForAll(false);
+                      setConfirmClear(true);
+                      setShowInfo(true);
+                    }}
+                    className="w-full min-h-[40px] flex items-center gap-2.5 rounded-xl px-3 py-2 text-xs sm:text-sm font-medium text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors cursor-pointer text-left"
+                  >
+                    <Trash2 className="w-4 h-4 shrink-0" />
+                    <span className="truncate">Limpar Conversas</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowGroupMenu(false);
+                      setInfoError('');
+                      setConfirmClear(false);
+                      setClearForAll(false);
+                      setSelectedSuccessorId(otherMembers[0]?.peerId || '');
+                      setBlockReinvitesOnLeave(false);
+                      setConfirmLeave(true);
+                      setShowInfo(true);
+                    }}
+                    className="w-full min-h-[40px] flex items-center gap-2.5 rounded-xl px-3 py-2 text-xs sm:text-sm font-medium text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors cursor-pointer text-left"
+                  >
+                    <LogOut className="w-4 h-4 shrink-0" />
+                    <span className="truncate">Sair do grupo</span>
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
       </div>
+
+      {/* Live Video Broadcast Panel (host transmits camera, viewers strictly watch) */}
+      {liveVideo && liveVideo.groupId === group.id && (
+        <GroupLiveVideoPanel
+          liveVideo={liveVideo}
+          localStream={liveLocalStream}
+          onRemoteCanvasRef={onLiveRemoteCanvasRef}
+          onAccept={() => void onAcceptLiveVideo(group.id)}
+          onDismissOrEnd={() => onDismissOrEndLiveVideo(group.id)}
+          onToggleCamera={onToggleLiveCamera}
+          onSwitchCamera={() => void onSwitchLiveCamera()}
+        />
+      )}
 
       {/* Notice when some group members are not direct contacts yet */}
       {linkedOtherCount < totalOtherCount && (
         <div className="shrink-0 px-4 py-2 bg-amber-50 dark:bg-amber-950/40 border-b border-amber-200/70 dark:border-amber-800/60 text-xs text-amber-900 dark:text-amber-200">
-          Alguns participantes ainda não estão nos seus contatos diretos — as mensagens são entregues apenas para quem você já conectou as chaves.
+          Alguns membros ainda não estão nos seus contatos diretos — as mensagens são entregues apenas para quem você já conectou as chaves.
         </div>
       )}
 
@@ -1081,7 +1246,7 @@ export const GroupThreadPanel: React.FC<GroupThreadPanelProps> = ({
                   </div>
                 )}
                 <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  {group.members.length}/{MAX_GROUP_MEMBERS} participantes
+                  {group.members.length}/{MAX_GROUP_MEMBERS} membros
                 </p>
               </div>
               <button
@@ -1097,6 +1262,76 @@ export const GroupThreadPanel: React.FC<GroupThreadPanelProps> = ({
 
           <div className="flex-1 min-h-0 overflow-y-auto px-4 sm:px-6 py-5">
             <div className="max-w-2xl mx-auto w-full space-y-5">
+              <div className="flex flex-col items-center gap-2.5 pt-1 pb-2">
+                <div className="h-20 w-20 rounded-full bg-teal-700 text-white flex items-center justify-center overflow-hidden border border-slate-200 dark:border-slate-700">
+                  {group.avatarDataUrl && isValidSafeAvatarDataUrl(group.avatarDataUrl) ? (
+                    <img
+                      src={group.avatarDataUrl}
+                      alt={group.name}
+                      className="h-full w-full object-cover"
+                    />
+                  ) : (
+                    <Users className="w-8 h-8" />
+                  )}
+                </div>
+                {isCreator && (
+                  <div className="flex items-center gap-2">
+                    <input
+                      ref={groupAvatarInputRef}
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp,image/*"
+                      className="hidden"
+                      onChange={async (e) => {
+                        const file = e.target.files?.[0];
+                        e.target.value = '';
+                        if (!file) return;
+                        setInfoError('');
+                        setUpdatingAvatar(true);
+                        try {
+                          const compressed = await compressProfileAvatar(file);
+                          await onUpdateGroupAvatar(group.id, compressed);
+                        } catch (err) {
+                          setInfoError(
+                            err instanceof Error ? err.message : 'Não foi possível alterar a foto do grupo.'
+                          );
+                        } finally {
+                          setUpdatingAvatar(false);
+                        }
+                      }}
+                    />
+                    <button
+                      type="button"
+                      disabled={updatingAvatar}
+                      onClick={() => groupAvatarInputRef.current?.click()}
+                      className="min-h-[36px] px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                    >
+                      <Camera className="w-3.5 h-3.5 shrink-0" />
+                      <span>
+                        {updatingAvatar
+                          ? 'Atualizando...'
+                          : group.avatarDataUrl
+                          ? 'Alterar foto'
+                          : 'Adicionar foto'}
+                      </span>
+                    </button>
+                    {group.avatarDataUrl && (
+                      <button
+                        type="button"
+                        disabled={updatingAvatar}
+                        onClick={() => {
+                          setInfoError('');
+                          void onUpdateGroupAvatar(group.id, '');
+                        }}
+                        className="min-h-[36px] px-3 rounded-xl border border-rose-200 dark:border-rose-900/60 bg-rose-50/60 dark:bg-rose-950/30 text-xs font-medium text-rose-700 dark:text-rose-300 hover:bg-rose-100/70 dark:hover:bg-rose-950/50 inline-flex items-center gap-1 cursor-pointer disabled:opacity-60"
+                      >
+                        <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                        <span>Remover</span>
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+
               <div className="space-y-2">
                 <button
                   type="button"
@@ -1136,7 +1371,7 @@ export const GroupThreadPanel: React.FC<GroupThreadPanelProps> = ({
                           onChange={(e) => setClearForAll(e.target.checked)}
                           className="w-3.5 h-3.5 rounded border-slate-300 text-rose-600 focus:ring-rose-600 cursor-pointer shrink-0"
                         />
-                        <span>Limpar também para todos os participantes</span>
+                        <span>Limpar também para todos os membros</span>
                       </label>
                     )}
                     <div className="flex items-center gap-2">
@@ -1169,7 +1404,7 @@ export const GroupThreadPanel: React.FC<GroupThreadPanelProps> = ({
                 )}
 
                 <p className="text-xs font-medium text-slate-700 dark:text-slate-300 pt-1">
-                  Participantes
+                  Membros
                 </p>
                 <div className="divide-y divide-slate-100 dark:divide-slate-800 rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden">
                   {group.members.map((member) => {
@@ -1200,7 +1435,7 @@ export const GroupThreadPanel: React.FC<GroupThreadPanelProps> = ({
                           <button
                             type="button"
                             onClick={() => void onRemoveMember(group.id, member.peerId)}
-                            title="Remover participante"
+                            title="Remover membro"
                             aria-label={`Remover ${displayLabel}`}
                             className="h-8 w-8 rounded-lg inline-flex items-center justify-center text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer shrink-0"
                           >
@@ -1321,7 +1556,7 @@ export const GroupThreadPanel: React.FC<GroupThreadPanelProps> = ({
               ) : isCreator && otherMembers.length > 0 ? (
                 <div className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/80 dark:bg-slate-800/50 p-3 space-y-2.5">
                   <p className="text-xs font-medium text-slate-800 dark:text-slate-200 leading-relaxed">
-                    Como administrador, escolha se deseja passar o controle para outro participante ou encerrar o grupo para todos:
+                    Como administrador, escolha se deseja passar o controle para outro membro ou encerrar o grupo para todos:
                   </p>
                   <div className="space-y-1">
                     <label

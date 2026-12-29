@@ -78,6 +78,11 @@ import {
 } from './lib/encryptedSilentVideo';
 import { deleteAttachmentBlob, saveAttachmentBlob } from './lib/fileStore';
 import {
+  GroupLiveBroadcaster,
+  GroupLiveViewer,
+  type GroupLiveViewerTarget,
+} from './lib/groupLiveVideo';
+import {
   decryptLivePulseEnvelope,
   deriveLivePulseKeyBase64,
   encryptLivePulseEnvelope,
@@ -212,6 +217,7 @@ import {
   type Contact,
   type DirectoryPeer,
   type GameSyncEvent,
+  type GroupLiveVideoState,
   type GroupMember,
   type GroupMessage,
   type GroupSyncEvent,
@@ -339,6 +345,8 @@ export default function App() {
   const [unreadByGroup, setUnreadByGroup] = useState<Record<string, number>>({});
   const [groupUploadProgress, setGroupUploadProgress] = useState<GroupUploadProgress | null>(null);
   const [groupComposerError, setGroupComposerError] = useState('');
+  const [groupLiveState, setGroupLiveState] = useState<GroupLiveVideoState | null>(null);
+  const [groupLiveLocalStream, setGroupLiveLocalStream] = useState<MediaStream | null>(null);
   const [chatReplyTarget, setChatReplyTarget] = useState<ReplyReference | null>(null);
   const [highlightedChatMsgId, setHighlightedChatMsgId] = useState<string | null>(null);
 
@@ -671,6 +679,34 @@ export default function App() {
     status: SilentVideoCallStatus;
     remoteOfferSdp?: string;
   } | null>(null);
+
+  // Group 1-to-N silent video broadcast refs (only broadcaster captures camera)
+  const groupLiveStateRef = useRef<GroupLiveVideoState | null>(null);
+  groupLiveStateRef.current = groupLiveState;
+  const groupLiveLocalStreamRef = useRef<MediaStream | null>(null);
+  const groupLiveBroadcasterRef = useRef<GroupLiveBroadcaster | null>(null);
+  const groupLiveViewerRef = useRef<GroupLiveViewer | null>(null);
+  const groupLiveRemoteCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const groupLiveViewersRef = useRef<Map<string, GroupLiveViewerTarget>>(new Map());
+  const groupLiveCameraOnRef = useRef<boolean>(true);
+  const groupLiveFacingRef = useRef<'user' | 'environment'>('user');
+  const groupLiveDismissedIdsRef = useRef<Set<string>>(new Set());
+  const cleanupGroupLiveVideoRef = useRef<() => void>(() => {});
+  const pendingEarlyGroupMessagesRef = useRef<
+    Map<
+      string,
+      Array<{
+        msgId: string;
+        senderPeerId: string;
+        senderName: string;
+        text: string;
+        timestamp: number;
+        replyTo?: ReplyReference;
+        receivedAt: number;
+      }>
+    >
+  >(new Map());
+
   const tactilePlaybackRef = useRef<TactilePlaybackHandle | null>(null);
   const liveAudioPlayerRef = useRef<HTMLAudioElement | null>(null);
   const overlayHideTimerRef = useRef<number | null>(null);
@@ -828,8 +864,9 @@ export default function App() {
     (type: 'relay:request' | 'relay:accept', toPeerId: string) => boolean
   >(() => false);
   const sendProfileAvatarToContactRef = useRef<
-    (peerId: string, avatarDataUrl: string, fallbackContact?: Contact) => Promise<void>
-  >(async () => {});
+    (peerId: string, avatarDataUrl: string, fallbackContact?: Contact) => Promise<boolean>
+  >(async () => false);
+  const avatarAttemptKeyByPeerRef = useRef<Record<string, string>>({});
   const sentAvatarKeyByPeerRef = useRef<Record<string, string>>((() => {
     try {
       const raw = getSecureItem('selo_avatar_sync_v1');
@@ -1577,6 +1614,10 @@ export default function App() {
                     : Array.isArray(ev.members) && ev.members.length > 0
                     ? Math.max(1, ev.members.length - 1)
                     : 1;
+                const inviteAvatar =
+                  ev.avatarDataUrl && isValidSafeAvatarDataUrl(ev.avatarDataUrl)
+                    ? ev.avatarDataUrl
+                    : undefined;
                 const inviteRecord: PendingGroupInvite = {
                   groupId: ev.groupId,
                   groupName: ev.groupName.slice(0, 48),
@@ -1584,6 +1625,7 @@ export default function App() {
                   inviterPeerId: senderPeerId,
                   inviterName: senderName,
                   memberCount: Math.min(computedCount, MAX_GROUP_MEMBERS),
+                  ...(inviteAvatar ? { avatarDataUrl: inviteAvatar } : {}),
                   receivedAt: ev.sentAt || incoming.timestamp,
                 };
                 const alreadyPending = pendingGroupInvitesRef.current.some(
@@ -1607,14 +1649,15 @@ export default function App() {
 
               if (!existing) return;
 
-              if (ev.action === 'invite-accept') {
-                if (existing.creatorPeerId !== myId.peerId) return;
-                const pendingEntry = (existing.pendingInvites || []).find(
+              const promotePendingInviteMember = (targetGroup: SeloGroup, tsOverride?: number): SeloGroup | null => {
+                if (targetGroup.creatorPeerId !== myId.peerId) return null;
+                const pendingEntry = (targetGroup.pendingInvites || []).find(
                   (m) => m.peerId === senderPeerId
                 );
-                if (!pendingEntry) return;
-                if (existing.members.some((m) => m.peerId === senderPeerId)) return;
-                if (existing.members.length >= MAX_GROUP_MEMBERS) return;
+                if (!pendingEntry) return null;
+                if (targetGroup.members.some((m) => m.peerId === senderPeerId)) return null;
+                if (targetGroup.members.length >= MAX_GROUP_MEMBERS) return null;
+                const updatedAt = tsOverride || Date.now();
                 const acceptedMember: GroupMember = {
                   peerId: latestContact.peerId,
                   displayName: latestContact.displayName || pendingEntry.displayName,
@@ -1622,37 +1665,41 @@ export default function App() {
                   ...(latestContact.pqPublicKeyB64
                     ? { pqPublicKeyB64: latestContact.pqPublicKeyB64 }
                     : {}),
-                  joinedAt: ev.sentAt || Date.now(),
+                  joinedAt: updatedAt,
                 };
-                const nextMembers = [...existing.members, acceptedMember].slice(0, MAX_GROUP_MEMBERS);
-                const nextPending = (existing.pendingInvites || []).filter(
+                const nextMembers = [...targetGroup.members, acceptedMember].slice(0, MAX_GROUP_MEMBERS);
+                const nextPending = (targetGroup.pendingInvites || []).filter(
                   (m) => m.peerId !== senderPeerId
                 );
-                const updatedAt = ev.sentAt || Date.now();
+                const updatedGroup: SeloGroup = {
+                  ...targetGroup,
+                  members: nextMembers,
+                  pendingInvites: nextPending,
+                  updatedAt,
+                };
                 setGroups((prev) => {
-                  const next = prev.map((g) =>
-                    g.id === existing.id
-                      ? { ...g, members: nextMembers, pendingInvites: nextPending, updatedAt }
-                      : g
-                  );
+                  const next = prev.map((g) => (g.id === targetGroup.id ? updatedGroup : g));
                   groupsRef.current = next;
                   return next;
                 });
                 const broadcastTargets = nextMembers.map((m) => m.peerId);
                 appendGroupSystemMessage(
-                  existing.id,
-                  `gsys_join_${existing.id}_${acceptedMember.peerId}_${updatedAt}`,
+                  targetGroup.id,
+                  `gsys_join_${targetGroup.id}_${acceptedMember.peerId}_${updatedAt}`,
                   `${acceptedMember.displayName} entrou no grupo`,
                   updatedAt
                 );
                 const addMemberEvent: GroupSyncEvent = {
                   action: 'add-member',
-                  groupId: existing.id,
-                  groupName: existing.name,
-                  creatorPeerId: existing.creatorPeerId,
+                  groupId: targetGroup.id,
+                  groupName: targetGroup.name,
+                  creatorPeerId: targetGroup.creatorPeerId,
                   targetPeerId: acceptedMember.peerId,
                   targetName: acceptedMember.displayName,
                   members: nextMembers,
+                  ...(targetGroup.avatarDataUrl && isValidSafeAvatarDataUrl(targetGroup.avatarDataUrl)
+                    ? { avatarDataUrl: targetGroup.avatarDataUrl }
+                    : {}),
                   senderName: myId.displayName,
                   sentAt: updatedAt,
                 };
@@ -1660,14 +1707,19 @@ export default function App() {
                 window.setTimeout(() => {
                   void fanOutGroupEventRef.current(broadcastTargets, addMemberEvent);
                 }, 0);
+                return updatedGroup;
+              };
+
+              if (ev.action === 'invite-accept') {
+                promotePendingInviteMember(existing, ev.sentAt);
                 return;
               }
 
               if (ev.action === 'invite-decline') {
                 if (existing.creatorPeerId !== myId.peerId) return;
                 if (!(existing.pendingInvites || []).some((m) => m.peerId === senderPeerId)) return;
-                setGroups((prev) =>
-                  prev.map((g) =>
+                setGroups((prev) => {
+                  const next = prev.map((g) =>
                     g.id === existing.id
                       ? {
                           ...g,
@@ -1677,13 +1729,47 @@ export default function App() {
                           updatedAt: ev.sentAt || Date.now(),
                         }
                       : g
-                  )
-                );
+                  );
+                  groupsRef.current = next;
+                  return next;
+                });
                 return;
               }
 
-              const isSenderMember = existing.members.some((m) => m.peerId === senderPeerId);
-              if (!isSenderMember) return;
+              let activeExisting = existing;
+              let isSenderMember = activeExisting.members.some((m) => m.peerId === senderPeerId);
+              if (!isSenderMember && (ev.action === 'message' || ev.action === 'file')) {
+                const promoted = promotePendingInviteMember(activeExisting, ev.sentAt || incoming.timestamp);
+                if (promoted) {
+                  activeExisting = promoted;
+                  isSenderMember = true;
+                }
+              }
+
+              if (!isSenderMember) {
+                // Non-creator member may receive a newly joined member's 1st message slightly before add-member arrives.
+                if (ev.action === 'message' && ev.msgId && ev.text && ev.text.trim()) {
+                  const nowTs = Date.now();
+                  const msgId = ev.msgId.slice(0, 64);
+                  const msgText = ev.text.trim().slice(0, 4000);
+                  const existingBuf = (pendingEarlyGroupMessagesRef.current.get(activeExisting.id) || [])
+                    .filter((item) => nowTs - item.receivedAt < 120_000 && item.msgId !== msgId);
+                  existingBuf.push({
+                    msgId,
+                    senderPeerId,
+                    senderName,
+                    text: msgText,
+                    timestamp: ev.sentAt || incoming.timestamp,
+                    ...(ev.replyTo ? { replyTo: ev.replyTo } : {}),
+                    receivedAt: nowTs,
+                  });
+                  pendingEarlyGroupMessagesRef.current.set(
+                    activeExisting.id,
+                    existingBuf.slice(-30)
+                  );
+                }
+                return;
+              }
 
               if (ev.action === 'message') {
                 if (!ev.msgId || !ev.text || !ev.text.trim()) return;
@@ -1691,11 +1777,11 @@ export default function App() {
                 const msgText = ev.text.trim().slice(0, 4000);
                 setGroupMessages((prev) => {
                   if (prev.some((m) => m.id === msgId)) return prev;
-                  return [
+                  const next = [
                     ...prev,
                     {
                       id: msgId,
-                      groupId: existing.id,
+                      groupId: activeExisting.id,
                       senderPeerId,
                       senderName,
                       direction: 'incoming' as const,
@@ -1705,27 +1791,35 @@ export default function App() {
                       ...(ev.replyTo ? { replyTo: ev.replyTo } : {}),
                     },
                   ].slice(-1000);
+                  groupMessagesRef.current = next;
+                  return next;
                 });
-                setGroups((prev) =>
-                  prev.map((g) =>
-                    g.id === existing.id
-                      ? { ...g, lastMessageAt: Math.max(g.lastMessageAt || 0, ev.sentAt || incoming.timestamp), updatedAt: ev.sentAt || Date.now() }
+                setGroups((prev) => {
+                  const next = prev.map((g) =>
+                    g.id === activeExisting.id
+                      ? {
+                          ...g,
+                          lastMessageAt: Math.max(g.lastMessageAt || 0, ev.sentAt || incoming.timestamp),
+                          updatedAt: ev.sentAt || Date.now(),
+                        }
                       : g
-                  )
-                );
-                if (selectedGroupIdRef.current !== existing.id || activeViewRef.current !== 'chats' || isAppLockedRef.current) {
+                  );
+                  groupsRef.current = next;
+                  return next;
+                });
+                if (selectedGroupIdRef.current !== activeExisting.id || activeViewRef.current !== 'chats' || isAppLockedRef.current) {
                   setUnreadByGroup((prev) => ({
                     ...prev,
-                    [existing.id]: (prev[existing.id] || 0) + 1,
+                    [activeExisting.id]: (prev[activeExisting.id] || 0) + 1,
                   }));
                 }
-                if (!existing.muted) {
+                if (!activeExisting.muted) {
                   notifyIfNeeded(
-                    existing.name,
+                    activeExisting.name,
                     senderPeerId,
                     `${senderName}: ${msgText.slice(0, 120)}`,
                     undefined,
-                    existing.id
+                    activeExisting.id
                   );
                 }
                 return;
@@ -1779,11 +1873,11 @@ export default function App() {
 
                 setGroupMessages((prev) => {
                   if (prev.some((m) => m.id === msgId)) return prev;
-                  return [
+                  const next = [
                     ...prev,
                     {
                       id: msgId,
-                      groupId: existing.id,
+                      groupId: activeExisting.id,
                       senderPeerId,
                       senderName,
                       direction: 'incoming' as const,
@@ -1794,14 +1888,18 @@ export default function App() {
                       ...(att.viewOnce ? { viewOnce: true } : {}),
                     },
                   ].slice(-1000);
+                  groupMessagesRef.current = next;
+                  return next;
                 });
-                setGroups((prev) =>
-                  prev.map((g) =>
-                    g.id === existing.id
+                setGroups((prev) => {
+                  const next = prev.map((g) =>
+                    g.id === activeExisting.id
                       ? { ...g, lastMessageAt: Math.max(g.lastMessageAt || 0, ev.sentAt || incoming.timestamp), updatedAt: ev.sentAt || Date.now() }
                       : g
-                  )
-                );
+                  );
+                  groupsRef.current = next;
+                  return next;
+                });
                 if (selectedGroupIdRef.current !== existing.id || activeViewRef.current !== 'chats' || isAppLockedRef.current) {
                   setUnreadByGroup((prev) => ({
                     ...prev,
@@ -1826,12 +1924,19 @@ export default function App() {
                 const acceptedIds = new Set(nextMembers.map((m) => m.peerId));
                 const prevMemberIds = new Set(existing.members.map((m) => m.peerId));
                 const joinedTs = ev.sentAt || incoming.timestamp;
-                setGroups((prev) =>
-                  prev.map((g) =>
+                const syncedAvatar =
+                  ev.avatarDataUrl === ''
+                    ? undefined
+                    : ev.avatarDataUrl && isValidSafeAvatarDataUrl(ev.avatarDataUrl)
+                    ? ev.avatarDataUrl
+                    : undefined;
+                setGroups((prev) => {
+                  const next = prev.map((g) =>
                     g.id === existing.id
                       ? {
                           ...g,
                           name: ev.groupName ? ev.groupName.slice(0, 48) : g.name,
+                          ...(ev.avatarDataUrl !== undefined ? { avatarDataUrl: syncedAvatar } : {}),
                           members: nextMembers,
                           pendingInvites: (g.pendingInvites || []).filter(
                             (m) => !acceptedIds.has(m.peerId)
@@ -1839,15 +1944,17 @@ export default function App() {
                           updatedAt: joinedTs,
                         }
                       : g
-                  )
-                );
+                  );
+                  groupsRef.current = next;
+                  return next;
+                });
                 if (ev.targetPeerId) {
                   const joinedMember = nextMembers.find((m) => m.peerId === ev.targetPeerId);
                   const joinedContact = contactsRef.current.find((c) => c.peerId === ev.targetPeerId);
                   const joinedName =
                     ev.targetPeerId === myId.peerId
                       ? myId.displayName
-                      : joinedContact?.displayName || ev.targetName || joinedMember?.displayName || 'Participante';
+                      : joinedContact?.displayName || ev.targetName || joinedMember?.displayName || 'Membro';
                   appendGroupSystemMessage(
                     existing.id,
                     `gsys_join_${existing.id}_${ev.targetPeerId}_${joinedTs}`,
@@ -1861,7 +1968,7 @@ export default function App() {
                       const joinedName =
                         m.peerId === myId.peerId
                           ? myId.displayName
-                          : joinedContact?.displayName || m.displayName || 'Participante';
+                          : joinedContact?.displayName || m.displayName || 'Membro';
                       appendGroupSystemMessage(
                         existing.id,
                         `gsys_join_${existing.id}_${m.peerId}_${joinedTs}`,
@@ -1871,18 +1978,99 @@ export default function App() {
                     }
                   }
                 }
+                // Replay any early messages from newly added members that arrived before add-member.
+                const buffered = pendingEarlyGroupMessagesRef.current.get(existing.id);
+                if (buffered && buffered.length > 0) {
+                  const nowTs = Date.now();
+                  const toReplay = buffered.filter(
+                    (item) => nowTs - item.receivedAt < 120_000 && acceptedIds.has(item.senderPeerId)
+                  );
+                  const remaining = buffered.filter(
+                    (item) => nowTs - item.receivedAt < 120_000 && !acceptedIds.has(item.senderPeerId)
+                  );
+                  if (remaining.length > 0) {
+                    pendingEarlyGroupMessagesRef.current.set(existing.id, remaining);
+                  } else {
+                    pendingEarlyGroupMessagesRef.current.delete(existing.id);
+                  }
+                  if (toReplay.length > 0) {
+                    let latestTs = 0;
+                    setGroupMessages((prev) => {
+                      const next = [...prev];
+                      for (const item of toReplay) {
+                        if (next.some((m) => m.id === item.msgId)) continue;
+                        if (item.timestamp > latestTs) latestTs = item.timestamp;
+                        next.push({
+                          id: item.msgId,
+                          groupId: existing.id,
+                          senderPeerId: item.senderPeerId,
+                          senderName: item.senderName,
+                          direction: 'incoming' as const,
+                          text: item.text,
+                          timestamp: item.timestamp,
+                          status: 'received' as const,
+                          ...(item.replyTo ? { replyTo: item.replyTo } : {}),
+                        });
+                      }
+                      const trimmed = next.slice(-1000);
+                      groupMessagesRef.current = trimmed;
+                      return trimmed;
+                    });
+                    if (latestTs > 0) {
+                      setGroups((prev) => {
+                        const next = prev.map((g) =>
+                          g.id === existing.id
+                            ? { ...g, lastMessageAt: Math.max(g.lastMessageAt || 0, latestTs), updatedAt: Math.max(g.updatedAt || 0, latestTs) }
+                            : g
+                        );
+                        groupsRef.current = next;
+                        return next;
+                      });
+                    }
+                    if (
+                      selectedGroupIdRef.current !== existing.id ||
+                      activeViewRef.current !== 'chats' ||
+                      isAppLockedRef.current
+                    ) {
+                      setUnreadByGroup((prev) => ({
+                        ...prev,
+                        [existing.id]: (prev[existing.id] || 0) + toReplay.length,
+                      }));
+                    }
+                  }
+                }
                 return;
               }
 
               if (ev.action === 'remove-member') {
                 if (senderPeerId !== existing.creatorPeerId || !ev.targetPeerId) return;
                 if (ev.targetPeerId === myId.peerId) {
+                  if (groupLiveStateRef.current?.groupId === existing.id) {
+                    cleanupGroupLiveVideoRef.current();
+                  }
                   setGroups((prev) => prev.filter((g) => g.id !== existing.id));
                   setGroupMessages((prev) => prev.filter((m) => m.groupId !== existing.id));
                   if (selectedGroupIdRef.current === existing.id) {
                     setSelectedGroupId(null);
                   }
                 } else {
+                  if (
+                    groupLiveStateRef.current?.groupId === existing.id &&
+                    groupLiveStateRef.current.role === 'host' &&
+                    groupLiveViewersRef.current.delete(ev.targetPeerId)
+                  ) {
+                    const nextCount = groupLiveViewersRef.current.size;
+                    setGroupLiveState((prev) =>
+                      prev && prev.groupId === existing.id ? { ...prev, viewerCount: nextCount } : prev
+                    );
+                  }
+                  if (
+                    groupLiveStateRef.current?.groupId === existing.id &&
+                    groupLiveStateRef.current.role === 'viewer' &&
+                    groupLiveStateRef.current.hostPeerId === ev.targetPeerId
+                  ) {
+                    cleanupGroupLiveVideoRef.current();
+                  }
                   const removeTs = ev.sentAt || incoming.timestamp;
                   const adminName =
                     latestContact.displayName ||
@@ -1894,9 +2082,9 @@ export default function App() {
                     removedContact?.displayName ||
                     existing.members.find((m) => m.peerId === ev.targetPeerId)?.displayName ||
                     ev.targetName ||
-                    'Participante';
-                  setGroups((prev) =>
-                    prev.map((g) =>
+                    'Membro';
+                  setGroups((prev) => {
+                    const next = prev.map((g) =>
                       g.id === existing.id
                         ? {
                             ...g,
@@ -1904,8 +2092,10 @@ export default function App() {
                             updatedAt: removeTs,
                           }
                         : g
-                    )
-                  );
+                    );
+                    groupsRef.current = next;
+                    return next;
+                  });
                   appendGroupSystemMessage(
                     existing.id,
                     `gsys_rm_${existing.id}_${ev.targetPeerId}_${removeTs}`,
@@ -1917,14 +2107,31 @@ export default function App() {
               }
 
               if (ev.action === 'leave') {
+                if (
+                  groupLiveStateRef.current?.groupId === existing.id &&
+                  groupLiveStateRef.current.role === 'host' &&
+                  groupLiveViewersRef.current.delete(senderPeerId)
+                ) {
+                  const nextCount = groupLiveViewersRef.current.size;
+                  setGroupLiveState((prev) =>
+                    prev && prev.groupId === existing.id ? { ...prev, viewerCount: nextCount } : prev
+                  );
+                }
+                if (
+                  groupLiveStateRef.current?.groupId === existing.id &&
+                  groupLiveStateRef.current.role === 'viewer' &&
+                  groupLiveStateRef.current.hostPeerId === senderPeerId
+                ) {
+                  cleanupGroupLiveVideoRef.current();
+                }
                 const leaveTs = ev.sentAt || incoming.timestamp;
                 const leaverName =
                   latestContact.displayName ||
                   existing.members.find((m) => m.peerId === senderPeerId)?.displayName ||
                   ev.senderName ||
-                  'Participante';
-                setGroups((prev) =>
-                  prev.map((g) => {
+                  'Membro';
+                setGroups((prev) => {
+                  const next = prev.map((g) => {
                     if (g.id !== existing.id) return g;
                     const nextMembers = g.members.filter((m) => m.peerId !== senderPeerId);
                     let nextCreatorPeerId = g.creatorPeerId;
@@ -1942,8 +2149,10 @@ export default function App() {
                       members: nextMembers,
                       updatedAt: leaveTs,
                     };
-                  })
-                );
+                  });
+                  groupsRef.current = next;
+                  return next;
+                });
                 appendGroupSystemMessage(
                   existing.id,
                   `gsys_leave_${existing.id}_${senderPeerId}_${leaveTs}`,
@@ -1955,6 +2164,9 @@ export default function App() {
 
               if (ev.action === 'dissolve') {
                 if (senderPeerId !== existing.creatorPeerId) return;
+                if (groupLiveStateRef.current?.groupId === existing.id) {
+                  cleanupGroupLiveVideoRef.current();
+                }
                 const idsToDelete = groupMessagesRef.current
                   .filter((m) => m.groupId === existing.id)
                   .map((m) => m.id);
@@ -1987,6 +2199,36 @@ export default function App() {
                 return;
               }
 
+              if (ev.action === 'avatar') {
+                if (senderPeerId !== existing.creatorPeerId) return;
+                const nextAvatar =
+                  ev.avatarDataUrl && isValidSafeAvatarDataUrl(ev.avatarDataUrl)
+                    ? ev.avatarDataUrl
+                    : undefined;
+                const avatarTs = ev.sentAt || incoming.timestamp;
+                const adminName =
+                  latestContact.displayName ||
+                  existing.members.find((m) => m.peerId === senderPeerId)?.displayName ||
+                  ev.senderName ||
+                  'Administrador';
+                setGroups((prev) =>
+                  prev.map((g) =>
+                    g.id === existing.id
+                      ? { ...g, avatarDataUrl: nextAvatar, updatedAt: avatarTs }
+                      : g
+                  )
+                );
+                appendGroupSystemMessage(
+                  existing.id,
+                  `gsys_ava_${existing.id}_${senderPeerId}_${avatarTs}`,
+                  nextAvatar
+                    ? `${adminName} alterou a foto do grupo`
+                    : `${adminName} removeu a foto do grupo`,
+                  avatarTs
+                );
+                return;
+              }
+
               if (ev.action === 'clear-history') {
                 if (senderPeerId !== existing.creatorPeerId) return;
                 const idsToDelete = groupMessagesRef.current
@@ -2009,6 +2251,154 @@ export default function App() {
                   delete next[existing.id];
                   return next;
                 });
+                return;
+              }
+
+              if (ev.action === 'live-start') {
+                const liveCallId = ev.callId;
+                if (!liveCallId || !liveCallId.startsWith('glive_')) return;
+                if (groupLiveDismissedIdsRef.current.has(liveCallId)) return;
+                const cur = groupLiveStateRef.current;
+                if (cur && (cur.role === 'host' || (cur.status !== 'incoming' && cur.callId !== liveCallId))) {
+                  return;
+                }
+                if (cur && cur.callId === liveCallId) return;
+                const hostName =
+                  latestContact.displayName ||
+                  existing.members.find((m) => m.peerId === senderPeerId)?.displayName ||
+                  ev.senderName ||
+                  'Membro';
+                setGroupLiveState({
+                  callId: liveCallId,
+                  groupId: existing.id,
+                  hostPeerId: senderPeerId,
+                  hostName,
+                  role: 'viewer',
+                  status: 'incoming',
+                  isCameraOn: true,
+                  facingMode: 'user',
+                  viewerCount: 0,
+                  startedAt: ev.sentAt || incoming.timestamp,
+                  hasRemoteFrame: false,
+                });
+                if (!existing.muted) {
+                  notifyIfNeeded(
+                    existing.name,
+                    senderPeerId,
+                    `${hostName} iniciou uma chamada de vídeo`,
+                    'Chamada de vídeo criptografada no Selochat',
+                    existing.id
+                  );
+                }
+                return;
+              }
+
+              if (ev.action === 'live-join') {
+                const liveCallId = ev.callId;
+                if (!liveCallId || !liveCallId.startsWith('glive_')) return;
+                const cur = groupLiveStateRef.current;
+                if (!cur || cur.role !== 'host' || cur.groupId !== existing.id || cur.callId !== liveCallId) {
+                  window.setTimeout(() => {
+                    void fanOutGroupEventRef.current([senderPeerId], {
+                      action: 'live-end',
+                      groupId: existing.id,
+                      callId: liveCallId,
+                      senderName: myId.displayName,
+                      sentAt: Date.now(),
+                    });
+                  }, 0);
+                  return;
+                }
+                const effIdentity = latestContact.myLocalIdentity || myId;
+                void deriveSilentVideoCallKey(
+                  effIdentity.privateKeyJwk,
+                  latestContact.publicKeyJwk,
+                  liveCallId
+                )
+                  .then((aesKey) => {
+                    const latestCur = groupLiveStateRef.current;
+                    if (
+                      !latestCur ||
+                      latestCur.role !== 'host' ||
+                      latestCur.callId !== liveCallId ||
+                      latestCur.groupId !== existing.id
+                    ) {
+                      return;
+                    }
+                    groupLiveViewersRef.current.set(senderPeerId, {
+                      peerId: senderPeerId,
+                      aesKey,
+                    });
+                    const nextCount = groupLiveViewersRef.current.size;
+                    setGroupLiveState((prev) =>
+                      prev && prev.callId === liveCallId
+                        ? { ...prev, viewerCount: nextCount }
+                        : prev
+                    );
+                    if (!groupLiveCameraOnRef.current) {
+                      window.setTimeout(() => {
+                        void fanOutGroupEventRef.current([senderPeerId], {
+                          action: 'live-cam-state',
+                          groupId: existing.id,
+                          callId: liveCallId,
+                          text: 'off',
+                          senderName: myId.displayName,
+                          sentAt: Date.now(),
+                        });
+                      }, 0);
+                    }
+                  })
+                  .catch(() => {
+                    // Ignore key derivation failure for this viewer
+                  });
+                return;
+              }
+
+              if (ev.action === 'live-leave') {
+                const liveCallId = ev.callId;
+                if (!liveCallId || !liveCallId.startsWith('glive_')) return;
+                const cur = groupLiveStateRef.current;
+                if (cur && cur.role === 'host' && cur.callId === liveCallId && cur.groupId === existing.id) {
+                  if (groupLiveViewersRef.current.delete(senderPeerId)) {
+                    const nextCount = groupLiveViewersRef.current.size;
+                    setGroupLiveState((prev) =>
+                      prev && prev.callId === liveCallId ? { ...prev, viewerCount: nextCount } : prev
+                    );
+                  }
+                }
+                return;
+              }
+
+              if (ev.action === 'live-end') {
+                const liveCallId = ev.callId;
+                if (!liveCallId || !liveCallId.startsWith('glive_')) return;
+                const cur = groupLiveStateRef.current;
+                if (
+                  cur &&
+                  cur.role === 'viewer' &&
+                  cur.callId === liveCallId &&
+                  cur.hostPeerId === senderPeerId
+                ) {
+                  cleanupGroupLiveVideoRef.current();
+                }
+                return;
+              }
+
+              if (ev.action === 'live-cam-state') {
+                const liveCallId = ev.callId;
+                if (!liveCallId || !liveCallId.startsWith('glive_')) return;
+                const cur = groupLiveStateRef.current;
+                if (
+                  cur &&
+                  cur.role === 'viewer' &&
+                  cur.callId === liveCallId &&
+                  cur.hostPeerId === senderPeerId
+                ) {
+                  const nextOn = ev.text !== 'off';
+                  setGroupLiveState((prev) =>
+                    prev && prev.callId === liveCallId ? { ...prev, isCameraOn: nextOn } : prev
+                  );
+                }
                 return;
               }
               return;
@@ -2487,14 +2877,26 @@ export default function App() {
               }
 
               if (ev.action === 'alias-sync') {
+                const updatedPeer: Contact = { ...latestContact, theirAliasId: ev.mailboxId };
                 contactsRef.current = contactsRef.current.map((c) =>
-                  c.peerId === latestContact.peerId ? { ...c, theirAliasId: ev.mailboxId } : c
+                  c.peerId === latestContact.peerId ? updatedPeer : c
                 );
                 setContacts((prev) =>
                   prev.map((c) =>
                     c.peerId === latestContact.peerId ? { ...c, theirAliasId: ev.mailboxId } : c
                   )
                 );
+                const myAvatar = identityRef.current?.avatarDataUrl;
+                if (myAvatar && isValidSafeAvatarDataUrl(myAvatar)) {
+                  const key = `${myAvatar.length}:${myAvatar.slice(0, 24)}:${myAvatar.slice(-24)}`;
+                  if (sentAvatarKeyByPeerRef.current[latestContact.peerId] !== key) {
+                    void sendProfileAvatarToContactRef.current(
+                      latestContact.peerId,
+                      myAvatar,
+                      updatedPeer
+                    );
+                  }
+                }
                 return;
               }
 
@@ -2998,9 +3400,12 @@ export default function App() {
       };
       upsertContact(nextContact, !existing);
       if (myId.avatarDataUrl && isValidSafeAvatarDataUrl(myId.avatarDataUrl)) {
+        delete sentAvatarKeyByPeerRef.current[nextContact.peerId];
+        delete avatarAttemptKeyByPeerRef.current[nextContact.peerId];
+        const avatarToSend = myId.avatarDataUrl;
         void sendProfileAvatarToContactRef.current(
           nextContact.peerId,
-          myId.avatarDataUrl,
+          avatarToSend,
           existing || nextContact
         );
       }
@@ -3011,11 +3416,16 @@ export default function App() {
     if (existingContact) {
       sendRelayHandshakeRef.current('relay:accept', derived.peerId);
       if (myId.avatarDataUrl && isValidSafeAvatarDataUrl(myId.avatarDataUrl)) {
-        void sendProfileAvatarToContactRef.current(
-          existingContact.peerId,
-          myId.avatarDataUrl,
-          existingContact
-        );
+        delete sentAvatarKeyByPeerRef.current[existingContact.peerId];
+        delete avatarAttemptKeyByPeerRef.current[existingContact.peerId];
+        const avatarToSend = myId.avatarDataUrl;
+        window.setTimeout(() => {
+          void sendProfileAvatarToContactRef.current(
+            existingContact.peerId,
+            avatarToSend,
+            existingContact
+          );
+        }, 600);
       }
       return;
     }
@@ -3534,6 +3944,15 @@ export default function App() {
       }
 
       if (sig.signalType === 'vcall:frame' && sig.frameData) {
+        if (sig.callId.startsWith('glive_')) {
+          if (
+            groupLiveStateRef.current?.callId === sig.callId &&
+            groupLiveStateRef.current.role === 'viewer'
+          ) {
+            groupLiveViewerRef.current?.pushEncryptedFrame(sig.frameData);
+          }
+          return;
+        }
         if (!activeVideoCallRef.current || activeVideoCallRef.current.callId !== sig.callId) {
           return;
         }
@@ -5788,7 +6207,8 @@ export default function App() {
               const isSilentGroupEvent =
                 event.action !== 'message' &&
                 event.action !== 'file' &&
-                event.action !== 'invite';
+                event.action !== 'invite' &&
+                event.action !== 'live-start';
               const sent = await deliverRatchetPayload(
                 { ...latest, ratchet: res.nextRatchet },
                 res.rawPacket,
@@ -5813,11 +6233,13 @@ export default function App() {
   fanOutGroupEventRef.current = fanOutGroupEvent;
 
   const handleCreateGroup = useCallback(
-    async (name: string, selectedPeerIds: string[]) => {
+    async (name: string, selectedPeerIds: string[], avatarDataUrl?: string) => {
       const myId = identityRef.current;
       if (!myId) return;
       const now = Date.now();
       const groupId = `grp_${crypto.randomUUID().replace(/-/g, '').slice(0, 20)}`;
+      const cleanAvatar =
+        avatarDataUrl && isValidSafeAvatarDataUrl(avatarDataUrl) ? avatarDataUrl : undefined;
       const myMember: GroupMember = {
         peerId: myId.peerId,
         displayName: myId.displayName,
@@ -5846,11 +6268,16 @@ export default function App() {
         creatorPeerId: myId.peerId,
         members: [myMember],
         pendingInvites: invitedMembers,
+        ...(cleanAvatar ? { avatarDataUrl: cleanAvatar } : {}),
         createdAt: now,
         updatedAt: now,
         lastMessageAt: now,
       };
-      setGroups((prev) => [newGroup, ...prev]);
+      setGroups((prev) => {
+        const next = [newGroup, ...prev];
+        groupsRef.current = next;
+        return next;
+      });
       setSelectedPeerId(null);
       setSelectedGroupId(groupId);
       setActiveView('chats');
@@ -5864,6 +6291,7 @@ export default function App() {
           groupName: newGroup.name,
           creatorPeerId: myId.peerId,
           memberCount: 1,
+          ...(cleanAvatar ? { avatarDataUrl: cleanAvatar } : {}),
           senderName: myId.displayName,
           sentAt: now,
         }
@@ -5916,11 +6344,18 @@ export default function App() {
           name: invite.groupName,
           creatorPeerId: invite.creatorPeerId,
           members: initialMembers,
+          ...(invite.avatarDataUrl && isValidSafeAvatarDataUrl(invite.avatarDataUrl)
+            ? { avatarDataUrl: invite.avatarDataUrl }
+            : {}),
           createdAt: invite.receivedAt || now,
           updatedAt: now,
           lastMessageAt: now,
         };
-        setGroups((prev) => [joinedGroup, ...prev.filter((g) => g.id !== joinedGroup.id)]);
+        setGroups((prev) => {
+          const next = [joinedGroup, ...prev.filter((g) => g.id !== joinedGroup.id)];
+          groupsRef.current = next;
+          return next;
+        });
       }
       setSelectedPeerId(null);
       setSelectedGroupId(invite.groupId);
@@ -6207,9 +6642,13 @@ export default function App() {
       if (added.length === 0) return;
 
       const nextPending = [...existingPending, ...added];
-      setGroups((prev) =>
-        prev.map((g) => (g.id === groupId ? { ...g, pendingInvites: nextPending, updatedAt: now } : g))
-      );
+      setGroups((prev) => {
+        const next = prev.map((g) =>
+          g.id === groupId ? { ...g, pendingInvites: nextPending, updatedAt: now } : g
+        );
+        groupsRef.current = next;
+        return next;
+      });
 
       await fanOutGroupEvent(
         added.map((m) => m.peerId),
@@ -6219,6 +6658,9 @@ export default function App() {
           groupName: group.name,
           creatorPeerId: group.creatorPeerId,
           memberCount: group.members.length,
+          ...(group.avatarDataUrl && isValidSafeAvatarDataUrl(group.avatarDataUrl)
+            ? { avatarDataUrl: group.avatarDataUrl }
+            : {}),
           senderName: myId.displayName,
           sentAt: now,
         }
@@ -6253,7 +6695,7 @@ export default function App() {
       const prevMemberIds = group.members.map((m) => m.peerId);
       const removedMember = group.members.find((m) => m.peerId === targetPeerId);
       const removedContact = contactsRef.current.find((c) => c.peerId === targetPeerId);
-      const removedName = removedContact?.displayName || removedMember?.displayName || 'Participante';
+      const removedName = removedContact?.displayName || removedMember?.displayName || 'Membro';
       setGroups((prev) =>
         prev.map((g) =>
           g.id === groupId
@@ -6261,6 +6703,23 @@ export default function App() {
             : g
         )
       );
+      if (
+        groupLiveStateRef.current?.groupId === groupId &&
+        groupLiveStateRef.current.role === 'host' &&
+        groupLiveViewersRef.current.delete(targetPeerId)
+      ) {
+        const nextCount = groupLiveViewersRef.current.size;
+        setGroupLiveState((prev) =>
+          prev && prev.groupId === groupId ? { ...prev, viewerCount: nextCount } : prev
+        );
+      }
+      if (
+        groupLiveStateRef.current?.groupId === groupId &&
+        groupLiveStateRef.current.role === 'viewer' &&
+        groupLiveStateRef.current.hostPeerId === targetPeerId
+      ) {
+        cleanupGroupLiveVideoRef.current();
+      }
       appendGroupSystemMessage(
         groupId,
         `gsys_rm_${groupId}_${targetPeerId}_${now}`,
@@ -6301,6 +6760,45 @@ export default function App() {
       );
     },
     [fanOutGroupEvent]
+  );
+
+  const handleUpdateGroupAvatar = useCallback(
+    async (groupId: string, avatarDataUrl: string) => {
+      const myId = identityRef.current;
+      const group = groupsRef.current.find((g) => g.id === groupId);
+      if (!myId || !group || group.creatorPeerId !== myId.peerId) return;
+      const cleanAvatar =
+        avatarDataUrl && isValidSafeAvatarDataUrl(avatarDataUrl) ? avatarDataUrl : '';
+      const now = Date.now();
+      setGroups((prev) => {
+        const next = prev.map((g) =>
+          g.id === groupId
+            ? { ...g, avatarDataUrl: cleanAvatar || undefined, updatedAt: now }
+            : g
+        );
+        groupsRef.current = next;
+        return next;
+      });
+      appendGroupSystemMessage(
+        groupId,
+        `gsys_ava_${groupId}_${myId.peerId}_${now}`,
+        cleanAvatar
+          ? `${myId.displayName} alterou a foto do grupo`
+          : `${myId.displayName} removeu a foto do grupo`,
+        now
+      );
+      await fanOutGroupEvent(
+        group.members.map((m) => m.peerId),
+        {
+          action: 'avatar',
+          groupId,
+          avatarDataUrl: cleanAvatar,
+          senderName: myId.displayName,
+          sentAt: now,
+        }
+      );
+    },
+    [appendGroupSystemMessage, fanOutGroupEvent]
   );
 
   const handleClearGroupMessages = useCallback(
@@ -6367,6 +6865,35 @@ export default function App() {
         void deleteAttachmentBlob(msgId);
       }
 
+      const activeLive = groupLiveStateRef.current;
+      if (activeLive && activeLive.groupId === groupId) {
+        const liveCallId = activeLive.callId;
+        const liveRole = activeLive.role;
+        const liveHostPeerId = activeLive.hostPeerId;
+        const liveStatus = activeLive.status;
+        cleanupGroupLiveVideoRef.current();
+        if (liveRole === 'host') {
+          void fanOutGroupEvent(
+            peerIds.filter((pid) => pid !== myId.peerId),
+            {
+              action: 'live-end',
+              groupId,
+              callId: liveCallId,
+              senderName: myId.displayName,
+              sentAt: now,
+            }
+          );
+        } else if (liveStatus !== 'incoming') {
+          void fanOutGroupEvent([liveHostPeerId], {
+            action: 'live-leave',
+            groupId,
+            callId: liveCallId,
+            senderName: myId.displayName,
+            sentAt: now,
+          });
+        }
+      }
+
       if (options?.blockReinvites) {
         setBlockedGroupIds((prev) => (prev.includes(groupId) ? prev : [...prev, groupId]));
       }
@@ -6427,6 +6954,323 @@ export default function App() {
       groupsRef.current = next;
       return next;
     });
+  }, []);
+
+  const cleanupGroupLiveVideo = useCallback(() => {
+    if (groupLiveBroadcasterRef.current) {
+      groupLiveBroadcasterRef.current.stop();
+      groupLiveBroadcasterRef.current = null;
+    }
+    if (groupLiveViewerRef.current) {
+      groupLiveViewerRef.current.stop();
+      groupLiveViewerRef.current = null;
+    }
+    if (groupLiveLocalStreamRef.current) {
+      groupLiveLocalStreamRef.current.getTracks().forEach((t) => t.stop());
+      groupLiveLocalStreamRef.current = null;
+    }
+    groupLiveViewersRef.current.clear();
+    groupLiveCameraOnRef.current = true;
+    groupLiveFacingRef.current = 'user';
+    setGroupLiveLocalStream(null);
+    setGroupLiveState(null);
+    groupLiveStateRef.current = null;
+  }, []);
+
+  cleanupGroupLiveVideoRef.current = cleanupGroupLiveVideo;
+
+  useEffect(() => {
+    return () => {
+      cleanupGroupLiveVideoRef.current();
+    };
+  }, []);
+
+  const handleGroupLiveRemoteCanvasRef = useCallback((canvas: HTMLCanvasElement | null) => {
+    groupLiveRemoteCanvasRef.current = canvas;
+    groupLiveViewerRef.current?.setRemoteCanvas(canvas);
+  }, []);
+
+  const handleStartGroupLiveVideo = useCallback(
+    async (groupId: string) => {
+      const myId = identityRef.current;
+      const group = groupsRef.current.find((g) => g.id === groupId);
+      if (!myId || !group) return;
+
+      const prevLive = groupLiveStateRef.current;
+      if (prevLive) {
+        const prevCallId = prevLive.callId;
+        const prevGroupId = prevLive.groupId;
+        const prevRole = prevLive.role;
+        const prevHostPeerId = prevLive.hostPeerId;
+        const prevStatus = prevLive.status;
+        cleanupGroupLiveVideo();
+        if (prevRole === 'host') {
+          const prevGroup = groupsRef.current.find((g) => g.id === prevGroupId);
+          if (prevGroup) {
+            void fanOutGroupEvent(
+              prevGroup.members.map((m) => m.peerId),
+              {
+                action: 'live-end',
+                groupId: prevGroupId,
+                callId: prevCallId,
+                senderName: myId.displayName,
+                sentAt: Date.now(),
+              }
+            );
+          }
+        } else if (prevStatus !== 'incoming') {
+          void fanOutGroupEvent([prevHostPeerId], {
+            action: 'live-leave',
+            groupId: prevGroupId,
+            callId: prevCallId,
+            senderName: myId.displayName,
+            sentAt: Date.now(),
+          });
+        }
+      }
+
+      setGroupComposerError('');
+      let stream: MediaStream;
+      try {
+        stream = await acquireSilentVideoStream('user');
+      } catch (err) {
+        setGroupComposerError(
+          err instanceof Error
+            ? err.message
+            : 'Não foi possível abrir a câmera para iniciar a transmissão.'
+        );
+        return;
+      }
+
+      const callId = `glive_${crypto.randomUUID().replace(/-/g, '').slice(0, 20)}`;
+      const now = Date.now();
+      groupLiveLocalStreamRef.current = stream;
+      groupLiveCameraOnRef.current = true;
+      groupLiveFacingRef.current = 'user';
+      groupLiveViewersRef.current.clear();
+
+      const broadcaster = new GroupLiveBroadcaster({
+        callId,
+        stream,
+        isCameraOn: () => groupLiveCameraOnRef.current,
+        isMirrored: () => groupLiveFacingRef.current === 'user',
+        getViewers: () => Array.from(groupLiveViewersRef.current.values()),
+        getBufferedAmount: () => getRelayBufferedAmountRef.current(),
+        onSendEncryptedFrame: (viewerPeerId, frameData) => {
+          const cur = groupLiveStateRef.current;
+          if (!cur || cur.role !== 'host' || cur.callId !== callId) return;
+          const contact = contactsRef.current.find((c) => c.peerId === viewerPeerId);
+          if (!contact) return;
+          const routingTarget = contact.theirAliasId || contact.peerId;
+          const fallbackTarget = routingTarget !== contact.peerId ? contact.peerId : undefined;
+          sendCallSignalRef.current({
+            callId,
+            toPeerId: routingTarget,
+            fallbackToPeerId: fallbackTarget,
+            signalType: 'vcall:frame',
+            frameData,
+          });
+        },
+      });
+      groupLiveBroadcasterRef.current = broadcaster;
+
+      const nextState: GroupLiveVideoState = {
+        callId,
+        groupId,
+        hostPeerId: myId.peerId,
+        hostName: myId.displayName,
+        role: 'host',
+        status: 'live',
+        isCameraOn: true,
+        facingMode: 'user',
+        viewerCount: 0,
+        startedAt: now,
+        hasRemoteFrame: false,
+      };
+      groupLiveStateRef.current = nextState;
+      setGroupLiveLocalStream(stream);
+      setGroupLiveState(nextState);
+
+      await fanOutGroupEvent(
+        group.members.map((m) => m.peerId),
+        {
+          action: 'live-start',
+          groupId,
+          callId,
+          senderName: myId.displayName,
+          sentAt: now,
+        }
+      );
+    },
+    [cleanupGroupLiveVideo, fanOutGroupEvent]
+  );
+
+  const handleAcceptGroupLiveVideo = useCallback(
+    async (groupId: string) => {
+      const myId = identityRef.current;
+      const live = groupLiveStateRef.current;
+      if (!myId || !live || live.groupId !== groupId || live.role !== 'viewer') return;
+
+      const hostContact = contactsRef.current.find((c) => c.peerId === live.hostPeerId);
+      if (!hostContact) {
+        setGroupComposerError('Não foi possível conectar ao transmissor desta transmissão.');
+        cleanupGroupLiveVideo();
+        return;
+      }
+
+      setGroupComposerError('');
+      let aesKey: CryptoKey;
+      try {
+        const effIdentity = hostContact.myLocalIdentity || myId;
+        aesKey = await deriveSilentVideoCallKey(
+          effIdentity.privateKeyJwk,
+          hostContact.publicKeyJwk,
+          live.callId
+        );
+      } catch {
+        setGroupComposerError('Falha ao preparar a chave de vídeo cifrada.');
+        cleanupGroupLiveVideo();
+        return;
+      }
+
+      if (
+        !groupLiveStateRef.current ||
+        groupLiveStateRef.current.callId !== live.callId ||
+        groupLiveStateRef.current.role !== 'viewer'
+      ) {
+        return;
+      }
+
+      if (groupLiveViewerRef.current) {
+        groupLiveViewerRef.current.stop();
+      }
+      const callId = live.callId;
+      const viewer = new GroupLiveViewer({
+        callId,
+        aesKey,
+        onFirstRemoteFrame: () => {
+          setGroupLiveState((prev) =>
+            prev && prev.callId === callId
+              ? { ...prev, status: 'live', hasRemoteFrame: true }
+              : prev
+          );
+        },
+      });
+      viewer.setRemoteCanvas(groupLiveRemoteCanvasRef.current);
+      groupLiveViewerRef.current = viewer;
+
+      setGroupLiveState((prev) =>
+        prev && prev.callId === callId ? { ...prev, status: 'connecting' } : prev
+      );
+
+      await fanOutGroupEvent([live.hostPeerId], {
+        action: 'live-join',
+        groupId,
+        callId,
+        senderName: myId.displayName,
+        sentAt: Date.now(),
+      });
+    },
+    [cleanupGroupLiveVideo, fanOutGroupEvent]
+  );
+
+  const handleDismissOrEndGroupLiveVideo = useCallback(
+    (groupId: string) => {
+      const myId = identityRef.current;
+      const live = groupLiveStateRef.current;
+      if (!live || live.groupId !== groupId) return;
+
+      const callId = live.callId;
+      const role = live.role;
+      const hostPeerId = live.hostPeerId;
+      const status = live.status;
+
+      if (role === 'viewer') {
+        groupLiveDismissedIdsRef.current.add(callId);
+      }
+      cleanupGroupLiveVideo();
+
+      if (!myId) return;
+      if (role === 'host') {
+        const group = groupsRef.current.find((g) => g.id === groupId);
+        if (group) {
+          void fanOutGroupEvent(
+            group.members.map((m) => m.peerId),
+            {
+              action: 'live-end',
+              groupId,
+              callId,
+              senderName: myId.displayName,
+              sentAt: Date.now(),
+            }
+          );
+        }
+      } else if (status !== 'incoming') {
+        void fanOutGroupEvent([hostPeerId], {
+          action: 'live-leave',
+          groupId,
+          callId,
+          senderName: myId.displayName,
+          sentAt: Date.now(),
+        });
+      }
+    },
+    [cleanupGroupLiveVideo, fanOutGroupEvent]
+  );
+
+  const handleToggleGroupLiveCamera = useCallback(() => {
+    const myId = identityRef.current;
+    const live = groupLiveStateRef.current;
+    if (!myId || !live || live.role !== 'host') return;
+    const nextOn = !groupLiveCameraOnRef.current;
+    groupLiveCameraOnRef.current = nextOn;
+    groupLiveLocalStreamRef.current?.getVideoTracks().forEach((track) => {
+      track.enabled = nextOn;
+    });
+    setGroupLiveState((prev) =>
+      prev && prev.callId === live.callId ? { ...prev, isCameraOn: nextOn } : prev
+    );
+    const viewerIds = Array.from(groupLiveViewersRef.current.keys());
+    if (viewerIds.length > 0) {
+      void fanOutGroupEvent(viewerIds, {
+        action: 'live-cam-state',
+        groupId: live.groupId,
+        callId: live.callId,
+        text: nextOn ? 'on' : 'off',
+        senderName: myId.displayName,
+        sentAt: Date.now(),
+      });
+    }
+  }, [fanOutGroupEvent]);
+
+  const handleSwitchGroupLiveCamera = useCallback(async () => {
+    const live = groupLiveStateRef.current;
+    if (!live || live.role !== 'host') return;
+    const nextFacing: 'user' | 'environment' =
+      groupLiveFacingRef.current === 'user' ? 'environment' : 'user';
+    let nextStream: MediaStream;
+    try {
+      nextStream = await acquireSilentVideoStream(nextFacing);
+    } catch {
+      return;
+    }
+    const latest = groupLiveStateRef.current;
+    if (!latest || latest.role !== 'host' || latest.callId !== live.callId) {
+      nextStream.getTracks().forEach((t) => t.stop());
+      return;
+    }
+    nextStream.getVideoTracks().forEach((t) => {
+      t.enabled = groupLiveCameraOnRef.current;
+    });
+    const prevStream = groupLiveLocalStreamRef.current;
+    groupLiveFacingRef.current = nextFacing;
+    groupLiveLocalStreamRef.current = nextStream;
+    groupLiveBroadcasterRef.current?.replaceStream(nextStream);
+    setGroupLiveLocalStream(nextStream);
+    setGroupLiveState((prev) =>
+      prev && prev.callId === live.callId ? { ...prev, facingMode: nextFacing } : prev
+    );
+    prevStream?.getTracks().forEach((t) => t.stop());
   }, []);
 
   useEffect(() => {
@@ -7169,7 +8013,11 @@ export default function App() {
     setPendingRequests((prev) => prev.filter((p) => p.fromPeerId !== req.fromPeerId));
     const myAvatar = identityRef.current?.avatarDataUrl;
     if (myAvatar && isValidSafeAvatarDataUrl(myAvatar)) {
-      void sendProfileAvatarToContactRef.current(nextContact.peerId, myAvatar, nextContact);
+      delete sentAvatarKeyByPeerRef.current[nextContact.peerId];
+      delete avatarAttemptKeyByPeerRef.current[nextContact.peerId];
+      window.setTimeout(() => {
+        void sendProfileAvatarToContactRef.current(nextContact.peerId, myAvatar, nextContact);
+      }, 600);
     }
   };
 
@@ -7196,19 +8044,20 @@ export default function App() {
   };
 
   const sendProfileAvatarToContact = useCallback(
-    async (peerId: string, avatarDataUrl: string, fallbackContact?: Contact) => {
+    async (peerId: string, avatarDataUrl: string, fallbackContact?: Contact): Promise<boolean> => {
       const myId = identityRef.current;
-      if (!myId) return;
+      if (!myId) return false;
       const cleanAvatar =
         avatarDataUrl && isValidSafeAvatarDataUrl(avatarDataUrl) ? avatarDataUrl : '';
       const syncKey = cleanAvatar
         ? `${cleanAvatar.length}:${cleanAvatar.slice(0, 24)}:${cleanAvatar.slice(-24)}`
         : '';
+      let delivered = false;
       await withPeerLock(peerId, async () => {
         try {
           const latestContact =
             contactsRef.current.find((c) => c.peerId === peerId) || fallbackContact;
-          if (!latestContact) return;
+          if (!latestContact || latestContact.keyChangeBlocked) return;
           const wireBytes = padWirePayload(
             encodeControlWirePayload({
               action: 'profile-avatar',
@@ -7219,20 +8068,28 @@ export default function App() {
           const effId = latestContact.myLocalIdentity || myId;
           const res = await ratchetEncryptBytes(effId, latestContact, wireBytes);
           updateContactRatchet(latestContact.peerId, res.nextRatchet);
-          await deliverRatchetPayload(
-            latestContact,
+          const sent = await deliverRatchetPayload(
+            { ...latestContact, ratchet: res.nextRatchet },
             res.rawPacket,
             res.envelope.id,
             res.envelope.ts,
             false,
-            'control'
+            'control',
+            true
           );
-          sentAvatarKeyByPeerRef.current[latestContact.peerId] = syncKey;
-          persistSentAvatarMap();
+          if (sent) {
+            delivered = true;
+            sentAvatarKeyByPeerRef.current[latestContact.peerId] = syncKey;
+            persistSentAvatarMap();
+          } else {
+            delete avatarAttemptKeyByPeerRef.current[latestContact.peerId];
+          }
         } catch (err) {
+          delete avatarAttemptKeyByPeerRef.current[peerId];
           console.warn('Falha ao enviar foto de perfil cifrada:', err);
         }
       });
+      return delivered;
     },
     [deliverRatchetPayload, persistSentAvatarMap, updateContactRatchet, withPeerLock]
   );
@@ -7240,27 +8097,34 @@ export default function App() {
   sendProfileAvatarToContactRef.current = sendProfileAvatarToContact;
 
   useEffect(() => {
-    if (connectionState !== 'connected' || !identity?.avatarDataUrl) return;
-    const myAvatar = identity.avatarDataUrl;
-    if (!isValidSafeAvatarDataUrl(myAvatar)) return;
+    if (connectionState !== 'connected') {
+      avatarAttemptKeyByPeerRef.current = {};
+      return;
+    }
+    const myAvatar = identity?.avatarDataUrl;
+    if (!myAvatar || !isValidSafeAvatarDataUrl(myAvatar)) return;
     const currentKey = `${myAvatar.length}:${myAvatar.slice(0, 24)}:${myAvatar.slice(-24)}`;
     for (const peer of contacts) {
+      if (peer.keyChangeBlocked) continue;
       if (sentAvatarKeyByPeerRef.current[peer.peerId] === currentKey) continue;
+      if (avatarAttemptKeyByPeerRef.current[peer.peerId] === currentKey) continue;
       // Avoid sending unsolicited avatar to a newly invited peer who hasn't finished accepting
       // until either they accept or we have an active ratchet/message history with them.
       if (peer.source === 'directory' && !peer.ratchet && !peer.theirAliasId && !peer.lastMessageAt) {
         continue;
       }
-      sentAvatarKeyByPeerRef.current[peer.peerId] = currentKey;
-      persistSentAvatarMap();
+      avatarAttemptKeyByPeerRef.current[peer.peerId] = currentKey;
       void sendProfileAvatarToContact(peer.peerId, myAvatar, peer);
     }
-  }, [connectionState, contacts, identity?.avatarDataUrl, persistSentAvatarMap, sendProfileAvatarToContact]);
+  }, [connectionState, contacts, identity?.avatarDataUrl, sendProfileAvatarToContact]);
 
   const handleUpdateMyAvatar = useCallback(
     (avatarDataUrl: string) => {
       const cleanAvatar =
         avatarDataUrl && isValidSafeAvatarDataUrl(avatarDataUrl) ? avatarDataUrl : '';
+      avatarAttemptKeyByPeerRef.current = {};
+      sentAvatarKeyByPeerRef.current = {};
+      persistSentAvatarMap();
       setIdentity((prev) => {
         if (!prev) return prev;
         const next: UserIdentity = cleanAvatar
@@ -7272,7 +8136,7 @@ export default function App() {
         void sendProfileAvatarToContact(peer.peerId, cleanAvatar, peer);
       }
     },
-    [sendProfileAvatarToContact]
+    [persistSentAvatarMap, sendProfileAvatarToContact]
   );
 
   const handleToggleVerified = (peerId: string) => {
@@ -8945,8 +9809,16 @@ export default function App() {
                   className="rounded-xl border border-teal-200 dark:border-teal-800 bg-white dark:bg-slate-900 p-3 space-y-2"
                 >
                   <div className="flex items-center gap-2.5 min-w-0">
-                    <div className="h-9 w-9 rounded-full bg-teal-700 text-white flex items-center justify-center shrink-0">
-                      <Users className="w-4 h-4" />
+                    <div className="h-9 w-9 rounded-full bg-teal-700 text-white flex items-center justify-center shrink-0 overflow-hidden">
+                      {invite.avatarDataUrl && isValidSafeAvatarDataUrl(invite.avatarDataUrl) ? (
+                        <img
+                          src={invite.avatarDataUrl}
+                          alt={invite.groupName}
+                          className="h-full w-full object-cover"
+                        />
+                      ) : (
+                        <Users className="w-4 h-4" />
+                      )}
                     </div>
                     <div className="min-w-0 flex-1">
                       <p className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
@@ -8954,7 +9826,7 @@ export default function App() {
                       </p>
                       <p className="text-xs text-slate-600 dark:text-slate-300 truncate">
                         Convite de {invite.inviterName} · {invite.memberCount}{' '}
-                        {invite.memberCount === 1 ? 'participante' : 'participantes'}
+                        {invite.memberCount === 1 ? 'membro' : 'membros'}
                       </p>
                     </div>
                   </div>
@@ -9113,8 +9985,16 @@ export default function App() {
                           : 'hover:bg-slate-50 dark:hover:bg-slate-800/60'
                       }`}
                     >
-                      <div className="h-11 w-11 rounded-full bg-teal-700 text-white flex items-center justify-center shrink-0">
-                        <Users className="w-5 h-5" />
+                      <div className="h-11 w-11 rounded-full bg-teal-700 text-white flex items-center justify-center shrink-0 overflow-hidden">
+                        {group.avatarDataUrl && isValidSafeAvatarDataUrl(group.avatarDataUrl) ? (
+                          <img
+                            src={group.avatarDataUrl}
+                            alt={group.name}
+                            className="h-full w-full object-cover"
+                          />
+                        ) : (
+                          <Users className="w-5 h-5" />
+                        )}
                       </div>
                       <div className="flex-1 min-w-0">
                         <div className="flex items-center justify-between gap-2">
@@ -9122,6 +10002,12 @@ export default function App() {
                             <span className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
                               {group.name}
                             </span>
+                            {groupLiveState?.groupId === group.id && (
+                              <span className="inline-flex items-center gap-1 rounded-md bg-rose-600 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-white shrink-0">
+                                <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" aria-hidden="true" />
+                                Ao vivo
+                              </span>
+                            )}
                             {group.muted && (
                               <BellOff
                                 className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500 shrink-0"
@@ -9144,7 +10030,7 @@ export default function App() {
                             ? lastGMsg.direction === 'system'
                               ? lastGMsg.text
                               : `${lastGMsg.direction === 'outgoing' ? 'Você' : lastGMsg.senderName}: ${lastGMsg.text}`
-                            : `${group.members.length} ${group.members.length === 1 ? 'participante' : 'participantes'} · grupo cifrado`}
+                            : `${group.members.length} ${group.members.length === 1 ? 'membro' : 'membros'} · grupo cifrado`}
                         </p>
                       </div>
                     </button>
@@ -9463,9 +10349,18 @@ export default function App() {
               onAddMembers={handleAddGroupMembers}
               onRemoveMember={handleRemoveGroupMember}
               onRenameGroup={handleRenameGroup}
+              onUpdateGroupAvatar={handleUpdateGroupAvatar}
               onClearMessages={handleClearGroupMessages}
               onLeaveGroup={handleLeaveGroup}
               onToggleMute={handleToggleGroupMute}
+              liveVideo={groupLiveState}
+              liveLocalStream={groupLiveLocalStream}
+              onLiveRemoteCanvasRef={handleGroupLiveRemoteCanvasRef}
+              onStartLiveVideo={handleStartGroupLiveVideo}
+              onAcceptLiveVideo={handleAcceptGroupLiveVideo}
+              onDismissOrEndLiveVideo={handleDismissOrEndGroupLiveVideo}
+              onToggleLiveCamera={handleToggleGroupLiveCamera}
+              onSwitchLiveCamera={handleSwitchGroupLiveCamera}
             />
           )}
 
@@ -11196,7 +12091,9 @@ export default function App() {
       {showCreateGroupModal && (
         <CreateGroupModal
           contacts={contacts}
-          onCreateGroup={(name, selectedPeerIds) => void handleCreateGroup(name, selectedPeerIds)}
+          onCreateGroup={(name, selectedPeerIds, avatarDataUrl) =>
+            void handleCreateGroup(name, selectedPeerIds, avatarDataUrl)
+          }
           onClose={() => setShowCreateGroupModal(false)}
         />
       )}

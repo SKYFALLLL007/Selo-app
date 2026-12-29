@@ -63,7 +63,15 @@ export const SilentVideoCallPanel: React.FC<SilentVideoCallPanelProps> = ({
 }) => {
   const localVideoRef = useRef<HTMLVideoElement | null>(null);
   const remoteVideoRef = useRef<HTMLVideoElement | null>(null);
+  const bgRemoteVideoRef = useRef<HTMLVideoElement | null>(null);
+  const remoteCanvasNodeRef = useRef<HTMLCanvasElement | null>(null);
+  const bgRemoteCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const [fitContain, setFitContain] = useState(false);
+
+  const setRemoteCanvasRefs = (node: HTMLCanvasElement | null) => {
+    remoteCanvasNodeRef.current = node;
+    onRemoteCanvasRef(node);
+  };
 
   useEffect(() => {
     const el = localVideoRef.current;
@@ -78,16 +86,60 @@ export const SilentVideoCallPanel: React.FC<SilentVideoCallPanelProps> = ({
 
   useEffect(() => {
     const el = remoteVideoRef.current;
-    if (!el) return;
-    if (transportMode === 'p2p' && remoteStream) {
-      if (el.srcObject !== remoteStream) {
-        el.srcObject = remoteStream;
+    if (el) {
+      if (transportMode === 'p2p' && remoteStream) {
+        if (el.srcObject !== remoteStream) {
+          el.srcObject = remoteStream;
+        }
+        void el.play().catch(() => {});
+      } else if (el.srcObject) {
+        el.srcObject = null;
       }
-      void el.play().catch(() => {});
-    } else if (el.srcObject) {
-      el.srcObject = null;
     }
-  }, [remoteStream, transportMode, status]);
+    const bgEl = bgRemoteVideoRef.current;
+    if (bgEl) {
+      if (fitContain && transportMode === 'p2p' && isRemoteCameraOn && remoteStream) {
+        if (bgEl.srcObject !== remoteStream) {
+          bgEl.srcObject = remoteStream;
+        }
+        void bgEl.play().catch(() => {});
+      } else if (bgEl.srcObject) {
+        bgEl.srcObject = null;
+      }
+    }
+  }, [remoteStream, transportMode, status, fitContain, isRemoteCameraOn]);
+
+  // Mirror live relay frames into a tiny blurred ambient backdrop when zoomed out
+  useEffect(() => {
+    if (!fitContain || transportMode !== 'relay' || !isRemoteCameraOn || !hasRemoteFrame) return;
+    const timer = window.setInterval(() => {
+      const src = remoteCanvasNodeRef.current;
+      const dst = bgRemoteCanvasRef.current;
+      if (!src || !dst || !src.width || !src.height) return;
+      if (dst.width !== 64 || dst.height !== 48) {
+        dst.width = 64;
+        dst.height = 48;
+      }
+      const ctx = dst.getContext('2d', { alpha: false });
+      if (ctx) {
+        const srcAspect = src.width / src.height;
+        const dstAspect = dst.width / dst.height;
+        let sx = 0;
+        let sy = 0;
+        let sw = src.width;
+        let sh = src.height;
+        if (srcAspect > dstAspect) {
+          sw = src.height * dstAspect;
+          sx = (src.width - sw) / 2;
+        } else {
+          sh = src.width / dstAspect;
+          sy = (src.height - sh) / 2;
+        }
+        ctx.drawImage(src, sx, sy, sw, sh, 0, 0, dst.width, dst.height);
+      }
+    }, 100);
+    return () => window.clearInterval(timer);
+  }, [fitContain, transportMode, isRemoteCameraOn, hasRemoteFrame]);
 
   if (status === 'idle') return null;
 
@@ -146,23 +198,42 @@ export const SilentVideoCallPanel: React.FC<SilentVideoCallPanelProps> = ({
     <section
       role="region"
       aria-label="Chamada de vídeo fixa sem áudio"
-      className="relative shrink-0 w-full h-[38dvh] min-h-[168px] max-h-[360px] sm:h-[44dvh] sm:max-h-[430px] bg-black border-b-2 border-teal-500/40 overflow-hidden select-none"
+      className="relative shrink-0 w-full h-[38dvh] min-h-[168px] max-h-[360px] sm:h-[44dvh] sm:max-h-[430px] bg-slate-950 border-b-2 border-teal-500/40 overflow-hidden select-none"
     >
+      {/* Blurred ambient live backdrop when zoomed out so no black bars remain */}
+      {fitContain && showingP2pVideo && isRemoteCameraOn && (
+        <video
+          ref={bgRemoteVideoRef}
+          autoPlay
+          muted
+          playsInline
+          aria-hidden="true"
+          className="absolute inset-0 w-full h-full object-cover scale-110 blur-2xl opacity-75 pointer-events-none"
+        />
+      )}
+      {fitContain && showingRelayVideo && isRemoteCameraOn && hasRemoteFrame && (
+        <canvas
+          ref={bgRemoteCanvasRef}
+          aria-hidden="true"
+          className="absolute inset-0 w-full h-full object-cover scale-110 blur-2xl opacity-75 pointer-events-none"
+        />
+      )}
+
       {/* Remote video (P2P WebRTC stream) */}
       <video
         ref={remoteVideoRef}
         autoPlay
         muted
         playsInline
-        className={`w-full h-full bg-black ${fitContain ? 'object-contain' : 'object-cover'} ${
+        className={`relative z-[1] w-full h-full ${fitContain ? 'object-contain bg-transparent' : 'object-cover bg-black'} ${
           showingP2pVideo && isRemoteCameraOn ? 'block' : 'hidden'
         }`}
       />
 
       {/* Remote video (E2EE Relay canvas fallback — zero lag, zero NAT failure) */}
       <canvas
-        ref={onRemoteCanvasRef}
-        className={`w-full h-full bg-black ${fitContain ? 'object-contain' : 'object-cover'} ${
+        ref={setRemoteCanvasRefs}
+        className={`relative z-[1] w-full h-full ${fitContain ? 'object-contain bg-transparent' : 'object-cover bg-black'} ${
           showingRelayVideo && isRemoteCameraOn && hasRemoteFrame ? 'block' : 'hidden'
         }`}
       />
@@ -226,8 +297,8 @@ export const SilentVideoCallPanel: React.FC<SilentVideoCallPanelProps> = ({
           <button
             type="button"
             onClick={() => setFitContain((v) => !v)}
-            title={fitContain ? 'Preencher quadro' : 'Mostrar imagem inteira'}
-            aria-label={fitContain ? 'Preencher quadro' : 'Mostrar imagem inteira'}
+            title={fitContain ? 'Preencher quadro' : 'Afastar vídeo (ver inteiro)'}
+            aria-label={fitContain ? 'Preencher quadro' : 'Afastar vídeo (ver inteiro)'}
             className="h-7 w-7 rounded-full bg-black/55 hover:bg-black/75 backdrop-blur-xs text-white flex items-center justify-center transition-colors cursor-pointer touch-manipulation shrink-0"
           >
             {fitContain ? (

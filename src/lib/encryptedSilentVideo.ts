@@ -89,36 +89,96 @@ export async function deriveSilentVideoCallKey(
   );
 }
 
+async function applyWidestCameraFraming(stream: MediaStream): Promise<MediaStream> {
+  const track = stream.getVideoTracks()[0];
+  if (!track) return stream;
+
+  const caps = (
+    typeof track.getCapabilities === 'function' ? track.getCapabilities() : null
+  ) as (MediaTrackCapabilities & {
+    zoom?: { min?: number; max?: number };
+    resizeMode?: string[];
+  }) | null;
+
+  const advanced: Array<Record<string, unknown>> = [];
+  if (caps?.zoom && typeof caps.zoom.min === 'number' && Number.isFinite(caps.zoom.min)) {
+    advanced.push({ zoom: caps.zoom.min });
+  }
+  if (Array.isArray(caps?.resizeMode) && caps.resizeMode.includes('none')) {
+    advanced.push({ resizeMode: 'none' });
+  }
+
+  if (advanced.length > 0 && typeof track.applyConstraints === 'function') {
+    try {
+      await track.applyConstraints({
+        advanced: advanced as MediaTrackConstraintSet[],
+      });
+    } catch {
+      if (caps?.zoom && typeof caps.zoom.min === 'number' && Number.isFinite(caps.zoom.min)) {
+        try {
+          await track.applyConstraints({
+            advanced: [{ zoom: caps.zoom.min } as unknown as MediaTrackConstraintSet],
+          });
+        } catch {
+          // Camera driver does not support programmatic zoom adjustment
+        }
+      }
+    }
+  }
+
+  return stream;
+}
+
 /**
  * Acquires a strictly VIDEO-ONLY MediaStream (audio: false — zero microphone opened,
  * eliminating all acoustic feedback, howling, and echo conflicts).
+ * Defaults to wide landscape framing and minimum hardware zoom when supported.
  */
 export async function acquireSilentVideoStream(
   targetFacing: 'user' | 'environment' = 'user',
   avoidDeviceId?: string
 ): Promise<MediaStream> {
-  // 1. Try crisp, balanced 640x480 @ 24-30fps with exact facing mode
+  // 1. Try wide landscape 16:9 / open framing @ 24-30fps with exact facing mode
   try {
-    return await navigator.mediaDevices.getUserMedia({
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: false,
+      video: {
+        facingMode: { exact: targetFacing },
+        width: { ideal: 960, max: 1280 },
+        height: { ideal: 540, max: 720 },
+        aspectRatio: { ideal: 16 / 9 },
+        frameRate: { ideal: 24, max: 30 },
+      },
+    });
+    return applyWidestCameraFraming(stream);
+  } catch {
+    // Fallback to 4:3 open sensor framing
+  }
+
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
       audio: false,
       video: {
         facingMode: { exact: targetFacing },
         width: { ideal: 640, max: 1280 },
         height: { ideal: 480, max: 720 },
+        aspectRatio: { ideal: 4 / 3 },
         frameRate: { ideal: 24, max: 30 },
       },
     });
+    return applyWidestCameraFraming(stream);
   } catch {
     // Fallback without strict dimensions
   }
 
   try {
-    return await navigator.mediaDevices.getUserMedia({
+    const stream = await navigator.mediaDevices.getUserMedia({
       audio: false,
       video: {
         facingMode: { exact: targetFacing },
       },
     });
+    return applyWidestCameraFraming(stream);
   } catch {
     // Continue to deviceId matching (useful on Android WebView when switching cameras)
   }
@@ -137,15 +197,17 @@ export async function acquireSilentVideoStream(
           cameras.find((c) => wantedRegex.test(c.label) && c.deviceId !== avoidDeviceId) ||
           cameras.find((c) => c.deviceId !== avoidDeviceId);
         if (picked) {
-          return await navigator.mediaDevices.getUserMedia({
+          const stream = await navigator.mediaDevices.getUserMedia({
             audio: false,
             video: {
               deviceId: { exact: picked.deviceId },
-              width: { ideal: 640, max: 1280 },
-              height: { ideal: 480, max: 720 },
+              width: { ideal: 960, max: 1280 },
+              height: { ideal: 540, max: 720 },
+              aspectRatio: { ideal: 16 / 9 },
               frameRate: { ideal: 24, max: 30 },
             },
           });
+          return applyWidestCameraFraming(stream);
         }
       }
     } catch {
@@ -155,20 +217,23 @@ export async function acquireSilentVideoStream(
 
   // 3. Soft facingMode fallback
   try {
-    return await navigator.mediaDevices.getUserMedia({
+    const stream = await navigator.mediaDevices.getUserMedia({
       audio: false,
       video: {
         facingMode: { ideal: targetFacing },
-        width: { ideal: 640 },
-        height: { ideal: 480 },
+        width: { ideal: 960, max: 1280 },
+        height: { ideal: 540, max: 720 },
+        aspectRatio: { ideal: 4 / 3 },
         frameRate: { ideal: 24, max: 30 },
       },
     });
+    return applyWidestCameraFraming(stream);
   } catch {
-    return await navigator.mediaDevices.getUserMedia({
+    const stream = await navigator.mediaDevices.getUserMedia({
       audio: false,
       video: true,
     });
+    return applyWidestCameraFraming(stream);
   }
 }
 

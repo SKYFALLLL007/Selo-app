@@ -463,11 +463,18 @@ const VALID_GROUP_ACTIONS = new Set<GroupSyncAction>([
   'remove-member',
   'leave',
   'rename',
+  'avatar',
   'clear-history',
   'dissolve',
+  'live-start',
+  'live-join',
+  'live-leave',
+  'live-end',
+  'live-cam-state',
 ]);
 
 const GROUP_ID_RE = /^[a-zA-Z0-9_-]{8,64}$/;
+const GROUP_LIVE_CALL_ID_RE = /^glive_[a-zA-Z0-9_-]{8,48}$/;
 
 function sanitizeGroupMember(raw: unknown): GroupMember | null {
   if (!raw || typeof raw !== 'object') return null;
@@ -577,6 +584,9 @@ export function encodeGroupWirePayload(event: GroupSyncEvent): Uint8Array {
     ...(typeof event.targetName === 'string' && event.targetName.trim()
       ? { targetName: event.targetName.trim().slice(0, 48) }
       : {}),
+    ...(typeof event.callId === 'string' && GROUP_LIVE_CALL_ID_RE.test(event.callId.trim())
+      ? { callId: event.callId.trim() }
+      : {}),
     ...(typeof event.msgId === 'string' && event.msgId.trim()
       ? { msgId: event.msgId.trim().slice(0, 64) }
       : {}),
@@ -585,6 +595,10 @@ export function encodeGroupWirePayload(event: GroupSyncEvent): Uint8Array {
       : {}),
     ...(typeof event.senderName === 'string' && event.senderName.trim()
       ? { senderName: event.senderName.trim().slice(0, 48) }
+      : {}),
+    ...(typeof event.avatarDataUrl === 'string' &&
+    (event.avatarDataUrl === '' || isValidSafeAvatarDataUrl(event.avatarDataUrl))
+      ? { avatarDataUrl: event.avatarDataUrl }
       : {}),
     ...(cleanAttachment ? { attachment: cleanAttachment } : {}),
     ...(cleanFilePointer ? { filePointer: cleanFilePointer } : {}),
@@ -981,6 +995,9 @@ export function decodeWirePayload(bytes: Uint8Array): DecodedWirePayload {
       ...(typeof rawJson.targetName === 'string' && rawJson.targetName.trim()
         ? { targetName: rawJson.targetName.trim().slice(0, 48) }
         : {}),
+      ...(typeof rawJson.callId === 'string' && GROUP_LIVE_CALL_ID_RE.test(rawJson.callId.trim())
+        ? { callId: rawJson.callId.trim() }
+        : {}),
       ...(typeof rawJson.msgId === 'string' && rawJson.msgId.trim()
         ? { msgId: rawJson.msgId.trim().slice(0, 64) }
         : {}),
@@ -989,6 +1006,10 @@ export function decodeWirePayload(bytes: Uint8Array): DecodedWirePayload {
         : {}),
       ...(typeof rawJson.senderName === 'string' && rawJson.senderName.trim()
         ? { senderName: rawJson.senderName.trim().slice(0, 48) }
+        : {}),
+      ...(typeof rawJson.avatarDataUrl === 'string' &&
+      (rawJson.avatarDataUrl === '' || isValidSafeAvatarDataUrl(rawJson.avatarDataUrl))
+        ? { avatarDataUrl: rawJson.avatarDataUrl }
         : {}),
       ...(attachment ? { attachment } : {}),
       ...(filePointer ? { filePointer } : {}),

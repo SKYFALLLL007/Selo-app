@@ -299,6 +299,7 @@ export interface SeloGroup {
   creatorPeerId: string;
   members: GroupMember[];
   pendingInvites?: GroupMember[];
+  avatarDataUrl?: string;
   createdAt: number;
   updatedAt: number;
   lastMessageAt?: number;
@@ -312,6 +313,7 @@ export interface PendingGroupInvite {
   inviterPeerId: string;
   inviterName: string;
   memberCount: number;
+  avatarDataUrl?: string;
   receivedAt: number;
 }
 
@@ -340,8 +342,28 @@ export type GroupSyncAction =
   | 'remove-member'
   | 'leave'
   | 'rename'
+  | 'avatar'
   | 'clear-history'
-  | 'dissolve';
+  | 'dissolve'
+  | 'live-start'
+  | 'live-join'
+  | 'live-leave'
+  | 'live-end'
+  | 'live-cam-state';
+
+export interface GroupLiveVideoState {
+  callId: string;
+  groupId: string;
+  hostPeerId: string;
+  hostName: string;
+  role: 'host' | 'viewer';
+  status: 'incoming' | 'connecting' | 'live';
+  isCameraOn: boolean;
+  facingMode: 'user' | 'environment';
+  viewerCount: number;
+  startedAt: number;
+  hasRemoteFrame: boolean;
+}
 
 export type LeaveGroupOptions =
   | { mode: 'leave'; blockReinvites?: boolean }
@@ -367,9 +389,11 @@ export interface GroupSyncEvent {
   memberCount?: number;
   targetPeerId?: string;
   targetName?: string;
+  callId?: string;
   msgId?: string;
   text?: string;
   senderName?: string;
+  avatarDataUrl?: string;
   attachment?: MessageAttachmentMeta;
   filePointer?: GroupFilePointer;
   inlineFileB64?: string;

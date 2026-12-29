@@ -1,10 +1,11 @@
 import React, { useMemo, useRef, useState } from 'react';
-import { ArrowLeft, Check, ShieldCheck, Users, X } from 'lucide-react';
+import { ArrowLeft, Camera, Check, ShieldCheck, Trash2, Users, X } from 'lucide-react';
+import { compressProfileAvatar } from '../lib/avatar';
 import { MAX_GROUP_MEMBERS, type Contact } from '../types';
 
 interface CreateGroupModalProps {
   contacts: Contact[];
-  onCreateGroup: (name: string, selectedPeerIds: string[]) => void;
+  onCreateGroup: (name: string, selectedPeerIds: string[], avatarDataUrl?: string) => void;
   onClose: () => void;
 }
 
@@ -15,8 +16,11 @@ export const CreateGroupModal: React.FC<CreateGroupModalProps> = ({
 }) => {
   const [name, setName] = useState('');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [avatarDataUrl, setAvatarDataUrl] = useState('');
+  const [processingAvatar, setProcessingAvatar] = useState(false);
   const [error, setError] = useState('');
   const scrollBodyRef = useRef<HTMLDivElement>(null);
+  const avatarInputRef = useRef<HTMLInputElement>(null);
 
   const availableContacts = useMemo(
     () => contacts.filter((c) => !c.keyChangeBlocked),
@@ -53,7 +57,24 @@ export const CreateGroupModal: React.FC<CreateGroupModalProps> = ({
       scrollBodyRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
       return;
     }
-    onCreateGroup(cleanName.slice(0, 48), selectedIds);
+    onCreateGroup(cleanName.slice(0, 48), selectedIds, avatarDataUrl || undefined);
+  };
+
+  const handleAvatarFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setProcessingAvatar(true);
+    setError('');
+    try {
+      const compressed = await compressProfileAvatar(file);
+      setAvatarDataUrl(compressed);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Não foi possível usar essa imagem.');
+      scrollBodyRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+    } finally {
+      setProcessingAvatar(false);
+    }
   };
 
   return (
@@ -109,32 +130,71 @@ export const CreateGroupModal: React.FC<CreateGroupModalProps> = ({
               </div>
             )}
 
-            <div className="space-y-1.5">
-              <label
-                htmlFor="selo-group-name"
-                className="text-xs font-medium text-slate-700 dark:text-slate-300"
-              >
-                Nome do grupo
-              </label>
-              <input
-                id="selo-group-name"
-                type="text"
-                maxLength={48}
-                value={name}
-                onChange={(e) => {
-                  setName(e.target.value);
-                  setError('');
-                }}
-                placeholder="Ex.: Família, Trabalho, Amigos"
-                autoFocus
-                className="w-full h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3.5 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-600"
-              />
+            <div className="flex items-center gap-3.5">
+              <div className="relative shrink-0">
+                <button
+                  type="button"
+                  onClick={() => avatarInputRef.current?.click()}
+                  disabled={processingAvatar}
+                  aria-label="Adicionar foto do grupo"
+                  title="Adicionar foto do grupo"
+                  className="h-14 w-14 rounded-full bg-teal-50 dark:bg-teal-950/70 border border-dashed border-teal-300 dark:border-teal-800 text-teal-700 dark:text-teal-300 flex items-center justify-center overflow-hidden cursor-pointer hover:bg-teal-100/70 dark:hover:bg-teal-950 transition-colors disabled:opacity-60"
+                >
+                  {avatarDataUrl ? (
+                    <img
+                      src={avatarDataUrl}
+                      alt="Foto do grupo"
+                      className="h-full w-full object-cover"
+                    />
+                  ) : (
+                    <Camera className="w-5 h-5" />
+                  )}
+                </button>
+                <input
+                  ref={avatarInputRef}
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp,image/*"
+                  className="hidden"
+                  onChange={(e) => void handleAvatarFileChange(e)}
+                />
+              </div>
+              <div className="flex-1 min-w-0 space-y-1.5">
+                <label
+                  htmlFor="selo-group-name"
+                  className="text-xs font-medium text-slate-700 dark:text-slate-300"
+                >
+                  Nome do grupo
+                </label>
+                <input
+                  id="selo-group-name"
+                  type="text"
+                  maxLength={48}
+                  value={name}
+                  onChange={(e) => {
+                    setName(e.target.value);
+                    setError('');
+                  }}
+                  placeholder="Ex.: Família, Trabalho, Amigos"
+                  autoFocus
+                  className="w-full h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3.5 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-600"
+                />
+                {avatarDataUrl && (
+                  <button
+                    type="button"
+                    onClick={() => setAvatarDataUrl('')}
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-rose-600 dark:text-rose-400 hover:underline cursor-pointer"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                    <span>Remover foto</span>
+                  </button>
+                )}
+              </div>
             </div>
 
             <div className="space-y-2">
               <div className="flex items-center justify-between text-xs">
                 <span className="font-medium text-slate-700 dark:text-slate-300">
-                  Escolher participantes
+                  Escolher membros
                 </span>
                 <span className="text-slate-500 dark:text-slate-400 tabular-nums">
                   {selectedIds.length + 1}/{MAX_GROUP_MEMBERS}
@@ -199,7 +259,7 @@ export const CreateGroupModal: React.FC<CreateGroupModalProps> = ({
             <div className="rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200/80 dark:border-slate-800 px-3.5 py-2.5 flex items-start gap-2.5 text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
               <ShieldCheck className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0 mt-0.5" />
               <span>
-                Cada mensagem é cifrada separadamente para cada participante com as chaves 1-a-1. O servidor não vê o nome nem quem está no grupo.
+                Cada mensagem é cifrada separadamente para cada membro com as chaves 1-a-1. O servidor não vê o nome nem quem está no grupo.
               </span>
             </div>
 
