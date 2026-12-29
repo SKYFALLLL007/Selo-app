@@ -41,6 +41,7 @@ import org.json.JSONObject;
  */
 public final class SeloRevokedFilter {
     private static final String KEY_REVOKED_IDS_ENC = "revoked_filter_ids_enc";
+    private static final String KEY_MUTED_GROUP_TAGS_ENC = "muted_group_tags_enc";
     private static final String KEY_IDENTITIES_ENC = "revoked_filter_identities_enc";
 
     private static final int PQ_SECRET_KEY_BYTES = 2400;
@@ -83,7 +84,40 @@ public final class SeloRevokedFilter {
         }
     }
 
+    private static final class UnsealedMeta {
+        final String senderPeerId;
+        final String groupTag;
+
+        UnsealedMeta(String senderPeerId, String groupTag) {
+            this.senderPeerId = senderPeerId;
+            this.groupTag = groupTag != null ? groupTag : "";
+        }
+    }
+
     public static void syncConfig(Context ctx, String revokedIdsJson, String identitiesJson) {
+        if (ctx == null) return;
+        // Preserve any previously synced muted group tags when invoked by the legacy 3-arg bridge.
+        String existingMutedJson = "[]";
+        try {
+            Set<String> existingMuted = loadMutedGroupTags(ctx);
+            if (!existingMuted.isEmpty()) {
+                JSONArray arr = new JSONArray();
+                for (String tag : existingMuted) {
+                    arr.put(tag);
+                }
+                existingMutedJson = arr.toString();
+            }
+        } catch (Throwable ignored) {
+        }
+        syncConfig(ctx, revokedIdsJson, existingMutedJson, identitiesJson);
+    }
+
+    public static void syncConfig(
+        Context ctx,
+        String revokedIdsJson,
+        String mutedGroupTagsJson,
+        String identitiesJson
+    ) {
         if (ctx == null) return;
         try {
             SharedPreferences prefs = ctx.getSharedPreferences(
@@ -93,13 +127,17 @@ public final class SeloRevokedFilter {
             String cleanRevoked = (revokedIdsJson == null || revokedIdsJson.trim().isEmpty())
                 ? "[]"
                 : revokedIdsJson.trim();
+            String cleanMuted = (mutedGroupTagsJson == null || mutedGroupTagsJson.trim().isEmpty())
+                ? "[]"
+                : mutedGroupTagsJson.trim();
             String cleanIdentities = (identitiesJson == null || identitiesJson.trim().isEmpty())
                 ? "[]"
                 : identitiesJson.trim();
 
             JSONArray revokedArr = new JSONArray(cleanRevoked);
-            if (revokedArr.length() == 0) {
-                // No silently unlinked contacts: keep zero private keys cached locally.
+            JSONArray mutedArr = new JSONArray(cleanMuted);
+            if (revokedArr.length() == 0 && mutedArr.length() == 0) {
+                // No revoked contacts or muted groups: keep zero private keys cached locally.
                 clear(ctx);
                 return;
             }
@@ -110,14 +148,16 @@ public final class SeloRevokedFilter {
             }
 
             String encRevoked = SeloSecureStorage.encrypt(cleanRevoked);
+            String encMuted = SeloSecureStorage.encrypt(cleanMuted);
             String encIdentities = SeloSecureStorage.encrypt(cleanIdentities);
-            if (encRevoked.isEmpty() || encIdentities.isEmpty()) {
+            if (encRevoked.isEmpty() || encMuted.isEmpty() || encIdentities.isEmpty()) {
                 clear(ctx);
                 return;
             }
 
             prefs.edit()
                 .putString(KEY_REVOKED_IDS_ENC, encRevoked)
+                .putString(KEY_MUTED_GROUP_TAGS_ENC, encMuted)
                 .putString(KEY_IDENTITIES_ENC, encIdentities)
                 .apply();
         } catch (Throwable ignored) {
@@ -134,6 +174,7 @@ public final class SeloRevokedFilter {
             );
             prefs.edit()
                 .remove(KEY_REVOKED_IDS_ENC)
+                .remove(KEY_MUTED_GROUP_TAGS_ENC)
                 .remove(KEY_IDENTITIES_ENC)
                 .apply();
         } catch (Throwable ignored) {
@@ -141,6 +182,14 @@ public final class SeloRevokedFilter {
     }
 
     public static Set<String> loadRevokedPeerIds(Context ctx) {
+        return loadEncryptedStringSet(ctx, KEY_REVOKED_IDS_ENC);
+    }
+
+    public static Set<String> loadMutedGroupTags(Context ctx) {
+        return loadEncryptedStringSet(ctx, KEY_MUTED_GROUP_TAGS_ENC);
+    }
+
+    private static Set<String> loadEncryptedStringSet(Context ctx, String prefKey) {
         Set<String> out = new HashSet<>();
         if (ctx == null) return out;
         try {
@@ -148,15 +197,15 @@ public final class SeloRevokedFilter {
                 SeloNotificationHelper.PREFS_NAME,
                 Context.MODE_PRIVATE
             );
-            String enc = prefs.getString(KEY_REVOKED_IDS_ENC, "");
+            String enc = prefs.getString(prefKey, "");
             if (enc == null || enc.isEmpty()) return out;
             String raw = SeloSecureStorage.decrypt(enc);
             if (raw.isEmpty()) return out;
             JSONArray arr = new JSONArray(raw);
             for (int i = 0; i < arr.length(); i++) {
-                String id = arr.optString(i, "").trim();
-                if (!id.isEmpty()) {
-                    out.add(id);
+                String val = arr.optString(i, "").trim();
+                if (!val.isEmpty()) {
+                    out.add(val);
                 }
             }
         } catch (Throwable ignored) {
@@ -185,12 +234,12 @@ public final class SeloRevokedFilter {
             if (revokedSet.isEmpty()) return false;
             List<LocalIdentityKey> identities = loadLocalIdentities(ctx);
             if (identities.isEmpty()) return false;
-            String senderPeerId = extractVerifiedSealedSenderId(
+            UnsealedMeta meta = extractVerifiedSealedMeta(
                 identities,
                 cleanRouting,
                 sealedEnvelope
             );
-            return senderPeerId != null && !senderPeerId.isEmpty() && revokedSet.contains(senderPeerId);
+            return meta != null && !meta.senderPeerId.isEmpty() && revokedSet.contains(meta.senderPeerId);
         } catch (Throwable ignored) {
             return false;
         }
@@ -241,8 +290,9 @@ public final class SeloRevokedFilter {
             return FilterResult.incomplete();
         }
         Set<String> revokedSet = loadRevokedPeerIds(ctx);
-        if (revokedSet.isEmpty()) {
-            // Fast path: nothing revoked, let normal notification flow run untouched.
+        Set<String> mutedGroupTags = loadMutedGroupTags(ctx);
+        if (revokedSet.isEmpty() && mutedGroupTags.isEmpty()) {
+            // Fast path: nothing revoked or muted, let normal notification flow run untouched.
             return FilterResult.incomplete();
         }
         if (pendingInspect == null || pendingInspect.length() < totalCount) {
@@ -283,16 +333,18 @@ public final class SeloRevokedFilter {
                         return FilterResult.incomplete();
                     }
                 }
-                String senderPeerId = extractVerifiedSealedSenderId(
+                UnsealedMeta meta = extractVerifiedSealedMeta(
                     identities,
                     toTargetId,
                     sealedEnvelope
                 );
-                if (senderPeerId == null || senderPeerId.isEmpty()) {
+                if (meta == null || meta.senderPeerId == null || meta.senderPeerId.isEmpty()) {
                     // Could not decrypt or verify locally: fail safe and keep notification visible.
                     return FilterResult.incomplete();
                 }
-                if (!revokedSet.contains(senderPeerId)) {
+                boolean isRevokedSender = revokedSet.contains(meta.senderPeerId);
+                boolean isMutedGroup = !meta.groupTag.isEmpty() && mutedGroupTags.contains(meta.groupTag);
+                if (!isRevokedSender && !isMutedGroup) {
                     allowedCount++;
                     if (ts > allowedLatestTs) allowedLatestTs = ts;
                 }
@@ -305,7 +357,7 @@ public final class SeloRevokedFilter {
         return FilterResult.complete(allowedCount, allowedLatestTs);
     }
 
-    private static String extractVerifiedSealedSenderId(
+    private static UnsealedMeta extractVerifiedSealedMeta(
         List<LocalIdentityKey> identities,
         String routingId,
         String sealedEnvelope
@@ -320,15 +372,15 @@ public final class SeloRevokedFilter {
         }
 
         for (LocalIdentityKey candidate : ordered) {
-            String fp = tryUnsealSenderPeerId(candidate, routingId, sealedEnvelope);
-            if (fp != null && !fp.isEmpty()) {
-                return fp;
+            UnsealedMeta meta = tryUnsealEnvelopeMeta(candidate, routingId, sealedEnvelope);
+            if (meta != null && meta.senderPeerId != null && !meta.senderPeerId.isEmpty()) {
+                return meta;
             }
         }
         return null;
     }
 
-    private static String tryUnsealSenderPeerId(
+    private static UnsealedMeta tryUnsealEnvelopeMeta(
         LocalIdentityKey candidate,
         String routingId,
         String sealedEnvelope
@@ -439,7 +491,8 @@ public final class SeloRevokedFilter {
 
             String derived = derivePeerIdFromJwk(fk);
             if (!fp.equals(derived)) return null;
-            return fp;
+            String gt = inner.optString("gt", "").trim();
+            return new UnsealedMeta(fp, gt);
         } catch (Throwable ignored) {
             return null;
         } finally {

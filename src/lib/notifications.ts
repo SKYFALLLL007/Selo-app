@@ -22,6 +22,11 @@ interface SeloAndroidNativeBridge {
   resetPendingBadge: () => void;
   syncBlindConfig: (serverUrl: string, targetsJson: string, enabled: boolean) => void;
   syncRevokedFilterConfig?: (revokedIdsJson: string, identitiesJson: string) => void;
+  syncNotificationFilterConfig?: (
+    revokedIdsJson: string,
+    mutedGroupTagsJson: string,
+    identitiesJson: string
+  ) => void;
   setBlindPollToken?: (token: string) => void;
   consumePollTokenInvalidFlag?: () => boolean;
   getFcmToken?: () => string;
@@ -73,17 +78,28 @@ export function syncNativeRevokedFilterConfig(
   revokedPeerIds: string[],
   identities: RevokedFilterIdentityEntry[]
 ): void {
+  syncNativeNotificationFilterConfig(revokedPeerIds, [], identities);
+}
+
+export function syncNativeNotificationFilterConfig(
+  revokedPeerIds: string[],
+  mutedGroupTags: string[],
+  identities: RevokedFilterIdentityEntry[]
+): void {
   try {
     const bridge = getNativeAndroidBridge();
-    if (!bridge || typeof bridge.syncRevokedFilterConfig !== 'function') return;
+    if (!bridge) return;
     const cleanRevoked = Array.from(
       new Set(revokedPeerIds.filter((id) => typeof id === 'string' && id.trim().length > 0))
     ).slice(-200);
+    const cleanMutedTags = Array.from(
+      new Set(mutedGroupTags.filter((t) => typeof t === 'string' && /^[0-9a-f]{32}$/.test(t)))
+    ).slice(-1500);
     const cleanIdentities = identities
       .filter((entry) => entry && entry.privateKeyJwk && Array.isArray(entry.routingIds) && entry.routingIds.length > 0)
       .slice(0, 120)
       .map((entry) => ({
-        routingIds: Array.from(new Set(entry.routingIds.filter((id) => typeof id === 'string' && id.trim().length > 0))).slice(0, 8),
+        routingIds: Array.from(new Set(entry.routingIds.filter((id) => typeof id === 'string' && id.trim().length > 0))).slice(0, 200),
         d: entry.privateKeyJwk.d,
         x: entry.privateKeyJwk.x,
         y: entry.privateKeyJwk.y,
@@ -91,9 +107,19 @@ export function syncNativeRevokedFilterConfig(
           ? { pqSk: entry.pqSecretKeyB64 }
           : {}),
       }));
-    bridge.syncRevokedFilterConfig(JSON.stringify(cleanRevoked), JSON.stringify(cleanIdentities));
+    if (typeof bridge.syncNotificationFilterConfig === 'function') {
+      bridge.syncNotificationFilterConfig(
+        JSON.stringify(cleanRevoked),
+        JSON.stringify(cleanMutedTags),
+        JSON.stringify(cleanIdentities)
+      );
+      return;
+    }
+    if (typeof bridge.syncRevokedFilterConfig === 'function') {
+      bridge.syncRevokedFilterConfig(JSON.stringify(cleanRevoked), JSON.stringify(cleanIdentities));
+    }
   } catch {
-    // Ignore if running on older APK without revoked filter bridge
+    // Ignore if running on older APK without notification filter bridge
   }
 }
 
@@ -757,6 +783,7 @@ export async function disableBlindPush(): Promise<void> {
       const token = nativeBridge.getFcmToken?.().trim() || '';
       nativeBridge.setFcmAutoInitEnabled?.(false);
       nativeBridge.syncBlindConfig(getConfiguredServerBaseUrl(), '[]', false);
+      nativeBridge.syncNotificationFilterConfig?.('[]', '[]', '[]');
       nativeBridge.syncRevokedFilterConfig?.('[]', '[]');
       if (token.length >= 32 && token.length <= 4096) {
         await fetch(buildApiUrl('/api/push/fcm/unregister'), {

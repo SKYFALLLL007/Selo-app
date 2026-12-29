@@ -529,7 +529,7 @@ public final class SeloNotificationHelper {
 
                 if (filter.complete) {
                     if (filter.allowedCount == 0) {
-                        // 100% of pending items belong to locally revoked senders: stay silent.
+                        // 100% of pending items belong to locally revoked senders or muted groups: stay silent.
                         prefs.edit()
                             .putInt(KEY_LAST_ALERT_COUNT, count)
                             .putLong(KEY_LAST_ALERT_LATEST_TS, Math.max(latestPendingTs, lastLatestTs))

@@ -85,7 +85,7 @@ import {
 import { sanitizeFileMetadata } from './lib/metadataSanitizer';
 import {
   consumeNativePollTokenInvalid,
-  syncNativeRevokedFilterConfig,
+  syncNativeNotificationFilterConfig,
   disableBlindPush,
   enableAndSyncBlindPush,
   ensureNativeCameraAndAudioPermission,
@@ -119,6 +119,7 @@ import {
 } from './lib/ratchet';
 import { generatePqKeyPair } from './lib/postQuantum';
 import {
+  computeGroupMuteTag,
   OFFLINE_SEALED_ROUTING_ID,
   sealMessageForRecipient,
   unsealMessageEnvelope,
@@ -1109,7 +1110,8 @@ export default function App() {
       timestamp: number,
       ephemeral?: boolean,
       outboxKind: 'chat' | 'control' = 'chat',
-      silent?: boolean
+      silent?: boolean,
+      groupId?: string
     ): Promise<boolean> => {
       const myId = identityRef.current;
       if (!myId) return false;
@@ -1129,6 +1131,13 @@ export default function App() {
       const useSealed = appearanceRef.current.sealedSender !== false;
 
       if (useSealed) {
+        const groupTag = groupId
+          ? await computeGroupMuteTag({
+              routingId: targetId,
+              groupId,
+              senderPeerId: effId.peerId,
+            })
+          : undefined;
         const sealedEnvelope = await sealMessageForRecipient({
           recipientPublicKeyJwk: latestContact.publicKeyJwk,
           recipientPqPublicKeyB64: latestContact.pqPublicKeyB64,
@@ -1141,6 +1150,7 @@ export default function App() {
           iv: 'dr3',
           ciphertext: rawPacket,
           timestamp,
+          ...(groupTag ? { groupTag } : {}),
         });
 
         const sent =
@@ -1392,7 +1402,7 @@ export default function App() {
   }, [setPeerTyping, setPeerRecordingAudio]);
 
   const notifyIfNeeded = useCallback(
-    (_senderName: string, peerId: string, _body: string, blindSafeBody?: string) => {
+    (_senderName: string, peerId: string, _body: string, blindSafeBody?: string, groupId?: string) => {
       if (typeof document === 'undefined') return;
       const isHidden = document.visibilityState !== 'visible';
       if (hasNativeAndroidNotifications()) {
@@ -1406,7 +1416,9 @@ export default function App() {
         const recentlyResumed = Date.now() - lastResumeAtRef.current < 3000;
         if (recentlyResumed) return;
         const isBackground = isHidden || !document.hasFocus();
-        const isDifferentChat = selectedPeerIdRef.current !== peerId;
+        const isDifferentChat = groupId
+          ? selectedGroupIdRef.current !== groupId
+          : selectedPeerIdRef.current !== peerId;
         if (!isBackground && !isDifferentChat) return;
       }
       const safeBody =
@@ -1520,7 +1532,9 @@ export default function App() {
                   notifyIfNeeded(
                     nextGroup.name,
                     senderPeerId,
-                    `${senderName} adicionou você ao grupo ${nextGroup.name}`
+                    `${senderName} adicionou você ao grupo ${nextGroup.name}`,
+                    undefined,
+                    nextGroup.id
                   );
                 }
                 return;
@@ -1565,7 +1579,13 @@ export default function App() {
                   }));
                 }
                 if (!existing.muted) {
-                  notifyIfNeeded(existing.name, senderPeerId, `${senderName}: ${msgText.slice(0, 120)}`);
+                  notifyIfNeeded(
+                    existing.name,
+                    senderPeerId,
+                    `${senderName}: ${msgText.slice(0, 120)}`,
+                    undefined,
+                    existing.id
+                  );
                 }
                 return;
               }
@@ -1648,7 +1668,13 @@ export default function App() {
                   }));
                 }
                 if (!existing.muted) {
-                  notifyIfNeeded(existing.name, senderPeerId, `${senderName}: ${caption}`);
+                  notifyIfNeeded(
+                    existing.name,
+                    senderPeerId,
+                    `${senderName}: ${caption}`,
+                    undefined,
+                    existing.id
+                  );
                 }
                 return;
               }
@@ -3813,40 +3839,76 @@ export default function App() {
   ]);
 
   useEffect(() => {
-    if (!identity || revokedPeers.length === 0) {
-      syncNativeRevokedFilterConfig([], []);
+    const mutedGroups = groups.filter((g) => Boolean(g.muted));
+    if (!identity || (revokedPeers.length === 0 && mutedGroups.length === 0)) {
+      syncNativeNotificationFilterConfig([], [], []);
       return;
     }
-    const localIdentities: Array<{
-      routingIds: string[];
-      privateKeyJwk: UserIdentity['privateKeyJwk'];
-      pqSecretKeyB64?: string;
-    }> = [
-      {
-        routingIds: [identity.peerId],
+
+    let cancelled = false;
+    void (async () => {
+      const primaryRoutingIds = new Set<string>([identity.peerId]);
+      const localIdentities: Array<{
+        routingIds: string[];
+        privateKeyJwk: UserIdentity['privateKeyJwk'];
+        pqSecretKeyB64?: string;
+      }> = [];
+      for (const c of contacts) {
+        if (c.myLocalIdentity?.peerId) {
+          const rIds = [c.myLocalIdentity.peerId];
+          if (c.myAliasId) rIds.push(c.myAliasId);
+          localIdentities.push({
+            routingIds: rIds,
+            privateKeyJwk: c.myLocalIdentity.privateKeyJwk,
+            pqSecretKeyB64: c.myLocalIdentity.pqSecretKeyB64,
+          });
+        } else if (c.myAliasId) {
+          primaryRoutingIds.add(c.myAliasId);
+        }
+      }
+      localIdentities.unshift({
+        routingIds: Array.from(primaryRoutingIds),
         privateKeyJwk: identity.privateKeyJwk,
         pqSecretKeyB64: identity.pqSecretKeyB64,
-      },
-    ];
-    for (const c of contacts) {
-      if (c.myLocalIdentity?.peerId) {
-        const rIds = [c.myLocalIdentity.peerId];
-        if (c.myAliasId) rIds.push(c.myAliasId);
+      });
+      for (const p of pendingAliases) {
         localIdentities.push({
-          routingIds: rIds,
-          privateKeyJwk: c.myLocalIdentity.privateKeyJwk,
-          pqSecretKeyB64: c.myLocalIdentity.pqSecretKeyB64,
+          routingIds: [p.peerId, p.mailboxId],
+          privateKeyJwk: p.privateKeyJwk,
         });
       }
-    }
-    for (const p of pendingAliases) {
-      localIdentities.push({
-        routingIds: [p.peerId, p.mailboxId],
-        privateKeyJwk: p.privateKeyJwk,
-      });
-    }
-    syncNativeRevokedFilterConfig(revokedPeers, localIdentities);
-  }, [identity, contacts, pendingAliases, revokedPeers]);
+
+      const mutedTagSet = new Set<string>();
+      for (const group of mutedGroups) {
+        for (const member of group.members) {
+          if (!member.peerId || member.peerId === identity.peerId) continue;
+          const contact = contacts.find((c) => c.peerId === member.peerId);
+          const candidateRoutingIds = new Set<string>([identity.peerId]);
+          if (contact?.myAliasId) candidateRoutingIds.add(contact.myAliasId);
+          if (contact?.myLocalIdentity?.peerId) candidateRoutingIds.add(contact.myLocalIdentity.peerId);
+          for (const routingId of candidateRoutingIds) {
+            try {
+              const tag = await computeGroupMuteTag({
+                routingId,
+                groupId: group.id,
+                senderPeerId: member.peerId,
+              });
+              mutedTagSet.add(tag);
+            } catch {
+              // Ignore hashing failure for malformed entry
+            }
+          }
+        }
+      }
+
+      if (cancelled) return;
+      syncNativeNotificationFilterConfig(revokedPeers, Array.from(mutedTagSet), localIdentities);
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [identity, contacts, groups, pendingAliases, revokedPeers]);
 
   const handleIncomingLivePulse = useCallback(
     async (incoming: IncomingLivePulse) => {
@@ -5521,7 +5583,9 @@ export default function App() {
                 res.envelope.id,
                 res.envelope.ts,
                 false,
-                'chat'
+                'chat',
+                false,
+                event.groupId
               );
               if (sent) delivered += 1;
             } catch {

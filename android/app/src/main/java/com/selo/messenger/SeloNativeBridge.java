@@ -263,6 +263,19 @@ public class SeloNativeBridge {
     }
 
     @JavascriptInterface
+    public void syncNotificationFilterConfig(
+        String revokedIdsJson,
+        String mutedGroupTagsJson,
+        String identitiesJson
+    ) {
+        try {
+            Context ctx = activity.getApplicationContext();
+            SeloRevokedFilter.syncConfig(ctx, revokedIdsJson, mutedGroupTagsJson, identitiesJson);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    @JavascriptInterface
     public void setBlindPollToken(String token) {
         try {
             Context ctx = activity.getApplicationContext();

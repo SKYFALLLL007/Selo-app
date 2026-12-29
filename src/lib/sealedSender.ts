@@ -65,6 +65,28 @@ async function deriveSealedKey(
 
 export const OFFLINE_SEALED_ROUTING_ID = 'selo-offline-packet';
 
+const GROUP_TAG_HEX_RE = /^[0-9a-f]{32}$/;
+
+/**
+ * Computes a recipient- and sender-bound opaque tag for a group message.
+ * Embedded strictly inside the AES-256-GCM sealed envelope (SELO-SS1/SS2) so
+ * the relay server never learns whether a packet belongs to a group.
+ */
+export async function computeGroupMuteTag(params: {
+  routingId: string;
+  groupId: string;
+  senderPeerId: string;
+}): Promise<string> {
+  const canonical = `selo-grp-tag-v1|${params.routingId.trim()}|${params.groupId.trim()}|${params.senderPeerId.trim()}`;
+  const digest = await crypto.subtle.digest('SHA-256', encoder.encode(canonical));
+  const bytes = new Uint8Array(digest);
+  let hex = '';
+  for (let i = 0; i < 16; i++) {
+    hex += bytes[i].toString(16).padStart(2, '0');
+  }
+  return hex;
+}
+
 export interface UnsealedRelayMessage {
   id: string;
   fromPeerId: string;
@@ -74,6 +96,7 @@ export interface UnsealedRelayMessage {
   ciphertext: string;
   iv: string;
   timestamp: number;
+  groupTag?: string;
 }
 
 export async function sealMessageForRecipient(params: {
@@ -88,6 +111,7 @@ export async function sealMessageForRecipient(params: {
   iv: string;
   ciphertext: string;
   timestamp: number;
+  groupTag?: string;
 }): Promise<string> {
   const ephPair = await crypto.subtle.generateKey(
     { name: 'ECDH', namedCurve: 'P-256' },
@@ -125,6 +149,9 @@ export async function sealMessageForRecipient(params: {
   };
   if (isValidPqPublicKeyB64(params.senderPqPublicKeyB64)) {
     innerPayload.fpk = params.senderPqPublicKeyB64;
+  }
+  if (typeof params.groupTag === 'string' && GROUP_TAG_HEX_RE.test(params.groupTag)) {
+    innerPayload.gt = params.groupTag;
   }
 
   const jsonBytes = encoder.encode(JSON.stringify(innerPayload));
@@ -339,5 +366,6 @@ export async function unsealMessageEnvelope(params: {
     ciphertext: parsed.ct,
     iv: parsed.iv,
     timestamp: typeof parsed.ts === 'number' && Number.isFinite(parsed.ts) ? parsed.ts : Date.now(),
+    ...(typeof parsed.gt === 'string' && GROUP_TAG_HEX_RE.test(parsed.gt) ? { groupTag: parsed.gt } : {}),
   };
 }
