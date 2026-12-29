@@ -101,6 +101,7 @@ import {
   type PinLockConfig,
 } from './lib/pinLock';
 import { getNativeHardeningStatus } from './lib/nativeHardening';
+import { getSecureItem, removeSecureItem, setSecureItem } from './lib/secureLocalStore';
 import { seloMotorTelemetry } from './lib/seloMotorTelemetry';
 import {
   applyAppearancePreferences,
@@ -374,7 +375,7 @@ export default function App() {
   const [isSearchOpen, setIsSearchOpen] = useState(false);
   const [searchHistory, setSearchHistory] = useState<string[]>(() => {
     try {
-      const raw = localStorage.getItem('selo_search_history_v1');
+      const raw = getSecureItem('selo_search_history_v1');
       if (!raw) return [];
       const parsed = JSON.parse(raw);
       return Array.isArray(parsed)
@@ -395,7 +396,7 @@ export default function App() {
         ...prev.filter((entry) => entry.toLowerCase() !== clean.toLowerCase()),
       ].slice(0, 8);
       try {
-        localStorage.setItem('selo_search_history_v1', JSON.stringify(next));
+        setSecureItem('selo_search_history_v1', JSON.stringify(next));
       } catch {
         // Ignore storage errors
       }
@@ -407,9 +408,9 @@ export default function App() {
       const next = prev.filter((entry) => entry !== term);
       try {
         if (next.length === 0) {
-          localStorage.removeItem('selo_search_history_v1');
+          removeSecureItem('selo_search_history_v1');
         } else {
-          localStorage.setItem('selo_search_history_v1', JSON.stringify(next));
+          setSecureItem('selo_search_history_v1', JSON.stringify(next));
         }
       } catch {
         // Ignore storage errors
@@ -422,7 +423,7 @@ export default function App() {
     setSearchQuery('');
     setDirectoryMatches([]);
     try {
-      localStorage.removeItem('selo_search_history_v1');
+      removeSecureItem('selo_search_history_v1');
     } catch {
       // Ignore storage errors
     }
@@ -771,7 +772,7 @@ export default function App() {
   >(async () => {});
   const sentAvatarKeyByPeerRef = useRef<Record<string, string>>((() => {
     try {
-      const raw = localStorage.getItem('selo_avatar_sync_v1');
+      const raw = getSecureItem('selo_avatar_sync_v1');
       if (!raw) return {};
       const parsed = JSON.parse(raw);
       return parsed && typeof parsed === 'object' ? (parsed as Record<string, string>) : {};
@@ -781,7 +782,7 @@ export default function App() {
   })());
   const persistSentAvatarMap = useCallback(() => {
     try {
-      localStorage.setItem('selo_avatar_sync_v1', JSON.stringify(sentAvatarKeyByPeerRef.current));
+      setSecureItem('selo_avatar_sync_v1', JSON.stringify(sentAvatarKeyByPeerRef.current));
     } catch {
       // Ignore storage quota errors
     }
@@ -7198,7 +7199,7 @@ export default function App() {
         } sticky top-0 min-h-14 pt-[env(safe-area-inset-top)] shrink-0 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 lg:px-6 items-center justify-between gap-8 z-30`}
       >
         {/* Zone 1: Wordmark with Protection Seal & Ajustes Menu */}
-        <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
+        <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
           <button
             type="button"
             onClick={() => {
@@ -7207,7 +7208,7 @@ export default function App() {
             }}
             className="font-display text-lg font-bold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap cursor-pointer hover:opacity-85"
           >
-            Selo
+            SeloChat
           </button>
           <ProtectionSeal />
           <button

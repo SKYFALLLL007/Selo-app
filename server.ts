@@ -227,7 +227,6 @@ async function startServer() {
   webpush.setVapidDetails(vapidConfig.subject, vapidConfig.publicKey, vapidConfig.privateKey);
 
   app.disable('x-powered-by');
-  app.set('trust proxy', 1);
 
   const serverAuthKeys = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
   const rawServerAuthPub = serverAuthKeys.publicKey.export({ format: 'jwk' }) as Record<string, unknown>;
@@ -1041,7 +1040,7 @@ async function startServer() {
         "font-src 'self' data: https://fonts.gstatic.com",
         "img-src 'self' data: blob: https:",
         "media-src 'self' data: blob: https:",
-        "connect-src 'self' wss: https: ws:",
+        "connect-src 'self' wss: https:",
         "frame-src https://www.youtube.com https://www.youtube-nocookie.com",
         "worker-src 'self' blob:",
         "object-src 'none'",
@@ -1182,9 +1181,27 @@ async function startServer() {
       res.status(401).json({ ok: false, error: 'Autenticação necessária para acessar eventos do Sentinel.' });
       return;
     }
+    const adminPeers = new Set(
+      (process.env.SELO_ADMIN_PEER_IDS || '')
+        .split(',')
+        .map((id) => id.trim())
+        .filter(Boolean)
+    );
+    const isAdmin = adminPeers.size > 0 && adminPeers.has(verifiedPeerId);
+    const eventsToReturn = isAdmin
+      ? serverSecurityEvents
+      : serverSecurityEvents.map((ev) => ({
+          id: ev.id,
+          timestamp: ev.timestamp,
+          type: ev.type,
+          severity: ev.severity,
+          source: 'Relay Protegido',
+          description: 'Atividade anômala interceptada e bloqueada automaticamente pelo relay.',
+          mitigationAction: ev.mitigationAction,
+        }));
     res.json({
       ok: true,
-      events: serverSecurityEvents,
+      events: eventsToReturn,
     });
   });
 
@@ -2114,12 +2131,27 @@ async function startServer() {
     localFilePath?: string;
   }
 
+  function validateSafeExternalHttpsUrl(rawUrl: string): URL | null {
+    try {
+      const parsed = new URL(rawUrl);
+      if (parsed.protocol !== 'https:') return null;
+      if (isPrivateOrLocalHostname(parsed.hostname)) return null;
+      return parsed;
+    } catch {
+      return null;
+    }
+  }
+
   async function fetchAssetWithSafeRedirect(
     url: string,
     authToken: string | undefined,
     timeoutMs: number
   ): Promise<globalThis.Response> {
-    let currentUrl = url;
+    const initial = validateSafeExternalHttpsUrl(url);
+    if (!initial) {
+      throw new Error('URL externa não permitida para download.');
+    }
+    let currentUrl = initial.toString();
     let sendAuth = Boolean(authToken);
     for (let hop = 0; hop < 6; hop++) {
       const headers: Record<string, string> = {
@@ -2144,7 +2176,10 @@ async function startServer() {
       ) {
         const nextLocation = response.headers.get('location');
         if (!nextLocation) return response;
-        const resolved = new URL(nextLocation, currentUrl);
+        const resolved = validateSafeExternalHttpsUrl(new URL(nextLocation, currentUrl).toString());
+        if (!resolved) {
+          throw new Error('Redirecionamento externo bloqueado por segurança.');
+        }
         sendAuth = resolved.origin === new URL(currentUrl).origin && Boolean(authToken);
         currentUrl = resolved.toString();
         continue;
@@ -2186,7 +2221,7 @@ async function startServer() {
     }
 
     const customUrl = process.env.SELO_APK_DOWNLOAD_URL?.trim();
-    if (customUrl && /^https?:\/\//i.test(customUrl)) {
+    if (customUrl && validateSafeExternalHttpsUrl(customUrl)) {
       const result: ResolvedApkRelease = {
         versionCode: localVer.versionCode,
         versionName: localVer.versionName,
@@ -2336,11 +2371,11 @@ async function startServer() {
       return;
     }
 
-    const targetUrl =
-      (info.fallbackUrl && /^https?:\/\//i.test(info.fallbackUrl))
+    const safeRedirectUrl =
+      info.fallbackUrl && validateSafeExternalHttpsUrl(info.fallbackUrl)
         ? info.fallbackUrl
         : GITHUB_RELEASES_FALLBACK_URL;
-    res.redirect(302, targetUrl);
+    res.redirect(302, safeRedirectUrl);
   });
 
 
@@ -4235,6 +4270,8 @@ async function startServer() {
 
     let wsRateCount = 0;
     let wsRateWindowStart = Date.now();
+    let wsCallOfferCount = 0;
+    let wsCallOfferWindowStart = Date.now();
 
     ws.on('error', () => {
       // Prevent unhandled socket error crashes on abrupt mobile disconnects
@@ -4535,6 +4572,24 @@ async function startServer() {
           (isValidPeerId(msg.fallbackToPeerId) ? getTargetSocket(msg.fallbackToPeerId) : null);
 
         if (signalType === 'vcall:offer' && safeSealedPayload) {
+          const offerNow = Date.now();
+          if (offerNow - wsCallOfferWindowStart > 10_000) {
+            wsCallOfferWindowStart = offerNow;
+            wsCallOfferCount = 1;
+          } else {
+            wsCallOfferCount += 1;
+            if (wsCallOfferCount > 6) {
+              return;
+            }
+          }
+          const existingOffer = activeRingingCalls.get(msg.callId);
+          if (
+            existingOffer &&
+            existingOffer.expiresAt > offerNow &&
+            !existingOffer.targets.some((t) => callTargets.includes(t))
+          ) {
+            return;
+          }
           if (activeRingingCalls.size >= 500) {
             const oldestCall = activeRingingCalls.keys().next().value;
             if (oldestCall) activeRingingCalls.delete(oldestCall);
@@ -4547,8 +4602,8 @@ async function startServer() {
             toTargetId: msg.toPeerId,
             signalType: 'vcall:offer',
             sealedPayload: safeSealedPayload,
-            timestamp: Date.now(),
-            expiresAt: Date.now() + 28_000,
+            timestamp: offerNow,
+            expiresAt: offerNow + 28_000,
             deliveredSockets,
           });
         } else if (
