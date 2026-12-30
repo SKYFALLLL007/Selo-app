@@ -326,7 +326,7 @@ export interface GroupMessage {
   text: string;
   timestamp: number;
   localSeq?: number;
-  status: 'sending' | 'sent' | 'received' | 'partial';
+  status: 'sending' | 'sent' | 'received' | 'partial' | 'read';
   attachment?: MessageAttachmentMeta;
   replyTo?: ReplyReference;
   viewOnce?: boolean;
@@ -339,6 +339,7 @@ export type GroupSyncAction =
   | 'invite-decline'
   | 'message'
   | 'file'
+  | 'messages-read'
   | 'add-member'
   | 'remove-member'
   | 'leave'
@@ -359,6 +360,7 @@ export interface GroupLiveVideoState {
   hostName: string;
   role: 'host' | 'viewer';
   status: 'incoming' | 'connecting' | 'live';
+  transportMode?: 'p2p' | 'relay';
   isCameraOn: boolean;
   facingMode: 'user' | 'environment';
   viewerCount: number;
@@ -392,6 +394,7 @@ export interface GroupSyncEvent {
   targetName?: string;
   callId?: string;
   msgId?: string;
+  messageIds?: string[];
   text?: string;
   senderName?: string;
   avatarDataUrl?: string;

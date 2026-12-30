@@ -4,10 +4,35 @@ const encoder = new TextEncoder();
 
 const MAX_RELAY_WS_BUFFERED_BYTES = 110_000;
 const SOFT_RELAY_WS_BUFFERED_BYTES = 48_000;
-const BASE_FRAME_INTERVAL_MS = 58; // ~17 fps smooth live video over E2EE relay
-const THROTTLED_FRAME_INTERVAL_MS = 115; // ~9 fps when mobile link gets busy
-const MAX_PENDING_SEND = 2;
-const MAX_PENDING_RECV = 3;
+const BASE_FRAME_INTERVAL_MS = 50; // ~20 fps adaptive relay fallback
+const THROTTLED_FRAME_INTERVAL_MS = 105; // ~9.5 fps when mobile link gets busy
+const TARGET_RELAY_FRAME_BYTES = 24_000;
+
+export const DEFAULT_VIDEO_RTC_ICE_SERVERS: RTCIceServer[] = [
+  { urls: 'stun:stun.l.google.com:19302' },
+  { urls: 'stun:stun1.l.google.com:19302' },
+  { urls: 'stun:stun.cloudflare.com:3478' },
+  { urls: 'stun:stun.nextcloud.com:443' },
+];
+
+export function tuneVideoSenderParams(
+  sender: RTCRtpSender,
+  maxBitrate = 1_100_000,
+  maxFramerate = 30
+): void {
+  try {
+    const params = sender.getParameters();
+    if (!params.encodings || params.encodings.length === 0) {
+      params.encodings = [{}];
+    }
+    params.encodings[0].maxBitrate = maxBitrate;
+    params.encodings[0].maxFramerate = maxFramerate;
+    (params as { degradationPreference?: string }).degradationPreference = 'maintain-framerate';
+    void sender.setParameters(params).catch(() => {});
+  } catch {
+    // Ignore sender tuning errors on older WebViews
+  }
+}
 
 function bytesToBase64(bytes: Uint8Array): string {
   const chunkSize = 0x8000;
@@ -268,10 +293,13 @@ export class EncryptedSilentVideoRelay {
   private remoteCanvas: HTMLCanvasElement | null = null;
   private stopped = false;
   private timerId: number | null = null;
-  private sendingCount = 0;
-  private recvCount = 0;
+  private isEncoding = false;
+  private inFlightSends = 0;
+  private adaptiveQuality = 0.72;
+  private adaptiveMaxEdge = 480;
   private receivedAnyFrame = false;
-  private recvChain: Promise<void> = Promise.resolve();
+  private isDecoding = false;
+  private pendingLatestFrame: string | null = null;
   private mimeType: string;
 
   constructor(options: EncryptedSilentVideoRelayOptions) {
@@ -290,7 +318,7 @@ export class EncryptedSilentVideoRelay {
     this.captureVideo.autoplay = true;
     this.captureVideo.srcObject = options.stream;
     this.captureVideo.onloadeddata = () => {
-      if (!this.stopped && !this.sendingCount) {
+      if (!this.stopped && !this.isEncoding) {
         this.scheduleNextCapture(0);
       }
     };
@@ -323,6 +351,20 @@ export class EncryptedSilentVideoRelay {
     }, delayMs);
   }
 
+  private adaptQualityForFrameBytes(byteLength: number, isCongested: boolean): void {
+    const budget = isCongested ? 15_000 : TARGET_RELAY_FRAME_BYTES;
+    if (byteLength > budget * 1.25) {
+      this.adaptiveQuality = Math.max(0.44, this.adaptiveQuality - 0.08);
+      this.adaptiveMaxEdge = Math.max(300, this.adaptiveMaxEdge - 40);
+    } else if (byteLength > budget) {
+      this.adaptiveQuality = Math.max(0.48, this.adaptiveQuality - 0.04);
+      this.adaptiveMaxEdge = Math.max(340, this.adaptiveMaxEdge - 20);
+    } else if (!isCongested && byteLength < budget * 0.72) {
+      this.adaptiveQuality = Math.min(0.74, this.adaptiveQuality + 0.03);
+      this.adaptiveMaxEdge = Math.min(480, this.adaptiveMaxEdge + 20);
+    }
+  }
+
   private captureAndSendFrame(): void {
     if (this.stopped) return;
 
@@ -332,7 +374,8 @@ export class EncryptedSilentVideoRelay {
 
     if (
       !this.isCameraOn() ||
-      this.sendingCount >= MAX_PENDING_SEND ||
+      this.isEncoding ||
+      this.inFlightSends >= 2 ||
       buffered > MAX_RELAY_WS_BUFFERED_BYTES ||
       !this.captureCtx ||
       this.captureVideo.readyState < 2
@@ -348,8 +391,7 @@ export class EncryptedSilentVideoRelay {
       return;
     }
 
-    // Crisp adaptive sizing keeps every frame well below relay limit (~12–28 KB)
-    const maxEdge = isCongested ? 360 : 480;
+    const maxEdge = isCongested ? Math.min(340, this.adaptiveMaxEdge) : this.adaptiveMaxEdge;
     const scale = Math.min(1, maxEdge / Math.max(srcW, srcH));
     const dstW = Math.max(2, Math.round((srcW * scale) / 2) * 2);
     const dstH = Math.max(2, Math.round((srcH * scale) / 2) * 2);
@@ -367,18 +409,21 @@ export class EncryptedSilentVideoRelay {
     this.captureCtx.drawImage(this.captureVideo, 0, 0, dstW, dstH);
     this.captureCtx.restore();
 
-    const quality = isCongested ? 0.56 : 0.72;
-    this.sendingCount++;
+    const quality = isCongested ? Math.min(0.54, this.adaptiveQuality) : this.adaptiveQuality;
+    const captureStartedAt = performance.now();
+    this.isEncoding = true;
     this.captureCanvas.toBlob(
       (blob) => {
-        if (!blob || this.stopped) {
-          this.sendingCount = Math.max(0, this.sendingCount - 1);
-          this.scheduleNextCapture(nextDelay);
-          return;
-        }
+        this.isEncoding = false;
+        if (this.stopped) return;
+        const elapsed = performance.now() - captureStartedAt;
+        // Schedule next frame independently of network encryption/upload roundtrip
+        this.scheduleNextCapture(Math.max(12, nextDelay - elapsed));
+        if (!blob) return;
+        this.adaptQualityForFrameBytes(blob.size, isCongested);
+        this.inFlightSends += 1;
         void this.encryptAndTransmit(blob).finally(() => {
-          this.sendingCount = Math.max(0, this.sendingCount - 1);
-          this.scheduleNextCapture(nextDelay);
+          this.inFlightSends = Math.max(0, this.inFlightSends - 1);
         });
       },
       this.mimeType,
@@ -422,92 +467,102 @@ export class EncryptedSilentVideoRelay {
 
   pushRemoteEncryptedFrame(frameDataB64: string): void {
     if (this.stopped) return;
-    if (this.recvCount >= MAX_PENDING_RECV) {
-      // Drop older queued frame so live video never falls behind
+    // Always keep only the newest arriving frame — zero lag queue
+    this.pendingLatestFrame = frameDataB64;
+    if (!this.isDecoding) {
+      void this.drainLatestFrame();
+    }
+  }
+
+  private async drainLatestFrame(): Promise<void> {
+    this.isDecoding = true;
+    try {
+      while (!this.stopped && this.pendingLatestFrame !== null) {
+        const frameDataB64 = this.pendingLatestFrame;
+        this.pendingLatestFrame = null;
+        try {
+          await this.renderRemoteFrame(frameDataB64);
+        } catch {
+          // Ignore malformed/out-of-key frames
+        }
+      }
+    } finally {
+      this.isDecoding = false;
+    }
+  }
+
+  private async renderRemoteFrame(frameDataB64: string): Promise<void> {
+    const packed = base64ToBytes(frameDataB64);
+    if (packed.length <= 29) return;
+    const formatFlag = packed[0];
+    const mime = formatFlag === 1 ? 'image/webp' : 'image/jpeg';
+    const iv = packed.subarray(1, 13);
+    const cipherBytes = packed.subarray(13);
+
+    const plainBuf = await crypto.subtle.decrypt(
+      {
+        name: 'AES-GCM',
+        iv: iv as unknown as BufferSource,
+        additionalData: this.aadBytes as unknown as BufferSource,
+      },
+      this.aesKey,
+      cipherBytes as unknown as BufferSource
+    );
+    if (this.stopped) return;
+
+    const canvas = this.remoteCanvas;
+    if (!canvas) return;
+    const blob = new Blob([plainBuf], { type: mime });
+
+    if (typeof createImageBitmap === 'function') {
+      const bitmap = await createImageBitmap(blob);
+      try {
+        if (!this.stopped && this.remoteCanvas === canvas) {
+          if (canvas.width !== bitmap.width || canvas.height !== bitmap.height) {
+            canvas.width = bitmap.width;
+            canvas.height = bitmap.height;
+          }
+          const ctx = canvas.getContext('2d', { alpha: false });
+          if (ctx) {
+            ctx.drawImage(bitmap, 0, 0);
+            if (!this.receivedAnyFrame) {
+              this.receivedAnyFrame = true;
+              this.onFirstRemoteFrame?.();
+            }
+          }
+        }
+      } finally {
+        bitmap.close();
+      }
       return;
     }
-    this.recvCount++;
-    this.recvChain = this.recvChain
-      .then(async () => {
-        if (this.stopped) return;
-        const packed = base64ToBytes(frameDataB64);
-        if (packed.length <= 29) return;
-        const formatFlag = packed[0];
-        const mime = formatFlag === 1 ? 'image/webp' : 'image/jpeg';
-        const iv = packed.subarray(1, 13);
-        const cipherBytes = packed.subarray(13);
 
-        const plainBuf = await crypto.subtle.decrypt(
-          {
-            name: 'AES-GCM',
-            iv: iv as unknown as BufferSource,
-            additionalData: this.aadBytes as unknown as BufferSource,
-          },
-          this.aesKey,
-          cipherBytes as unknown as BufferSource
-        );
-        if (this.stopped) return;
-
-        const canvas = this.remoteCanvas;
-        if (!canvas) return;
-        const blob = new Blob([plainBuf], { type: mime });
-
-        if (typeof createImageBitmap === 'function') {
-          const bitmap = await createImageBitmap(blob);
-          try {
-            if (!this.stopped && this.remoteCanvas === canvas) {
-              if (canvas.width !== bitmap.width || canvas.height !== bitmap.height) {
-                canvas.width = bitmap.width;
-                canvas.height = bitmap.height;
-              }
-              const ctx = canvas.getContext('2d', { alpha: false });
-              if (ctx) {
-                ctx.drawImage(bitmap, 0, 0);
-                if (!this.receivedAnyFrame) {
-                  this.receivedAnyFrame = true;
-                  this.onFirstRemoteFrame?.();
-                }
-              }
-            }
-          } finally {
-            bitmap.close();
-          }
-          return;
-        }
-
-        // Legacy WebView fallback
-        const url = URL.createObjectURL(blob);
-        try {
-          const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-            const el = new Image();
-            el.onload = () => resolve(el);
-            el.onerror = () => reject(new Error('Falha ao decodificar quadro.'));
-            el.src = url;
-          });
-          if (!this.stopped && this.remoteCanvas === canvas) {
-            if (canvas.width !== img.naturalWidth || canvas.height !== img.naturalHeight) {
-              canvas.width = img.naturalWidth;
-              canvas.height = img.naturalHeight;
-            }
-            const ctx = canvas.getContext('2d', { alpha: false });
-            if (ctx) {
-              ctx.drawImage(img, 0, 0);
-              if (!this.receivedAnyFrame) {
-                this.receivedAnyFrame = true;
-                this.onFirstRemoteFrame?.();
-              }
-            }
-          }
-        } finally {
-          URL.revokeObjectURL(url);
-        }
-      })
-      .catch(() => {
-        // Ignore malformed/out-of-key frames
-      })
-      .finally(() => {
-        this.recvCount = Math.max(0, this.recvCount - 1);
+    // Legacy WebView fallback
+    const url = URL.createObjectURL(blob);
+    try {
+      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const el = new Image();
+        el.onload = () => resolve(el);
+        el.onerror = () => reject(new Error('Falha ao decodificar quadro.'));
+        el.src = url;
       });
+      if (!this.stopped && this.remoteCanvas === canvas) {
+        if (canvas.width !== img.naturalWidth || canvas.height !== img.naturalHeight) {
+          canvas.width = img.naturalWidth;
+          canvas.height = img.naturalHeight;
+        }
+        const ctx = canvas.getContext('2d', { alpha: false });
+        if (ctx) {
+          ctx.drawImage(img, 0, 0);
+          if (!this.receivedAnyFrame) {
+            this.receivedAnyFrame = true;
+            this.onFirstRemoteFrame?.();
+          }
+        }
+      }
+    } finally {
+      URL.revokeObjectURL(url);
+    }
   }
 
   stop(): void {
@@ -517,6 +572,7 @@ export class EncryptedSilentVideoRelay {
       window.clearTimeout(this.timerId);
       this.timerId = null;
     }
+    this.pendingLatestFrame = null;
     try {
       this.captureVideo.pause();
       this.captureVideo.srcObject = null;

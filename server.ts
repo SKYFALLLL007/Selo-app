@@ -4576,7 +4576,8 @@ async function startServer() {
           getTargetSocket(msg.toPeerId) ||
           (isValidPeerId(msg.fallbackToPeerId) ? getTargetSocket(msg.fallbackToPeerId) : null);
 
-        if (signalType === 'vcall:offer' && safeSealedPayload) {
+        const isGroupLiveSignal = msg.callId.startsWith('glive_');
+        if (!isGroupLiveSignal && signalType === 'vcall:offer' && safeSealedPayload) {
           const offerNow = Date.now();
           if (offerNow - wsCallOfferWindowStart > 10_000) {
             wsCallOfferWindowStart = offerNow;
@@ -4612,11 +4613,12 @@ async function startServer() {
             deliveredSockets,
           });
         } else if (
-          signalType === 'vcall:answer' ||
-          signalType === 'vcall:relay-fallback' ||
-          signalType === 'vcall:reject' ||
-          signalType === 'vcall:hangup' ||
-          signalType === 'vcall:busy'
+          !isGroupLiveSignal &&
+          (signalType === 'vcall:answer' ||
+            signalType === 'vcall:relay-fallback' ||
+            signalType === 'vcall:reject' ||
+            signalType === 'vcall:hangup' ||
+            signalType === 'vcall:busy')
         ) {
           const existingCall = activeRingingCalls.get(msg.callId);
           const authedPeerId = socketToPeerId.get(ws);
@@ -4633,7 +4635,7 @@ async function startServer() {
         }
 
         if (!targetWs) {
-          if (signalType === 'vcall:offer') {
+          if (!isGroupLiveSignal && signalType === 'vcall:offer') {
             triggerBlindPush(msg.toPeerId);
             if (isValidPeerId(msg.fallbackToPeerId) && msg.fallbackToPeerId !== msg.toPeerId) {
               triggerBlindPush(msg.fallbackToPeerId);

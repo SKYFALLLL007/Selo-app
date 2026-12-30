@@ -82,6 +82,7 @@ interface GroupThreadPanelProps {
   onToggleMute: (groupId: string) => void;
   liveVideo: GroupLiveVideoState | null;
   liveLocalStream: MediaStream | null;
+  liveRemoteStream: MediaStream | null;
   onLiveRemoteCanvasRef: (canvas: HTMLCanvasElement | null) => void;
   onStartLiveVideo: (groupId: string) => Promise<void>;
   onAcceptLiveVideo: (groupId: string) => Promise<void>;
@@ -131,6 +132,7 @@ export const GroupThreadPanel: React.FC<GroupThreadPanelProps> = ({
   onToggleMute,
   liveVideo,
   liveLocalStream,
+  liveRemoteStream,
   onLiveRemoteCanvasRef,
   onStartLiveVideo,
   onAcceptLiveVideo,
@@ -840,6 +842,7 @@ export const GroupThreadPanel: React.FC<GroupThreadPanelProps> = ({
         <GroupLiveVideoPanel
           liveVideo={liveVideo}
           localStream={liveLocalStream}
+          remoteStream={liveRemoteStream}
           onRemoteCanvasRef={onLiveRemoteCanvasRef}
           onAccept={() => void onAcceptLiveVideo(group.id)}
           onDismissOrEnd={() => onDismissOrEndLiveVideo(group.id)}
@@ -1077,14 +1080,18 @@ export const GroupThreadPanel: React.FC<GroupThreadPanelProps> = ({
                         <span
                           className="inline-flex items-center"
                           title={
-                            msg.status === 'sent'
+                            msg.status === 'read'
+                              ? 'Visualizada'
+                              : msg.status === 'sent'
                               ? 'Entregue'
                               : msg.status === 'received'
                               ? 'Recebida'
                               : 'Enviando / Na fila'
                           }
                         >
-                          {msg.status === 'sent' || msg.status === 'received' ? (
+                          {msg.status === 'read' ? (
+                            <CheckCheck className="w-3.5 h-3.5 text-sky-500 dark:text-sky-400 shrink-0" />
+                          ) : msg.status === 'sent' || msg.status === 'received' ? (
                             <CheckCheck className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500 shrink-0" />
                           ) : (
                             <Check className="w-3 h-3 text-slate-400 dark:text-slate-500 shrink-0" />
@@ -1092,7 +1099,9 @@ export const GroupThreadPanel: React.FC<GroupThreadPanelProps> = ({
                         </span>
                         <span aria-hidden="true">·</span>
                         <span>
-                          {msg.status === 'sent'
+                          {msg.status === 'read'
+                            ? 'Visualizada'
+                            : msg.status === 'sent'
                             ? 'Entregue'
                             : msg.status === 'received'
                             ? 'Recebida'

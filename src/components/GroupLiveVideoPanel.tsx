@@ -13,6 +13,7 @@ import type { GroupLiveVideoState } from '../types';
 interface GroupLiveVideoPanelProps {
   liveVideo: GroupLiveVideoState;
   localStream: MediaStream | null;
+  remoteStream: MediaStream | null;
   onRemoteCanvasRef: (canvas: HTMLCanvasElement | null) => void;
   onAccept: () => void;
   onDismissOrEnd: () => void;
@@ -30,6 +31,7 @@ function formatDuration(totalSeconds: number): string {
 export const GroupLiveVideoPanel: React.FC<GroupLiveVideoPanelProps> = ({
   liveVideo,
   localStream,
+  remoteStream,
   onRemoteCanvasRef,
   onAccept,
   onDismissOrEnd,
@@ -38,12 +40,19 @@ export const GroupLiveVideoPanel: React.FC<GroupLiveVideoPanelProps> = ({
 }) => {
   const localVideoRef = useRef<HTMLVideoElement | null>(null);
   const bgLocalVideoRef = useRef<HTMLVideoElement | null>(null);
+  const remoteVideoRef = useRef<HTMLVideoElement | null>(null);
+  const bgRemoteVideoRef = useRef<HTMLVideoElement | null>(null);
   const remoteCanvasNodeRef = useRef<HTMLCanvasElement | null>(null);
   const bgRemoteCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const [fitContain, setFitContain] = useState(false);
   const [elapsedSec, setElapsedSec] = useState(0);
 
   const isHost = liveVideo.role === 'host';
+  const transportMode = liveVideo.transportMode ?? 'p2p';
+  const showingP2pVideo = !isHost && transportMode === 'p2p' && Boolean(remoteStream);
+  const showingRelayVideo = !isHost && transportMode === 'relay';
+  const hasRemoteVisual =
+    liveVideo.isCameraOn && (showingP2pVideo || (showingRelayVideo && liveVideo.hasRemoteFrame));
 
   const setRemoteCanvasRefs = (node: HTMLCanvasElement | null) => {
     remoteCanvasNodeRef.current = node;
@@ -83,9 +92,35 @@ export const GroupLiveVideoPanel: React.FC<GroupLiveVideoPanelProps> = ({
     }
   }, [isHost, localStream, liveVideo.isCameraOn, fitContain]);
 
+  useEffect(() => {
+    if (isHost) return;
+    const el = remoteVideoRef.current;
+    if (el) {
+      if (showingP2pVideo && remoteStream) {
+        if (el.srcObject !== remoteStream) {
+          el.srcObject = remoteStream;
+        }
+        void el.play().catch(() => {});
+      } else if (el.srcObject) {
+        el.srcObject = null;
+      }
+    }
+    const bgEl = bgRemoteVideoRef.current;
+    if (bgEl) {
+      if (fitContain && showingP2pVideo && liveVideo.isCameraOn && remoteStream) {
+        if (bgEl.srcObject !== remoteStream) {
+          bgEl.srcObject = remoteStream;
+        }
+        void bgEl.play().catch(() => {});
+      } else if (bgEl.srcObject) {
+        bgEl.srcObject = null;
+      }
+    }
+  }, [isHost, showingP2pVideo, remoteStream, liveVideo.isCameraOn, liveVideo.status, fitContain]);
+
   // Mirror live relay frames into a tiny blurred ambient backdrop when zoomed out
   useEffect(() => {
-    if (isHost || !fitContain || !liveVideo.isCameraOn || !liveVideo.hasRemoteFrame) return;
+    if (isHost || !fitContain || !showingRelayVideo || !liveVideo.isCameraOn || !liveVideo.hasRemoteFrame) return;
     const timer = window.setInterval(() => {
       const src = remoteCanvasNodeRef.current;
       const dst = bgRemoteCanvasRef.current;
@@ -113,7 +148,7 @@ export const GroupLiveVideoPanel: React.FC<GroupLiveVideoPanelProps> = ({
       }
     }, 100);
     return () => window.clearInterval(timer);
-  }, [isHost, fitContain, liveVideo.isCameraOn, liveVideo.hasRemoteFrame]);
+  }, [isHost, fitContain, showingRelayVideo, liveVideo.isCameraOn, liveVideo.hasRemoteFrame]);
 
   // Incoming compact banner for group members before accepting to watch
   if (!isHost && liveVideo.status === 'incoming') {
@@ -198,21 +233,40 @@ export const GroupLiveVideoPanel: React.FC<GroupLiveVideoPanelProps> = ({
         </>
       ) : (
         <>
-          {fitContain && liveVideo.isCameraOn && liveVideo.hasRemoteFrame && (
+          {fitContain && showingP2pVideo && liveVideo.isCameraOn && (
+            <video
+              ref={bgRemoteVideoRef}
+              autoPlay
+              muted
+              playsInline
+              aria-hidden="true"
+              className="absolute inset-0 w-full h-full object-cover scale-110 blur-2xl opacity-75 pointer-events-none"
+            />
+          )}
+          {fitContain && showingRelayVideo && liveVideo.isCameraOn && liveVideo.hasRemoteFrame && (
             <canvas
               ref={bgRemoteCanvasRef}
               aria-hidden="true"
               className="absolute inset-0 w-full h-full object-cover scale-110 blur-2xl opacity-75 pointer-events-none"
             />
           )}
+          <video
+            ref={remoteVideoRef}
+            autoPlay
+            muted
+            playsInline
+            className={`relative z-[1] w-full h-full ${fitContain ? 'object-contain bg-transparent' : 'object-cover bg-black'} ${
+              showingP2pVideo && liveVideo.isCameraOn ? 'block' : 'hidden'
+            }`}
+          />
           <canvas
             ref={setRemoteCanvasRefs}
             className={`relative z-[1] w-full h-full ${fitContain ? 'object-contain bg-transparent' : 'object-cover bg-black'} ${
-              liveVideo.isCameraOn && liveVideo.hasRemoteFrame ? 'block' : 'hidden'
+              showingRelayVideo && liveVideo.isCameraOn && liveVideo.hasRemoteFrame ? 'block' : 'hidden'
             }`}
           />
-          {(!liveVideo.isCameraOn || !liveVideo.hasRemoteFrame) && (
-            <div className="w-full h-full flex flex-col items-center justify-center bg-slate-950 text-slate-300 gap-2 px-4 text-center">
+          {!hasRemoteVisual && (
+            <div className="absolute inset-0 flex flex-col items-center justify-center bg-slate-950 text-slate-300 gap-2 px-4 text-center">
               {!liveVideo.isCameraOn ? (
                 <>
                   <VideoOff className="w-8 h-8 text-amber-400" />

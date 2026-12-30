@@ -459,6 +459,7 @@ const VALID_GROUP_ACTIONS = new Set<GroupSyncAction>([
   'invite-decline',
   'message',
   'file',
+  'messages-read',
   'add-member',
   'remove-member',
   'leave',
@@ -589,6 +590,14 @@ export function encodeGroupWirePayload(event: GroupSyncEvent): Uint8Array {
       : {}),
     ...(typeof event.msgId === 'string' && event.msgId.trim()
       ? { msgId: event.msgId.trim().slice(0, 64) }
+      : {}),
+    ...(Array.isArray(event.messageIds) && event.messageIds.length > 0
+      ? {
+          messageIds: event.messageIds
+            .filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+            .map((id) => id.trim().slice(0, 64))
+            .slice(0, 50),
+        }
       : {}),
     ...(typeof event.text === 'string'
       ? { text: event.text.trim().slice(0, 4000) }
@@ -1000,6 +1009,14 @@ export function decodeWirePayload(bytes: Uint8Array): DecodedWirePayload {
         : {}),
       ...(typeof rawJson.msgId === 'string' && rawJson.msgId.trim()
         ? { msgId: rawJson.msgId.trim().slice(0, 64) }
+        : {}),
+      ...(Array.isArray(rawJson.messageIds) && rawJson.messageIds.length > 0
+        ? {
+            messageIds: rawJson.messageIds
+              .filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+              .map((id) => id.trim().slice(0, 64))
+              .slice(0, 50),
+          }
         : {}),
       ...(typeof rawJson.text === 'string'
         ? { text: rawJson.text.trim().slice(0, 4000) }

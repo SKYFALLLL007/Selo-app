@@ -73,8 +73,10 @@ import {
 } from './lib/crypto';
 import {
   acquireSilentVideoStream,
+  DEFAULT_VIDEO_RTC_ICE_SERVERS,
   deriveSilentVideoCallKey,
   EncryptedSilentVideoRelay,
+  tuneVideoSenderParams,
 } from './lib/encryptedSilentVideo';
 import { deleteAttachmentBlob, saveAttachmentBlob } from './lib/fileStore';
 import {
@@ -347,6 +349,7 @@ export default function App() {
   const [groupComposerError, setGroupComposerError] = useState('');
   const [groupLiveState, setGroupLiveState] = useState<GroupLiveVideoState | null>(null);
   const [groupLiveLocalStream, setGroupLiveLocalStream] = useState<MediaStream | null>(null);
+  const [groupLiveRemoteStream, setGroupLiveRemoteStream] = useState<MediaStream | null>(null);
   const [chatReplyTarget, setChatReplyTarget] = useState<ReplyReference | null>(null);
   const [highlightedChatMsgId, setHighlightedChatMsgId] = useState<string | null>(null);
 
@@ -705,11 +708,31 @@ export default function App() {
   const groupLiveBroadcasterRef = useRef<GroupLiveBroadcaster | null>(null);
   const groupLiveViewerRef = useRef<GroupLiveViewer | null>(null);
   const groupLiveRemoteCanvasRef = useRef<HTMLCanvasElement | null>(null);
-  const groupLiveViewersRef = useRef<Map<string, GroupLiveViewerTarget>>(new Map());
+  const groupLiveViewersRef = useRef<
+    Map<
+      string,
+      GroupLiveViewerTarget & {
+        pc: RTCPeerConnection | null;
+        transportMode: 'p2p' | 'relay';
+        pendingIce: RTCIceCandidateInit[];
+        fallbackTimer: number | null;
+        disconnectTimer: number | null;
+      }
+    >
+  >(new Map());
+  const groupLiveViewerPcRef = useRef<RTCPeerConnection | null>(null);
+  const groupLiveViewerPendingIceRef = useRef<RTCIceCandidateInit[]>([]);
+  const groupLiveViewerFallbackTimerRef = useRef<number | null>(null);
+  const groupLiveViewerDisconnectTimerRef = useRef<number | null>(null);
+  const groupLiveViewerRelayActiveRef = useRef<boolean>(false);
   const groupLiveCameraOnRef = useRef<boolean>(true);
   const groupLiveFacingRef = useRef<'user' | 'environment'>('user');
   const groupLiveDismissedIdsRef = useRef<Set<string>>(new Set());
   const cleanupGroupLiveVideoRef = useRef<() => void>(() => {});
+  const closeGroupLiveHostPeerRef = useRef<(peerId: string) => boolean>(() => false);
+  const startGroupLiveHostPeerRef = useRef<
+    (groupId: string, callId: string, viewerContact: Contact) => Promise<void>
+  >(async () => {});
   const pendingEarlyGroupMessagesRef = useRef<
     Map<
       string,
@@ -872,6 +895,7 @@ export default function App() {
   const connectionStateRef = useRef<'disconnected' | 'connecting' | 'connected'>('disconnected');
   const lastResumeAtRef = useRef<number>(Date.now());
   const sentReadIdsRef = useRef<Set<string>>(new Set());
+  const sentGroupReadIdsRef = useRef<Set<string>>(new Set());
   const lastResyncSentAtRef = useRef<Record<string, number>>({});
   const autoResentOnResyncRef = useRef<Set<string>>(new Set());
   const lastCloudVaultSyncSigRef = useRef<string>('');
@@ -2083,7 +2107,7 @@ export default function App() {
                   if (
                     groupLiveStateRef.current?.groupId === existing.id &&
                     groupLiveStateRef.current.role === 'host' &&
-                    groupLiveViewersRef.current.delete(ev.targetPeerId)
+                    closeGroupLiveHostPeerRef.current(ev.targetPeerId)
                   ) {
                     const nextCount = groupLiveViewersRef.current.size;
                     setGroupLiveState((prev) =>
@@ -2136,7 +2160,7 @@ export default function App() {
                 if (
                   groupLiveStateRef.current?.groupId === existing.id &&
                   groupLiveStateRef.current.role === 'host' &&
-                  groupLiveViewersRef.current.delete(senderPeerId)
+                  closeGroupLiveHostPeerRef.current(senderPeerId)
                 ) {
                   const nextCount = groupLiveViewersRef.current.size;
                   setGroupLiveState((prev) =>
@@ -2301,6 +2325,7 @@ export default function App() {
                   hostName,
                   role: 'viewer',
                   status: 'incoming',
+                  transportMode: 'p2p',
                   isCameraOn: true,
                   facingMode: 'user',
                   viewerCount: 0,
@@ -2351,9 +2376,15 @@ export default function App() {
                     ) {
                       return;
                     }
+                    closeGroupLiveHostPeerRef.current(senderPeerId);
                     groupLiveViewersRef.current.set(senderPeerId, {
                       peerId: senderPeerId,
                       aesKey,
+                      pc: null,
+                      transportMode: 'p2p',
+                      pendingIce: [],
+                      fallbackTimer: null,
+                      disconnectTimer: null,
                     });
                     const nextCount = groupLiveViewersRef.current.size;
                     setGroupLiveState((prev) =>
@@ -2361,6 +2392,7 @@ export default function App() {
                         ? { ...prev, viewerCount: nextCount }
                         : prev
                     );
+                    void startGroupLiveHostPeerRef.current(existing.id, liveCallId, latestContact);
                     if (!groupLiveCameraOnRef.current) {
                       window.setTimeout(() => {
                         void fanOutGroupEventRef.current([senderPeerId], {
@@ -2385,7 +2417,7 @@ export default function App() {
                 if (!liveCallId || !liveCallId.startsWith('glive_')) return;
                 const cur = groupLiveStateRef.current;
                 if (cur && cur.role === 'host' && cur.callId === liveCallId && cur.groupId === existing.id) {
-                  if (groupLiveViewersRef.current.delete(senderPeerId)) {
+                  if (closeGroupLiveHostPeerRef.current(senderPeerId)) {
                     const nextCount = groupLiveViewersRef.current.size;
                     setGroupLiveState((prev) =>
                       prev && prev.callId === liveCallId ? { ...prev, viewerCount: nextCount } : prev
@@ -2425,6 +2457,29 @@ export default function App() {
                     prev && prev.callId === liveCallId ? { ...prev, isCameraOn: nextOn } : prev
                   );
                 }
+                return;
+              }
+
+              if (ev.action === 'messages-read') {
+                const ids = Array.isArray(ev.messageIds) ? ev.messageIds : [];
+                if (ids.length === 0) return;
+                const readSet = new Set(ids);
+                setGroupMessages((prev) => {
+                  let changed = false;
+                  const next = prev.map((m) => {
+                    if (
+                      m.groupId === existing.id &&
+                      m.direction === 'outgoing' &&
+                      readSet.has(m.id) &&
+                      m.status !== 'read'
+                    ) {
+                      changed = true;
+                      return { ...m, status: 'read' as const };
+                    }
+                    return m;
+                  });
+                  return changed ? next : prev;
+                });
                 return;
               }
               return;
@@ -3515,6 +3570,7 @@ export default function App() {
     async (params: {
       contact: Contact;
       callId: string;
+      kind?: 'vcall' | 'glive';
       signalType: Exclude<IncomingCallSignal['signalType'], 'vcall:frame'>;
       sdp?: string;
       mode?: 'relay' | 'p2p';
@@ -3544,7 +3600,7 @@ export default function App() {
           innerId: params.callId,
           iv: 'vcall1',
           ciphertext: JSON.stringify({
-            kind: 'vcall',
+            kind: params.kind ?? 'vcall',
             callId: params.callId,
             signalType: params.signalType,
             ...(params.mode ? { mode: params.mode } : {}),
@@ -3578,12 +3634,6 @@ export default function App() {
   );
 
   const fetchCallIceServers = useCallback(async (): Promise<RTCIceServer[]> => {
-    const fallbackServers: RTCIceServer[] = [
-      { urls: 'stun:stun.l.google.com:19302' },
-      { urls: 'stun:stun1.l.google.com:19302' },
-      { urls: 'stun:stun.cloudflare.com:3478' },
-      { urls: 'stun:stun.nextcloud.com:443' },
-    ];
     const now = Date.now();
     if (iceServersCacheRef.current && iceServersCacheRef.current.expiresAt > now) {
       return iceServersCacheRef.current.servers;
@@ -3606,7 +3656,7 @@ export default function App() {
     } catch {
       // Fallback cleanly to STUN pool
     }
-    return fallbackServers;
+    return DEFAULT_VIDEO_RTC_ICE_SERVERS;
   }, []);
 
 
@@ -3795,7 +3845,7 @@ export default function App() {
   );
 
   const scheduleVideoP2pFallback = useCallback(
-    (callId: string, delayMs = 1800) => {
+    (callId: string, delayMs = 3500) => {
       if (vcallFallbackTimerRef.current !== null) {
         window.clearTimeout(vcallFallbackTimerRef.current);
       }
@@ -3823,32 +3873,14 @@ export default function App() {
       closeVideoPeerConnectionSafely();
       const pc = new RTCPeerConnection({
         iceServers:
-          iceServers && iceServers.length > 0
-            ? iceServers
-            : [
-                { urls: 'stun:stun.l.google.com:19302' },
-                { urls: 'stun:stun1.l.google.com:19302' },
-                { urls: 'stun:stun.cloudflare.com:3478' },
-                { urls: 'stun:stun.nextcloud.com:443' },
-              ],
+          iceServers && iceServers.length > 0 ? iceServers : DEFAULT_VIDEO_RTC_ICE_SERVERS,
         iceCandidatePoolSize: 2,
       });
 
       const videoTracks = localStream.getVideoTracks();
       for (const track of videoTracks) {
         const sender = pc.addTrack(track, localStream);
-        try {
-          const params = sender.getParameters();
-          if (!params.encodings || params.encodings.length === 0) {
-            params.encodings = [{}];
-          }
-          params.encodings[0].maxBitrate = 950_000;
-          params.encodings[0].maxFramerate = 30;
-          (params as { degradationPreference?: string }).degradationPreference = 'maintain-framerate';
-          void sender.setParameters(params).catch(() => {});
-        } catch {
-          // Ignore sender tuning errors on older WebViews
-        }
+        tuneVideoSenderParams(sender, 1_100_000, 30);
       }
 
       const markConnected = () => {
@@ -3954,6 +3986,313 @@ export default function App() {
     [activateVideoRelayFallback, clearVideoCallTimers, closeVideoPeerConnectionSafely, sendSealedVideoSignal]
   );
 
+  const syncGroupLiveHostTransportMode = useCallback((callId: string) => {
+    const entries = Array.from(groupLiveViewersRef.current.values());
+    const anyRelay = entries.some((v) => v.transportMode === 'relay');
+    const nextMode: 'p2p' | 'relay' = anyRelay ? 'relay' : 'p2p';
+    setGroupLiveState((prev) =>
+      prev && prev.callId === callId && prev.role === 'host' && prev.transportMode !== nextMode
+        ? { ...prev, transportMode: nextMode }
+        : prev
+    );
+  }, []);
+
+  const closeGroupLiveHostPeer = useCallback((peerId: string): boolean => {
+    const entry = groupLiveViewersRef.current.get(peerId);
+    if (!entry) return false;
+    if (entry.fallbackTimer !== null) {
+      window.clearTimeout(entry.fallbackTimer);
+      entry.fallbackTimer = null;
+    }
+    if (entry.disconnectTimer !== null) {
+      window.clearTimeout(entry.disconnectTimer);
+      entry.disconnectTimer = null;
+    }
+    if (entry.pc) {
+      try {
+        entry.pc.onicecandidate = null;
+        entry.pc.onconnectionstatechange = null;
+        entry.pc.oniceconnectionstatechange = null;
+        entry.pc.close();
+      } catch {
+        // Ignore close errors
+      }
+      entry.pc = null;
+    }
+    entry.pendingIce = [];
+    groupLiveViewersRef.current.delete(peerId);
+    return true;
+  }, []);
+
+  closeGroupLiveHostPeerRef.current = closeGroupLiveHostPeer;
+
+  const cleanupGroupLiveViewerPc = useCallback(() => {
+    if (groupLiveViewerFallbackTimerRef.current !== null) {
+      window.clearTimeout(groupLiveViewerFallbackTimerRef.current);
+      groupLiveViewerFallbackTimerRef.current = null;
+    }
+    if (groupLiveViewerDisconnectTimerRef.current !== null) {
+      window.clearTimeout(groupLiveViewerDisconnectTimerRef.current);
+      groupLiveViewerDisconnectTimerRef.current = null;
+    }
+    if (groupLiveViewerPcRef.current) {
+      try {
+        groupLiveViewerPcRef.current.onicecandidate = null;
+        groupLiveViewerPcRef.current.ontrack = null;
+        groupLiveViewerPcRef.current.onconnectionstatechange = null;
+        groupLiveViewerPcRef.current.oniceconnectionstatechange = null;
+        groupLiveViewerPcRef.current.close();
+      } catch {
+        // Ignore close errors
+      }
+      groupLiveViewerPcRef.current = null;
+    }
+    groupLiveViewerPendingIceRef.current = [];
+    groupLiveViewerRelayActiveRef.current = false;
+    setGroupLiveRemoteStream(null);
+  }, []);
+
+  const fallbackGroupLiveHostViewerToRelay = useCallback(
+    (callId: string, viewerPeerId: string, notifyViewer: boolean) => {
+      const cur = groupLiveStateRef.current;
+      if (!cur || cur.role !== 'host' || cur.callId !== callId) return;
+      const entry = groupLiveViewersRef.current.get(viewerPeerId);
+      if (!entry || entry.transportMode === 'relay') return;
+
+      if (entry.fallbackTimer !== null) {
+        window.clearTimeout(entry.fallbackTimer);
+        entry.fallbackTimer = null;
+      }
+      if (entry.disconnectTimer !== null) {
+        window.clearTimeout(entry.disconnectTimer);
+        entry.disconnectTimer = null;
+      }
+      if (entry.pc) {
+        try {
+          entry.pc.onicecandidate = null;
+          entry.pc.onconnectionstatechange = null;
+          entry.pc.oniceconnectionstatechange = null;
+          entry.pc.close();
+        } catch {
+          // Ignore close errors
+        }
+        entry.pc = null;
+      }
+      entry.pendingIce = [];
+      entry.transportMode = 'relay';
+      syncGroupLiveHostTransportMode(callId);
+
+      if (notifyViewer) {
+        const contact = contactsRef.current.find((c) => c.peerId === viewerPeerId);
+        if (contact) {
+          void sendSealedVideoSignal({
+            contact,
+            callId,
+            kind: 'glive',
+            signalType: 'vcall:relay-fallback',
+          });
+        }
+      }
+    },
+    [sendSealedVideoSignal, syncGroupLiveHostTransportMode]
+  );
+
+  const fallbackGroupLiveViewerToRelay = useCallback(
+    (callId: string, notifyHost: boolean) => {
+      const cur = groupLiveStateRef.current;
+      if (!cur || cur.role !== 'viewer' || cur.callId !== callId) return;
+      if (groupLiveViewerRelayActiveRef.current) return;
+      cleanupGroupLiveViewerPc();
+      groupLiveViewerRelayActiveRef.current = true;
+      setGroupLiveState((prev) =>
+        prev && prev.callId === callId && prev.role === 'viewer'
+          ? { ...prev, transportMode: 'relay' }
+          : prev
+      );
+      if (notifyHost) {
+        const hostContact = contactsRef.current.find((c) => c.peerId === cur.hostPeerId);
+        if (hostContact) {
+          void sendSealedVideoSignal({
+            contact: hostContact,
+            callId,
+            kind: 'glive',
+            signalType: 'vcall:relay-fallback',
+          });
+        }
+      }
+    },
+    [cleanupGroupLiveViewerPc, sendSealedVideoSignal]
+  );
+
+  const startGroupLiveHostPeer = useCallback(
+    async (groupId: string, callId: string, viewerContact: Contact) => {
+      const entry = groupLiveViewersRef.current.get(viewerContact.peerId);
+      if (!entry || entry.transportMode !== 'p2p') return;
+      const cur = groupLiveStateRef.current;
+      if (!cur || cur.role !== 'host' || cur.groupId !== groupId || cur.callId !== callId) return;
+
+      const localStream = groupLiveLocalStreamRef.current;
+      const videoTrack = localStream?.getVideoTracks()[0];
+      if (!localStream || !videoTrack || typeof RTCPeerConnection === 'undefined') {
+        fallbackGroupLiveHostViewerToRelay(callId, viewerContact.peerId, true);
+        return;
+      }
+
+      const iceServers = await fetchCallIceServers();
+      const latestCur = groupLiveStateRef.current;
+      if (
+        !latestCur ||
+        latestCur.role !== 'host' ||
+        latestCur.groupId !== groupId ||
+        latestCur.callId !== callId ||
+        groupLiveViewersRef.current.get(viewerContact.peerId) !== entry ||
+        entry.transportMode !== 'p2p'
+      ) {
+        return;
+      }
+
+      const latestStream = groupLiveLocalStreamRef.current;
+      const latestTrack = latestStream?.getVideoTracks()[0];
+      if (!latestStream || !latestTrack) {
+        fallbackGroupLiveHostViewerToRelay(callId, viewerContact.peerId, true);
+        return;
+      }
+
+      const pc = new RTCPeerConnection({
+        iceServers:
+          iceServers && iceServers.length > 0 ? iceServers : DEFAULT_VIDEO_RTC_ICE_SERVERS,
+        iceCandidatePoolSize: 2,
+      });
+      entry.pc = pc;
+
+      const sender = pc.addTrack(latestTrack, latestStream);
+      tuneVideoSenderParams(sender, 950_000, 30);
+
+      const clearEntryTimers = () => {
+        if (entry.fallbackTimer !== null) {
+          window.clearTimeout(entry.fallbackTimer);
+          entry.fallbackTimer = null;
+        }
+        if (entry.disconnectTimer !== null) {
+          window.clearTimeout(entry.disconnectTimer);
+          entry.disconnectTimer = null;
+        }
+      };
+
+      const scheduleEntryDisconnect = () => {
+        if (entry.disconnectTimer !== null || entry.transportMode !== 'p2p') return;
+        entry.disconnectTimer = window.setTimeout(() => {
+          entry.disconnectTimer = null;
+          if (
+            groupLiveViewersRef.current.get(viewerContact.peerId) === entry &&
+            entry.pc === pc &&
+            entry.transportMode === 'p2p' &&
+            pc.connectionState !== 'connected' &&
+            pc.iceConnectionState !== 'connected' &&
+            pc.iceConnectionState !== 'completed'
+          ) {
+            fallbackGroupLiveHostViewerToRelay(callId, viewerContact.peerId, true);
+          }
+        }, 2000);
+      };
+
+      pc.onicecandidate = (ev) => {
+        if (
+          ev.candidate &&
+          groupLiveViewersRef.current.get(viewerContact.peerId) === entry &&
+          entry.pc === pc &&
+          entry.transportMode === 'p2p'
+        ) {
+          void sendSealedVideoSignal({
+            contact: viewerContact,
+            callId,
+            kind: 'glive',
+            signalType: 'vcall:ice',
+            candidate: {
+              candidate: ev.candidate.candidate,
+              sdpMid: ev.candidate.sdpMid,
+              sdpMLineIndex: ev.candidate.sdpMLineIndex,
+            },
+          });
+        }
+      };
+
+      pc.onconnectionstatechange = () => {
+        if (groupLiveViewersRef.current.get(viewerContact.peerId) !== entry || entry.pc !== pc) return;
+        if (
+          pc.connectionState === 'connected' ||
+          pc.iceConnectionState === 'connected' ||
+          pc.iceConnectionState === 'completed'
+        ) {
+          clearEntryTimers();
+          syncGroupLiveHostTransportMode(callId);
+        } else if (pc.connectionState === 'failed' || pc.iceConnectionState === 'failed') {
+          fallbackGroupLiveHostViewerToRelay(callId, viewerContact.peerId, true);
+        } else if (pc.connectionState === 'disconnected' || pc.iceConnectionState === 'disconnected') {
+          scheduleEntryDisconnect();
+        }
+      };
+
+      pc.oniceconnectionstatechange = () => {
+        if (groupLiveViewersRef.current.get(viewerContact.peerId) !== entry || entry.pc !== pc) return;
+        if (pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed') {
+          clearEntryTimers();
+          syncGroupLiveHostTransportMode(callId);
+        } else if (pc.iceConnectionState === 'failed') {
+          fallbackGroupLiveHostViewerToRelay(callId, viewerContact.peerId, true);
+        } else if (pc.iceConnectionState === 'disconnected') {
+          scheduleEntryDisconnect();
+        }
+      };
+
+      try {
+        const offer = await pc.createOffer({
+          offerToReceiveAudio: false,
+          offerToReceiveVideo: false,
+        });
+        if (groupLiveViewersRef.current.get(viewerContact.peerId) !== entry || entry.pc !== pc) {
+          return;
+        }
+        await pc.setLocalDescription(offer);
+        const sent = await sendSealedVideoSignal({
+          contact: viewerContact,
+          callId,
+          kind: 'glive',
+          signalType: 'vcall:offer',
+          mode: 'p2p',
+          sdp: offer.sdp,
+        });
+        if (!sent) {
+          fallbackGroupLiveHostViewerToRelay(callId, viewerContact.peerId, true);
+          return;
+        }
+        entry.fallbackTimer = window.setTimeout(() => {
+          entry.fallbackTimer = null;
+          if (
+            groupLiveViewersRef.current.get(viewerContact.peerId) === entry &&
+            entry.pc === pc &&
+            entry.transportMode === 'p2p' &&
+            pc.connectionState !== 'connected' &&
+            pc.iceConnectionState !== 'connected' &&
+            pc.iceConnectionState !== 'completed'
+          ) {
+            fallbackGroupLiveHostViewerToRelay(callId, viewerContact.peerId, true);
+          }
+        }, 3500);
+      } catch {
+        fallbackGroupLiveHostViewerToRelay(callId, viewerContact.peerId, true);
+      }
+    },
+    [
+      fallbackGroupLiveHostViewerToRelay,
+      fetchCallIceServers,
+      sendSealedVideoSignal,
+      syncGroupLiveHostTransportMode,
+    ]
+  );
+
+  startGroupLiveHostPeerRef.current = startGroupLiveHostPeer;
+
   const handleIncomingCallSignal = useCallback(
     async (sig: IncomingCallSignal) => {
       if (!sig.callId) return;
@@ -3975,6 +4314,15 @@ export default function App() {
             groupLiveStateRef.current?.callId === sig.callId &&
             groupLiveStateRef.current.role === 'viewer'
           ) {
+            if (!groupLiveViewerRelayActiveRef.current) {
+              cleanupGroupLiveViewerPc();
+              groupLiveViewerRelayActiveRef.current = true;
+              setGroupLiveState((prev) =>
+                prev && prev.callId === sig.callId && prev.role === 'viewer'
+                  ? { ...prev, transportMode: 'relay' }
+                  : prev
+              );
+            }
             groupLiveViewerRef.current?.pushEncryptedFrame(sig.frameData);
           }
           return;
@@ -4041,6 +4389,7 @@ export default function App() {
 
       let known: Contact | undefined;
       let resolvedSignalType = sig.signalType;
+      let resolvedKind: 'vcall' | 'glive' = 'vcall';
       let resolvedSdp = sig.sdp;
       let resolvedMode: 'relay' | 'p2p' | undefined;
       let resolvedCandidate = sig.candidate;
@@ -4081,10 +4430,15 @@ export default function App() {
             candidate?: IncomingCallSignal['candidate'];
             camOn?: boolean;
           };
-          if (inner.kind !== 'vcall' || !inner.callId || !inner.signalType) {
+          if (
+            (inner.kind !== 'vcall' && inner.kind !== 'glive') ||
+            !inner.callId ||
+            !inner.signalType
+          ) {
             return;
           }
           known = contactMatch;
+          resolvedKind = inner.kind;
           resolvedCallId = inner.callId;
           resolvedSignalType = inner.signalType;
           resolvedMode = inner.mode;
@@ -4100,6 +4454,254 @@ export default function App() {
       }
 
       if (!unsealedOk || !known) return;
+
+      if (resolvedKind === 'glive') {
+        if (!resolvedCallId.startsWith('glive_')) return;
+        const cur = groupLiveStateRef.current;
+        if (!cur || cur.callId !== resolvedCallId) return;
+
+        if (cur.role === 'host') {
+          const entry = groupLiveViewersRef.current.get(known.peerId);
+          if (!entry) return;
+          if (resolvedSignalType === 'vcall:answer' && resolvedSdp) {
+            const pc = entry.pc;
+            if (!pc || entry.transportMode !== 'p2p') return;
+            try {
+              await pc.setRemoteDescription({ type: 'answer', sdp: resolvedSdp });
+              const queued = entry.pendingIce;
+              entry.pendingIce = [];
+              for (const cand of queued) {
+                await pc.addIceCandidate(cand).catch(() => {});
+              }
+            } catch {
+              fallbackGroupLiveHostViewerToRelay(resolvedCallId, known.peerId, true);
+            }
+            return;
+          }
+          if (resolvedSignalType === 'vcall:ice' && resolvedCandidate) {
+            if (entry.transportMode !== 'p2p') return;
+            const pc = entry.pc;
+            if (pc && pc.remoteDescription) {
+              await pc.addIceCandidate(resolvedCandidate).catch(() => {});
+            } else {
+              entry.pendingIce.push(resolvedCandidate);
+            }
+            return;
+          }
+          if (resolvedSignalType === 'vcall:relay-fallback') {
+            fallbackGroupLiveHostViewerToRelay(resolvedCallId, known.peerId, false);
+            return;
+          }
+          return;
+        }
+
+        // Viewer path — strictly recvonly, NEVER opens camera or microphone
+        if (cur.hostPeerId !== known.peerId) return;
+
+        if (resolvedSignalType === 'vcall:relay-fallback') {
+          fallbackGroupLiveViewerToRelay(resolvedCallId, false);
+          return;
+        }
+
+        if (resolvedSignalType === 'vcall:ice' && resolvedCandidate) {
+          if (groupLiveViewerRelayActiveRef.current) return;
+          const pc = groupLiveViewerPcRef.current;
+          if (pc && pc.remoteDescription) {
+            await pc.addIceCandidate(resolvedCandidate).catch(() => {});
+          } else {
+            groupLiveViewerPendingIceRef.current.push(resolvedCandidate);
+          }
+          return;
+        }
+
+        if (resolvedSignalType === 'vcall:offer' && resolvedSdp) {
+          if (groupLiveViewerRelayActiveRef.current || typeof RTCPeerConnection === 'undefined') {
+            fallbackGroupLiveViewerToRelay(resolvedCallId, true);
+            return;
+          }
+          const queuedBefore = groupLiveViewerPendingIceRef.current.slice();
+          cleanupGroupLiveViewerPc();
+          groupLiveViewerPendingIceRef.current = queuedBefore;
+
+          const iceServers = await fetchCallIceServers();
+          const latestCur = groupLiveStateRef.current;
+          if (
+            !latestCur ||
+            latestCur.role !== 'viewer' ||
+            latestCur.callId !== resolvedCallId ||
+            latestCur.hostPeerId !== known.peerId ||
+            groupLiveViewerRelayActiveRef.current
+          ) {
+            return;
+          }
+
+          const pc = new RTCPeerConnection({
+            iceServers:
+              iceServers && iceServers.length > 0 ? iceServers : DEFAULT_VIDEO_RTC_ICE_SERVERS,
+            iceCandidatePoolSize: 2,
+          });
+          groupLiveViewerPcRef.current = pc;
+
+          const clearViewerTimers = () => {
+            if (groupLiveViewerFallbackTimerRef.current !== null) {
+              window.clearTimeout(groupLiveViewerFallbackTimerRef.current);
+              groupLiveViewerFallbackTimerRef.current = null;
+            }
+            if (groupLiveViewerDisconnectTimerRef.current !== null) {
+              window.clearTimeout(groupLiveViewerDisconnectTimerRef.current);
+              groupLiveViewerDisconnectTimerRef.current = null;
+            }
+          };
+
+          const markViewerLive = () => {
+            if (
+              groupLiveViewerRelayActiveRef.current ||
+              groupLiveStateRef.current?.callId !== resolvedCallId
+            ) {
+              return;
+            }
+            clearViewerTimers();
+            setGroupLiveState((prev) =>
+              prev && prev.callId === resolvedCallId && prev.role === 'viewer'
+                ? { ...prev, status: 'live', transportMode: 'p2p', hasRemoteFrame: true }
+                : prev
+            );
+          };
+
+          const scheduleViewerDisconnect = () => {
+            if (
+              groupLiveViewerDisconnectTimerRef.current !== null ||
+              groupLiveViewerRelayActiveRef.current
+            ) {
+              return;
+            }
+            groupLiveViewerDisconnectTimerRef.current = window.setTimeout(() => {
+              groupLiveViewerDisconnectTimerRef.current = null;
+              if (
+                groupLiveStateRef.current?.callId === resolvedCallId &&
+                groupLiveViewerPcRef.current === pc &&
+                !groupLiveViewerRelayActiveRef.current &&
+                pc.connectionState !== 'connected' &&
+                pc.iceConnectionState !== 'connected' &&
+                pc.iceConnectionState !== 'completed'
+              ) {
+                fallbackGroupLiveViewerToRelay(resolvedCallId, true);
+              }
+            }, 2000);
+          };
+
+          pc.onicecandidate = (ev) => {
+            if (
+              ev.candidate &&
+              groupLiveViewerPcRef.current === pc &&
+              !groupLiveViewerRelayActiveRef.current
+            ) {
+              void sendSealedVideoSignal({
+                contact: known,
+                callId: resolvedCallId,
+                kind: 'glive',
+                signalType: 'vcall:ice',
+                candidate: {
+                  candidate: ev.candidate.candidate,
+                  sdpMid: ev.candidate.sdpMid,
+                  sdpMLineIndex: ev.candidate.sdpMLineIndex,
+                },
+              });
+            }
+          };
+
+          pc.ontrack = (ev) => {
+            if (groupLiveViewerRelayActiveRef.current || groupLiveViewerPcRef.current !== pc) return;
+            if (ev.track.kind === 'video') {
+              const stream = new MediaStream([ev.track]);
+              setGroupLiveRemoteStream(stream);
+              ev.track.onunmute = () => {
+                if (groupLiveStateRef.current?.callId !== resolvedCallId) return;
+                markViewerLive();
+              };
+              markViewerLive();
+            }
+          };
+
+          pc.onconnectionstatechange = () => {
+            if (groupLiveViewerPcRef.current !== pc || groupLiveViewerRelayActiveRef.current) return;
+            if (
+              pc.connectionState === 'connected' ||
+              pc.iceConnectionState === 'connected' ||
+              pc.iceConnectionState === 'completed'
+            ) {
+              markViewerLive();
+            } else if (pc.connectionState === 'failed' || pc.iceConnectionState === 'failed') {
+              fallbackGroupLiveViewerToRelay(resolvedCallId, true);
+            } else if (
+              pc.connectionState === 'disconnected' ||
+              pc.iceConnectionState === 'disconnected'
+            ) {
+              scheduleViewerDisconnect();
+            }
+          };
+
+          pc.oniceconnectionstatechange = () => {
+            if (groupLiveViewerPcRef.current !== pc || groupLiveViewerRelayActiveRef.current) return;
+            if (pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed') {
+              markViewerLive();
+            } else if (pc.iceConnectionState === 'failed') {
+              fallbackGroupLiveViewerToRelay(resolvedCallId, true);
+            } else if (pc.iceConnectionState === 'disconnected') {
+              scheduleViewerDisconnect();
+            }
+          };
+
+          try {
+            await pc.setRemoteDescription({ type: 'offer', sdp: resolvedSdp });
+            for (const t of pc.getTransceivers()) {
+              try {
+                t.direction = 'recvonly';
+              } catch {
+                // Ignore direction override errors on older WebViews
+              }
+            }
+            const queued = groupLiveViewerPendingIceRef.current;
+            groupLiveViewerPendingIceRef.current = [];
+            for (const cand of queued) {
+              await pc.addIceCandidate(cand).catch(() => {});
+            }
+            const answer = await pc.createAnswer();
+            if (groupLiveViewerPcRef.current !== pc || groupLiveViewerRelayActiveRef.current) {
+              return;
+            }
+            await pc.setLocalDescription(answer);
+            const sent = await sendSealedVideoSignal({
+              contact: known,
+              callId: resolvedCallId,
+              kind: 'glive',
+              signalType: 'vcall:answer',
+              sdp: answer.sdp,
+            });
+            if (!sent) {
+              fallbackGroupLiveViewerToRelay(resolvedCallId, true);
+              return;
+            }
+            groupLiveViewerFallbackTimerRef.current = window.setTimeout(() => {
+              groupLiveViewerFallbackTimerRef.current = null;
+              if (
+                groupLiveStateRef.current?.callId === resolvedCallId &&
+                groupLiveViewerPcRef.current === pc &&
+                !groupLiveViewerRelayActiveRef.current &&
+                pc.connectionState !== 'connected' &&
+                pc.iceConnectionState !== 'connected' &&
+                pc.iceConnectionState !== 'completed'
+              ) {
+                fallbackGroupLiveViewerToRelay(resolvedCallId, true);
+              }
+            }, 3500);
+          } catch {
+            fallbackGroupLiveViewerToRelay(resolvedCallId, true);
+          }
+          return;
+        }
+        return;
+      }
 
       if (resolvedSignalType === 'vcall:offer') {
         if (!resolvedSdp && resolvedMode !== 'relay') return;
@@ -4237,7 +4839,10 @@ export default function App() {
     },
     [
       activateVideoRelayFallback,
+      cleanupGroupLiveViewerPc,
       cleanupVideoCall,
+      fallbackGroupLiveHostViewerToRelay,
+      fallbackGroupLiveViewerToRelay,
       fetchCallIceServers,
       notifyIfNeeded,
       scheduleVideoP2pFallback,
@@ -5231,6 +5836,73 @@ export default function App() {
     withPeerLock,
     updateContactRatchet,
     deliverRatchetPayload,
+  ]);
+
+  useEffect(() => {
+    if (!identity || !selectedGroupId || isAppLocked || activeView !== 'chats') return;
+    if (document.visibilityState !== 'visible') return;
+    if (connectionState !== 'connected') return;
+
+    const unreadIncoming = groupMessages.filter(
+      (m) =>
+        m.groupId === selectedGroupId &&
+        m.direction === 'incoming' &&
+        m.status === 'received' &&
+        Boolean(m.senderPeerId) &&
+        !sentGroupReadIdsRef.current.has(m.id)
+    );
+    if (unreadIncoming.length === 0) return;
+
+    const bySender = new Map<string, string[]>();
+    const allIds: string[] = [];
+    for (const m of unreadIncoming.slice(-50)) {
+      allIds.push(m.id);
+      sentGroupReadIdsRef.current.add(m.id);
+      const list = bySender.get(m.senderPeerId);
+      if (list) {
+        list.push(m.id);
+      } else {
+        bySender.set(m.senderPeerId, [m.id]);
+      }
+    }
+    if (allIds.length === 0) return;
+
+    const idSet = new Set(allIds);
+    setGroupMessages((prev) => {
+      let changed = false;
+      const next = prev.map((m) => {
+        if (idSet.has(m.id) && m.status === 'received') {
+          changed = true;
+          return { ...m, status: 'read' as const };
+        }
+        return m;
+      });
+      return changed ? next : prev;
+    });
+
+    const targetGroupId = selectedGroupId;
+    const myName = identity.displayName;
+    for (const [senderPeerId, messageIds] of bySender.entries()) {
+      void fanOutGroupEventRef
+        .current([senderPeerId], {
+          action: 'messages-read',
+          groupId: targetGroupId,
+          messageIds,
+          senderName: myName,
+          sentAt: Date.now(),
+        })
+        .catch(() => {
+          messageIds.forEach((id) => sentGroupReadIdsRef.current.delete(id));
+        });
+    }
+  }, [
+    identity,
+    selectedGroupId,
+    isAppLocked,
+    activeView,
+    groupMessages,
+    readVisibilityTick,
+    connectionState,
   ]);
 
   const activeContact = useMemo(
@@ -6482,7 +7154,12 @@ export default function App() {
           m.id === msgId
             ? {
                 ...m,
-                status: res.attempted > 0 && res.delivered === res.attempted ? 'sent' : 'partial',
+                status:
+                  m.status === 'read'
+                    ? 'read'
+                    : res.attempted > 0 && res.delivered === res.attempted
+                    ? 'sent'
+                    : 'partial',
               }
             : m
         )
@@ -6620,7 +7297,12 @@ export default function App() {
             m.id === msgId
               ? {
                   ...m,
-                  status: res.attempted > 0 && res.delivered === res.attempted ? 'sent' : 'partial',
+                  status:
+                    m.status === 'read'
+                      ? 'read'
+                      : res.attempted > 0 && res.delivered === res.attempted
+                      ? 'sent'
+                      : 'partial',
                 }
               : m
           )
@@ -6746,7 +7428,7 @@ export default function App() {
       if (
         groupLiveStateRef.current?.groupId === groupId &&
         groupLiveStateRef.current.role === 'host' &&
-        groupLiveViewersRef.current.delete(targetPeerId)
+        closeGroupLiveHostPeerRef.current(targetPeerId)
       ) {
         const nextCount = groupLiveViewersRef.current.size;
         setGroupLiveState((prev) =>
@@ -7009,13 +7691,17 @@ export default function App() {
       groupLiveLocalStreamRef.current.getTracks().forEach((t) => t.stop());
       groupLiveLocalStreamRef.current = null;
     }
+    for (const peerId of Array.from(groupLiveViewersRef.current.keys())) {
+      closeGroupLiveHostPeer(peerId);
+    }
     groupLiveViewersRef.current.clear();
+    cleanupGroupLiveViewerPc();
     groupLiveCameraOnRef.current = true;
     groupLiveFacingRef.current = 'user';
     setGroupLiveLocalStream(null);
     setGroupLiveState(null);
     groupLiveStateRef.current = null;
-  }, []);
+  }, [cleanupGroupLiveViewerPc, closeGroupLiveHostPeer]);
 
   cleanupGroupLiveVideoRef.current = cleanupGroupLiveVideo;
 
@@ -7094,7 +7780,10 @@ export default function App() {
         stream,
         isCameraOn: () => groupLiveCameraOnRef.current,
         isMirrored: () => groupLiveFacingRef.current === 'user',
-        getViewers: () => Array.from(groupLiveViewersRef.current.values()),
+        getViewers: () =>
+          Array.from(groupLiveViewersRef.current.values()).filter(
+            (v) => v.transportMode === 'relay'
+          ),
         getBufferedAmount: () => getRelayBufferedAmountRef.current(),
         onSendEncryptedFrame: (viewerPeerId, frameData) => {
           const cur = groupLiveStateRef.current;
@@ -7121,6 +7810,7 @@ export default function App() {
         hostName: myId.displayName,
         role: 'host',
         status: 'live',
+        transportMode: 'p2p',
         isCameraOn: true,
         facingMode: 'user',
         viewerCount: 0,
@@ -7184,6 +7874,7 @@ export default function App() {
       if (groupLiveViewerRef.current) {
         groupLiveViewerRef.current.stop();
       }
+      cleanupGroupLiveViewerPc();
       const callId = live.callId;
       const viewer = new GroupLiveViewer({
         callId,
@@ -7191,7 +7882,7 @@ export default function App() {
         onFirstRemoteFrame: () => {
           setGroupLiveState((prev) =>
             prev && prev.callId === callId
-              ? { ...prev, status: 'live', hasRemoteFrame: true }
+              ? { ...prev, status: 'live', transportMode: 'relay', hasRemoteFrame: true }
               : prev
           );
         },
@@ -7200,8 +7891,23 @@ export default function App() {
       groupLiveViewerRef.current = viewer;
 
       setGroupLiveState((prev) =>
-        prev && prev.callId === callId ? { ...prev, status: 'connecting' } : prev
+        prev && prev.callId === callId
+          ? { ...prev, status: 'connecting', transportMode: 'p2p' }
+          : prev
       );
+
+      // Safety fallback if the host runs an older APK that only sends relay frames
+      groupLiveViewerFallbackTimerRef.current = window.setTimeout(() => {
+        groupLiveViewerFallbackTimerRef.current = null;
+        if (
+          groupLiveStateRef.current?.callId === callId &&
+          groupLiveStateRef.current.role === 'viewer' &&
+          !groupLiveViewerPcRef.current &&
+          !groupLiveViewerRelayActiveRef.current
+        ) {
+          fallbackGroupLiveViewerToRelay(callId, false);
+        }
+      }, 5500);
 
       await fanOutGroupEvent([live.hostPeerId], {
         action: 'live-join',
@@ -7211,7 +7917,7 @@ export default function App() {
         sentAt: Date.now(),
       });
     },
-    [cleanupGroupLiveVideo, fanOutGroupEvent]
+    [cleanupGroupLiveVideo, cleanupGroupLiveViewerPc, fallbackGroupLiveViewerToRelay, fanOutGroupEvent]
   );
 
   const handleDismissOrEndGroupLiveVideo = useCallback(
@@ -7306,6 +8012,16 @@ export default function App() {
     groupLiveFacingRef.current = nextFacing;
     groupLiveLocalStreamRef.current = nextStream;
     groupLiveBroadcasterRef.current?.replaceStream(nextStream);
+    const nextVideoTrack = nextStream.getVideoTracks()[0];
+    if (nextVideoTrack) {
+      for (const entry of groupLiveViewersRef.current.values()) {
+        if (!entry.pc) continue;
+        const sender = entry.pc.getSenders().find((s) => s.track?.kind === 'video');
+        if (sender) {
+          void sender.replaceTrack(nextVideoTrack).catch(() => {});
+        }
+      }
+    }
     setGroupLiveLocalStream(nextStream);
     setGroupLiveState((prev) =>
       prev && prev.callId === live.callId ? { ...prev, facingMode: nextFacing } : prev
@@ -8319,7 +9035,7 @@ export default function App() {
       isCameraOn: true,
       isRemoteCameraOn: true,
       facingMode: 'user',
-      transportMode: 'relay',
+      transportMode: 'p2p',
       hasRemoteFrame: false,
     });
 
@@ -8331,24 +9047,13 @@ export default function App() {
         return;
       }
 
-      const [stream, aesKey, ok] = await Promise.all([
+      const [stream, aesKey, iceServers] = await Promise.all([
         acquireSilentVideoStream('user'),
         deriveSilentVideoCallKey(effIdentity.privateKeyJwk, targetContact.publicKeyJwk, callId),
-        sendSealedVideoSignal({
-          contact: targetContact,
-          callId,
-          signalType: 'vcall:offer',
-          mode: 'relay',
-        }),
+        fetchCallIceServers(),
       ]);
       if (activeVideoCallRef.current?.callId !== callId) {
         stream.getTracks().forEach((t) => t.stop());
-        return;
-      }
-      if (!ok) {
-        stream.getTracks().forEach((t) => t.stop());
-        cleanupVideoCall();
-        setComposerError('Não foi possível iniciar a chamada de vídeo. Verifique a conexão.');
         return;
       }
 
@@ -8358,6 +9063,27 @@ export default function App() {
       vcallCameraOnRef.current = true;
       vcallFacingRef.current = 'user';
       setLocalVideoStreamState(stream);
+
+      const pc = createSilentVideoPeerConnection(callId, targetContact, stream, iceServers);
+      const offer = await pc.createOffer({
+        offerToReceiveAudio: false,
+        offerToReceiveVideo: true,
+      });
+      if (activeVideoCallRef.current?.callId !== callId || vcallPcRef.current !== pc) {
+        return;
+      }
+      await pc.setLocalDescription(offer);
+      const ok = await sendSealedVideoSignal({
+        contact: targetContact,
+        callId,
+        signalType: 'vcall:offer',
+        mode: 'p2p',
+        sdp: offer.sdp,
+      });
+      if (!ok && activeVideoCallRef.current?.callId === callId) {
+        cleanupVideoCall();
+        setComposerError('Não foi possível iniciar a chamada de vídeo. Verifique a conexão.');
+      }
     } catch {
       cleanupVideoCall();
       setComposerError('Permita o acesso à câmera para iniciar a chamada de vídeo sem áudio.');
@@ -8382,10 +9108,11 @@ export default function App() {
     setComposerError('');
 
     const callId = active.callId;
+    const remoteOfferSdp = active.remoteOfferSdp;
     active.status = 'connecting';
     setVideoCallState((prev) =>
       prev && prev.callId === callId
-        ? { ...prev, status: 'connecting', transportMode: 'relay' }
+        ? { ...prev, status: 'connecting', transportMode: remoteOfferSdp ? 'p2p' : 'relay' }
         : prev
     );
 
@@ -8406,16 +9133,37 @@ export default function App() {
           ? deriveSilentVideoCallKey(effIdentity.privateKeyJwk, contact.publicKeyJwk, callId)
           : Promise.reject(new Error('Identidade indisponível.'));
 
-      // Notify caller immediately while opening camera & ensuring AES key in parallel
-      void sendSealedVideoSignal({
-        contact,
-        callId,
-        signalType: 'vcall:relay-fallback',
-      });
+      // Compatibility path: older peer sent mode: 'relay' without an SDP offer
+      if (!remoteOfferSdp) {
+        void sendSealedVideoSignal({
+          contact,
+          callId,
+          signalType: 'vcall:relay-fallback',
+        });
 
-      const [stream, aesKey] = await Promise.all([
+        const [stream, aesKey] = await Promise.all([
+          acquireSilentVideoStream('user'),
+          keyPromise,
+        ]);
+        if (activeVideoCallRef.current?.callId !== callId) {
+          stream.getTracks().forEach((t) => t.stop());
+          return;
+        }
+
+        vcallRelayKeyRef.current = { callId, key: aesKey };
+        vcallLocalStreamRef.current = stream;
+        vcallCameraOnRef.current = true;
+        vcallFacingRef.current = 'user';
+        setLocalVideoStreamState(stream);
+
+        await activateVideoRelayFallback(callId, false);
+        return;
+      }
+
+      const [stream, aesKey, iceServers] = await Promise.all([
         acquireSilentVideoStream('user'),
         keyPromise,
+        fetchCallIceServers(),
       ]);
       if (activeVideoCallRef.current?.callId !== callId) {
         stream.getTracks().forEach((t) => t.stop());
@@ -8428,8 +9176,33 @@ export default function App() {
       vcallFacingRef.current = 'user';
       setLocalVideoStreamState(stream);
 
-      // Activate E2EE live silent video relay immediately — zero STUN/ICE delay
-      await activateVideoRelayFallback(callId, false);
+      const pc = createSilentVideoPeerConnection(callId, contact, stream, iceServers);
+      try {
+        await pc.setRemoteDescription({ type: 'offer', sdp: remoteOfferSdp });
+        const queued = vcallPendingIceRef.current;
+        vcallPendingIceRef.current = [];
+        for (const candidate of queued) {
+          await pc.addIceCandidate(candidate).catch(() => {});
+        }
+        const answer = await pc.createAnswer();
+        if (activeVideoCallRef.current?.callId !== callId || vcallPcRef.current !== pc) {
+          return;
+        }
+        await pc.setLocalDescription(answer);
+        const sent = await sendSealedVideoSignal({
+          contact,
+          callId,
+          signalType: 'vcall:answer',
+          sdp: answer.sdp,
+        });
+        if (!sent) {
+          await activateVideoRelayFallback(callId, true);
+          return;
+        }
+        scheduleVideoP2pFallback(callId, 3500);
+      } catch {
+        await activateVideoRelayFallback(callId, true);
+      }
     } catch {
       cleanupVideoCall();
       setComposerError('Não foi possível abrir a câmera para atender o vídeo.');
@@ -10396,6 +11169,7 @@ export default function App() {
               onToggleMute={handleToggleGroupMute}
               liveVideo={groupLiveState}
               liveLocalStream={groupLiveLocalStream}
+              liveRemoteStream={groupLiveRemoteStream}
               onLiveRemoteCanvasRef={handleGroupLiveRemoteCanvasRef}
               onStartLiveVideo={handleStartGroupLiveVideo}
               onAcceptLiveVideo={handleAcceptGroupLiveVideo}
