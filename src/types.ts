@@ -76,6 +76,7 @@ export interface Contact {
   keyChangeBlocked?: boolean;
   pendingNewKeyFingerprint?: string;
   avatarDataUrl?: string;
+  muted?: boolean;
 }
 
 export type MessageTransport = 'local-network' | 'offline-packet';
@@ -174,7 +175,47 @@ export type ControlSyncEvent =
       action: 'typing';
       isTyping: boolean;
       sentAt: number;
+    }
+  | {
+      action: 'flash-post';
+      flashId: string;
+      mediaType: 'image' | 'video';
+      mimeType: string;
+      filePointer: GroupFilePointer;
+      createdAt: number;
+      expiresAt: number;
+      sentAt: number;
+    }
+  | {
+      action: 'flash-delete';
+      flashId: string;
+      sentAt: number;
+    }
+  | {
+      action: 'flash-viewed';
+      flashId: string;
+      sentAt: number;
+    }
+  | {
+      action: 'delete-message';
+      messageId: string;
+      sentAt: number;
     };
+
+export interface FlashItem {
+  id: string;
+  ownerPeerId: string;
+  ownerName: string;
+  mediaType: 'image' | 'video';
+  mimeType: string;
+  filePointer: GroupFilePointer;
+  createdAt: number;
+  expiresAt: number;
+  viewed?: boolean;
+  viewReceiptSent?: boolean;
+  /** Anonymous truncated SHA-256 hashes of (flashId + viewerPeerId) for deduplicated count only. Never stores identities. */
+  viewerHashes?: string[];
+}
 
 export type CallSignalKind =
   | 'vcall:offer'
@@ -340,6 +381,7 @@ export type GroupSyncAction =
   | 'message'
   | 'file'
   | 'messages-read'
+  | 'delete-message'
   | 'add-member'
   | 'remove-member'
   | 'leave'

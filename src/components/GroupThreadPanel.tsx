@@ -73,6 +73,7 @@ interface GroupThreadPanelProps {
     isVideoNote?: boolean
   ) => Promise<boolean>;
   onConsumeViewOnce: (groupId: string, messageId: string) => void;
+  onDeleteMessage?: (groupId: string, messageId: string) => void;
   onAddMembers: (groupId: string, peerIds: string[]) => Promise<void>;
   onRemoveMember: (groupId: string, targetPeerId: string) => Promise<void>;
   onRenameGroup: (groupId: string, newName: string) => Promise<void>;
@@ -123,6 +124,7 @@ export const GroupThreadPanel: React.FC<GroupThreadPanelProps> = ({
   onSendMessage,
   onSendFile,
   onConsumeViewOnce,
+  onDeleteMessage,
   onAddMembers,
   onRemoveMember,
   onRenameGroup,
@@ -152,6 +154,7 @@ export const GroupThreadPanel: React.FC<GroupThreadPanelProps> = ({
   const [newMessagesBelowCount, setNewMessagesBelowCount] = useState(0);
   const [replyTarget, setReplyTarget] = useState<ReplyReference | null>(null);
   const [highlightedMsgId, setHighlightedMsgId] = useState<string | null>(null);
+  const [confirmDeleteMsgId, setConfirmDeleteMsgId] = useState<string | null>(null);
 
   const [showGroupMenu, setShowGroupMenu] = useState(false);
   const [showInfo, setShowInfo] = useState(false);
@@ -464,6 +467,16 @@ export const GroupThreadPanel: React.FC<GroupThreadPanelProps> = ({
     setDraftText('');
     setKeyboardCursorPos(0);
     setReplyTarget(null);
+    if (liveVideo && liveVideo.status !== 'incoming') {
+      setShowInAppKeyboard(false);
+      composerTextareaRef.current?.blur();
+      if (
+        document.activeElement instanceof HTMLInputElement ||
+        document.activeElement instanceof HTMLTextAreaElement
+      ) {
+        document.activeElement.blur();
+      }
+    }
     shouldAutoScrollRef.current = true;
     setIsThreadScrolledUp(false);
     setNewMessagesBelowCount(0);
@@ -1097,18 +1110,55 @@ export const GroupThreadPanel: React.FC<GroupThreadPanelProps> = ({
                             <Check className="w-3 h-3 text-slate-400 dark:text-slate-500 shrink-0" />
                           )}
                         </span>
-                        <span aria-hidden="true">·</span>
-                        <span>
-                          {msg.status === 'read'
-                            ? 'Visualizada'
-                            : msg.status === 'sent'
-                            ? 'Entregue'
-                            : msg.status === 'received'
-                            ? 'Recebida'
-                            : msg.status === 'partial'
-                            ? 'Entrega parcial'
-                            : 'Enviando...'}
-                        </span>
+                        {isOutgoing && onDeleteMessage ? (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            {confirmDeleteMsgId === msg.id ? (
+                              <span className="inline-flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setConfirmDeleteMsgId(null);
+                                    onDeleteMessage(group.id, msg.id);
+                                  }}
+                                  className="text-[11px] font-semibold text-red-600 dark:text-red-400 hover:underline cursor-pointer"
+                                >
+                                  Confirmar
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteMsgId(null)}
+                                  className="text-[11px] text-slate-400 hover:text-slate-600 dark:hover:text-slate-300 cursor-pointer"
+                                >
+                                  Cancelar
+                                </button>
+                              </span>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteMsgId(msg.id)}
+                                className="inline-flex items-center gap-0.5 text-[11px] font-medium text-slate-500 hover:text-red-600 dark:text-slate-400 dark:hover:text-red-400 transition-colors cursor-pointer"
+                                title="Apagar mensagem para todos"
+                                aria-label="Apagar mensagem para todos"
+                              >
+                                <span>Apagar</span>
+                              </button>
+                            )}
+                          </>
+                        ) : msg.status !== 'read' ? (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span>
+                              {msg.status === 'sent'
+                                ? 'Entregue'
+                                : msg.status === 'received'
+                                ? 'Recebida'
+                                : msg.status === 'partial'
+                                ? 'Entrega parcial'
+                                : 'Enviando...'}
+                            </span>
+                          </>
+                        ) : null}
                       </div>
                       <button
                         type="button"

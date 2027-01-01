@@ -21,6 +21,9 @@ interface GroupLiveVideoPanelProps {
   onSwitchCamera: () => void;
 }
 
+const TRANSPARENT_VIDEO_POSTER =
+  'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+
 function formatDuration(totalSeconds: number): string {
   const safe = Math.max(0, Math.floor(totalSeconds));
   const mins = Math.floor(safe / 60);
@@ -46,13 +49,15 @@ export const GroupLiveVideoPanel: React.FC<GroupLiveVideoPanelProps> = ({
   const bgRemoteCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const [fitContain, setFitContain] = useState(false);
   const [elapsedSec, setElapsedSec] = useState(0);
+  const [remoteVideoReady, setRemoteVideoReady] = useState(false);
 
   const isHost = liveVideo.role === 'host';
   const transportMode = liveVideo.transportMode ?? 'p2p';
   const showingP2pVideo = !isHost && transportMode === 'p2p' && Boolean(remoteStream);
   const showingRelayVideo = !isHost && transportMode === 'relay';
   const hasRemoteVisual =
-    liveVideo.isCameraOn && (showingP2pVideo || (showingRelayVideo && liveVideo.hasRemoteFrame));
+    liveVideo.isCameraOn &&
+    ((showingP2pVideo && remoteVideoReady) || (showingRelayVideo && liveVideo.hasRemoteFrame));
 
   const setRemoteCanvasRefs = (node: HTMLCanvasElement | null) => {
     remoteCanvasNodeRef.current = node;
@@ -93,12 +98,19 @@ export const GroupLiveVideoPanel: React.FC<GroupLiveVideoPanelProps> = ({
   }, [isHost, localStream, liveVideo.isCameraOn, fitContain]);
 
   useEffect(() => {
+    setRemoteVideoReady(false);
+  }, [remoteStream]);
+
+  useEffect(() => {
     if (isHost) return;
     const el = remoteVideoRef.current;
     if (el) {
       if (showingP2pVideo && remoteStream) {
         if (el.srcObject !== remoteStream) {
           el.srcObject = remoteStream;
+        }
+        if (el.readyState >= 2 && el.videoWidth > 0) {
+          setRemoteVideoReady(true);
         }
         void el.play().catch(() => {});
       } else if (el.srcObject) {
@@ -209,6 +221,10 @@ export const GroupLiveVideoPanel: React.FC<GroupLiveVideoPanelProps> = ({
               autoPlay
               muted
               playsInline
+              controls={false}
+              disablePictureInPicture
+              disableRemotePlayback
+              poster={TRANSPARENT_VIDEO_POSTER}
               aria-hidden="true"
               className={`absolute inset-0 w-full h-full object-cover scale-110 blur-2xl opacity-75 pointer-events-none ${
                 liveVideo.facingMode === 'user' ? '-scale-x-100' : ''
@@ -220,6 +236,10 @@ export const GroupLiveVideoPanel: React.FC<GroupLiveVideoPanelProps> = ({
             autoPlay
             muted
             playsInline
+            controls={false}
+            disablePictureInPicture
+            disableRemotePlayback
+            poster={TRANSPARENT_VIDEO_POSTER}
             className={`relative z-[1] w-full h-full ${fitContain ? 'object-contain bg-transparent' : 'object-cover bg-black'} ${
               liveVideo.facingMode === 'user' ? '-scale-x-100' : ''
             } ${liveVideo.isCameraOn && localStream ? 'block' : 'hidden'}`}
@@ -233,12 +253,16 @@ export const GroupLiveVideoPanel: React.FC<GroupLiveVideoPanelProps> = ({
         </>
       ) : (
         <>
-          {fitContain && showingP2pVideo && liveVideo.isCameraOn && (
+          {fitContain && showingP2pVideo && remoteVideoReady && liveVideo.isCameraOn && (
             <video
               ref={bgRemoteVideoRef}
               autoPlay
               muted
               playsInline
+              controls={false}
+              disablePictureInPicture
+              disableRemotePlayback
+              poster={TRANSPARENT_VIDEO_POSTER}
               aria-hidden="true"
               className="absolute inset-0 w-full h-full object-cover scale-110 blur-2xl opacity-75 pointer-events-none"
             />
@@ -255,8 +279,21 @@ export const GroupLiveVideoPanel: React.FC<GroupLiveVideoPanelProps> = ({
             autoPlay
             muted
             playsInline
-            className={`relative z-[1] w-full h-full ${fitContain ? 'object-contain bg-transparent' : 'object-cover bg-black'} ${
-              showingP2pVideo && liveVideo.isCameraOn ? 'block' : 'hidden'
+            controls={false}
+            disablePictureInPicture
+            disableRemotePlayback
+            poster={TRANSPARENT_VIDEO_POSTER}
+            onLoadedData={() => {
+              if ((remoteVideoRef.current?.videoWidth ?? 0) > 0) setRemoteVideoReady(true);
+            }}
+            onPlaying={() => setRemoteVideoReady(true)}
+            onResize={() => {
+              if ((remoteVideoRef.current?.videoWidth ?? 0) > 0) setRemoteVideoReady(true);
+            }}
+            className={`absolute inset-0 z-[1] w-full h-full ${fitContain ? 'object-contain bg-transparent' : 'object-cover bg-black'} ${
+              showingP2pVideo && remoteVideoReady && liveVideo.isCameraOn
+                ? 'opacity-100'
+                : 'opacity-0 pointer-events-none'
             }`}
           />
           <canvas
@@ -266,7 +303,7 @@ export const GroupLiveVideoPanel: React.FC<GroupLiveVideoPanelProps> = ({
             }`}
           />
           {!hasRemoteVisual && (
-            <div className="absolute inset-0 flex flex-col items-center justify-center bg-slate-950 text-slate-300 gap-2 px-4 text-center">
+            <div className="absolute inset-0 z-[2] flex flex-col items-center justify-center bg-slate-950 text-slate-300 gap-2 px-4 text-center">
               {!liveVideo.isCameraOn ? (
                 <>
                   <VideoOff className="w-8 h-8 text-amber-400" />

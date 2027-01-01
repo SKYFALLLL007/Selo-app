@@ -36,6 +36,9 @@ interface SilentVideoCallPanelProps {
   compactIncoming?: boolean;
 }
 
+const TRANSPARENT_VIDEO_POSTER =
+  'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+
 function formatCallDuration(totalSeconds: number): string {
   const safe = Math.max(0, Math.floor(totalSeconds));
   const mins = Math.floor(safe / 60);
@@ -67,6 +70,7 @@ export const SilentVideoCallPanel: React.FC<SilentVideoCallPanelProps> = ({
   const remoteCanvasNodeRef = useRef<HTMLCanvasElement | null>(null);
   const bgRemoteCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const [fitContain, setFitContain] = useState(false);
+  const [remoteVideoReady, setRemoteVideoReady] = useState(false);
 
   const setRemoteCanvasRefs = (node: HTMLCanvasElement | null) => {
     remoteCanvasNodeRef.current = node;
@@ -85,11 +89,18 @@ export const SilentVideoCallPanel: React.FC<SilentVideoCallPanelProps> = ({
   }, [localStream, status, isCameraOn]);
 
   useEffect(() => {
+    setRemoteVideoReady(false);
+  }, [remoteStream]);
+
+  useEffect(() => {
     const el = remoteVideoRef.current;
     if (el) {
       if (transportMode === 'p2p' && remoteStream) {
         if (el.srcObject !== remoteStream) {
           el.srcObject = remoteStream;
+        }
+        if (el.readyState >= 2 && el.videoWidth > 0) {
+          setRemoteVideoReady(true);
         }
         void el.play().catch(() => {});
       } else if (el.srcObject) {
@@ -192,7 +203,7 @@ export const SilentVideoCallPanel: React.FC<SilentVideoCallPanelProps> = ({
   const showingRelayVideo = transportMode === 'relay';
   const showingP2pVideo = transportMode === 'p2p' && Boolean(remoteStream);
   const hasRemoteVisual =
-    isLive && isRemoteCameraOn && (showingRelayVideo ? hasRemoteFrame : showingP2pVideo);
+    isRemoteCameraOn && (showingRelayVideo ? isLive && hasRemoteFrame : showingP2pVideo && remoteVideoReady);
 
   return (
     <section
@@ -201,12 +212,16 @@ export const SilentVideoCallPanel: React.FC<SilentVideoCallPanelProps> = ({
       className="relative shrink-0 w-full h-[38dvh] min-h-[168px] max-h-[360px] sm:h-[44dvh] sm:max-h-[430px] bg-slate-950 border-b-2 border-teal-500/40 overflow-hidden select-none"
     >
       {/* Blurred ambient live backdrop when zoomed out so no black bars remain */}
-      {fitContain && showingP2pVideo && isRemoteCameraOn && (
+      {fitContain && showingP2pVideo && remoteVideoReady && isRemoteCameraOn && (
         <video
           ref={bgRemoteVideoRef}
           autoPlay
           muted
           playsInline
+          controls={false}
+          disablePictureInPicture
+          disableRemotePlayback
+          poster={TRANSPARENT_VIDEO_POSTER}
           aria-hidden="true"
           className="absolute inset-0 w-full h-full object-cover scale-110 blur-2xl opacity-75 pointer-events-none"
         />
@@ -219,14 +234,27 @@ export const SilentVideoCallPanel: React.FC<SilentVideoCallPanelProps> = ({
         />
       )}
 
-      {/* Remote video (P2P WebRTC stream) */}
+      {/* Remote video (P2P WebRTC stream) — kept mounted so hardware decoder renders first frame immediately */}
       <video
         ref={remoteVideoRef}
         autoPlay
         muted
         playsInline
-        className={`relative z-[1] w-full h-full ${fitContain ? 'object-contain bg-transparent' : 'object-cover bg-black'} ${
-          showingP2pVideo && isRemoteCameraOn ? 'block' : 'hidden'
+        controls={false}
+        disablePictureInPicture
+        disableRemotePlayback
+        poster={TRANSPARENT_VIDEO_POSTER}
+        onLoadedData={() => {
+          if ((remoteVideoRef.current?.videoWidth ?? 0) > 0) setRemoteVideoReady(true);
+        }}
+        onPlaying={() => setRemoteVideoReady(true)}
+        onResize={() => {
+          if ((remoteVideoRef.current?.videoWidth ?? 0) > 0) setRemoteVideoReady(true);
+        }}
+        className={`absolute inset-0 z-[1] w-full h-full ${fitContain ? 'object-contain bg-transparent' : 'object-cover bg-black'} ${
+          showingP2pVideo && remoteVideoReady && isRemoteCameraOn
+            ? 'opacity-100'
+            : 'opacity-0 pointer-events-none'
         }`}
       />
 
@@ -240,7 +268,7 @@ export const SilentVideoCallPanel: React.FC<SilentVideoCallPanelProps> = ({
 
       {/* Placeholder while waiting/connecting or when peer paused camera */}
       {!hasRemoteVisual && (
-        <div className="absolute inset-0 flex flex-col items-center justify-center gap-2.5 bg-slate-950 text-center px-6">
+        <div className="absolute inset-0 z-[2] flex flex-col items-center justify-center gap-2.5 bg-slate-950 text-center px-6">
           <div
             className={`h-14 w-14 rounded-full flex items-center justify-center border ${
               isLive && !isRemoteCameraOn
@@ -315,6 +343,10 @@ export const SilentVideoCallPanel: React.FC<SilentVideoCallPanelProps> = ({
                 autoPlay
                 muted
                 playsInline
+                controls={false}
+                disablePictureInPicture
+                disableRemotePlayback
+                poster={TRANSPARENT_VIDEO_POSTER}
                 className={`w-full h-full object-cover ${
                   facingMode === 'user' ? '-scale-x-100' : ''
                 }`}

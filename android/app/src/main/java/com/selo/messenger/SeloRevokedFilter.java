@@ -42,6 +42,7 @@ import org.json.JSONObject;
 public final class SeloRevokedFilter {
     private static final String KEY_REVOKED_IDS_ENC = "revoked_filter_ids_enc";
     private static final String KEY_MUTED_GROUP_TAGS_ENC = "muted_group_tags_enc";
+    private static final String KEY_MUTED_DIRECT_IDS_ENC = "muted_direct_ids_enc";
     private static final String KEY_IDENTITIES_ENC = "revoked_filter_identities_enc";
 
     private static final int PQ_SECRET_KEY_BYTES = 2400;
@@ -136,8 +137,9 @@ public final class SeloRevokedFilter {
 
             JSONArray revokedArr = new JSONArray(cleanRevoked);
             JSONArray mutedArr = new JSONArray(cleanMuted);
-            if (revokedArr.length() == 0 && mutedArr.length() == 0) {
-                // No revoked contacts or muted groups: keep zero private keys cached locally.
+            boolean hasMutedDirect = !loadMutedDirectPeerIds(ctx).isEmpty();
+            if (revokedArr.length() == 0 && mutedArr.length() == 0 && !hasMutedDirect) {
+                // No revoked contacts or muted chats/groups: keep zero private keys cached locally.
                 clear(ctx);
                 return;
             }
@@ -165,6 +167,35 @@ public final class SeloRevokedFilter {
         }
     }
 
+    public static void syncMutedDirectPeerIds(Context ctx, String mutedDirectIdsJson) {
+        if (ctx == null) return;
+        try {
+            SharedPreferences prefs = ctx.getSharedPreferences(
+                SeloNotificationHelper.PREFS_NAME,
+                Context.MODE_PRIVATE
+            );
+            String clean = (mutedDirectIdsJson == null || mutedDirectIdsJson.trim().isEmpty())
+                ? "[]"
+                : mutedDirectIdsJson.trim();
+            JSONArray arr = new JSONArray(clean);
+            if (arr.length() == 0) {
+                prefs.edit().remove(KEY_MUTED_DIRECT_IDS_ENC).apply();
+                return;
+            }
+            if (!SeloSecureStorage.isAvailable()) {
+                prefs.edit().remove(KEY_MUTED_DIRECT_IDS_ENC).apply();
+                return;
+            }
+            String enc = SeloSecureStorage.encrypt(clean);
+            if (enc.isEmpty()) {
+                prefs.edit().remove(KEY_MUTED_DIRECT_IDS_ENC).apply();
+                return;
+            }
+            prefs.edit().putString(KEY_MUTED_DIRECT_IDS_ENC, enc).apply();
+        } catch (Throwable ignored) {
+        }
+    }
+
     public static void clear(Context ctx) {
         if (ctx == null) return;
         try {
@@ -175,6 +206,7 @@ public final class SeloRevokedFilter {
             prefs.edit()
                 .remove(KEY_REVOKED_IDS_ENC)
                 .remove(KEY_MUTED_GROUP_TAGS_ENC)
+                .remove(KEY_MUTED_DIRECT_IDS_ENC)
                 .remove(KEY_IDENTITIES_ENC)
                 .apply();
         } catch (Throwable ignored) {
@@ -187,6 +219,10 @@ public final class SeloRevokedFilter {
 
     public static Set<String> loadMutedGroupTags(Context ctx) {
         return loadEncryptedStringSet(ctx, KEY_MUTED_GROUP_TAGS_ENC);
+    }
+
+    public static Set<String> loadMutedDirectPeerIds(Context ctx) {
+        return loadEncryptedStringSet(ctx, KEY_MUTED_DIRECT_IDS_ENC);
     }
 
     private static Set<String> loadEncryptedStringSet(Context ctx, String prefKey) {
@@ -291,7 +327,8 @@ public final class SeloRevokedFilter {
         }
         Set<String> revokedSet = loadRevokedPeerIds(ctx);
         Set<String> mutedGroupTags = loadMutedGroupTags(ctx);
-        if (revokedSet.isEmpty() && mutedGroupTags.isEmpty()) {
+        Set<String> mutedDirectSet = loadMutedDirectPeerIds(ctx);
+        if (revokedSet.isEmpty() && mutedGroupTags.isEmpty() && mutedDirectSet.isEmpty()) {
             // Fast path: nothing revoked or muted, let normal notification flow run untouched.
             return FilterResult.incomplete();
         }
@@ -317,7 +354,7 @@ public final class SeloRevokedFilter {
                 if (fromPeerId.isEmpty()) {
                     return FilterResult.incomplete();
                 }
-                if (!revokedSet.contains(fromPeerId)) {
+                if (!revokedSet.contains(fromPeerId) && !mutedDirectSet.contains(fromPeerId)) {
                     allowedCount++;
                     if (ts > allowedLatestTs) allowedLatestTs = ts;
                 }
@@ -344,7 +381,8 @@ public final class SeloRevokedFilter {
                 }
                 boolean isRevokedSender = revokedSet.contains(meta.senderPeerId);
                 boolean isMutedGroup = !meta.groupTag.isEmpty() && mutedGroupTags.contains(meta.groupTag);
-                if (!isRevokedSender && !isMutedGroup) {
+                boolean isMutedDirect = meta.groupTag.isEmpty() && mutedDirectSet.contains(meta.senderPeerId);
+                if (!isRevokedSender && !isMutedGroup && !isMutedDirect) {
                     allowedCount++;
                     if (ts > allowedLatestTs) allowedLatestTs = ts;
                 }

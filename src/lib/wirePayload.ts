@@ -3,6 +3,7 @@ import {
   type ControlSyncEvent,
   type GameSyncAction,
   type GameSyncEvent,
+  type GroupFilePointer,
   type GroupMember,
   type GroupSyncAction,
   type GroupSyncEvent,
@@ -43,6 +44,41 @@ export function isPreviewableImageMime(mimeType: string): boolean {
 
 const SAFE_AVATAR_DATA_URL_RE = /^data:image\/(jpeg|webp|png);base64,[A-Za-z0-9+/=]+$/i;
 export const MAX_AVATAR_DATA_URL_LENGTH = 45_000;
+
+const FLASH_HEX_64_RE = /^[a-f0-9]{64}$/;
+const FLASH_BASE64_RE = /^[A-Za-z0-9+/=]{12,128}$/;
+const FLASH_ALLOWED_MEDIA_MIME_RE = /^(image\/(jpeg|jpg|png|webp|gif)|video\/(mp4|webm|quicktime|ogg|3gpp))$/i;
+
+function sanitizeFlashPointer(raw: unknown): GroupFilePointer | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const p = raw as Record<string, unknown>;
+  if (
+    typeof p.id !== 'string' ||
+    !FLASH_HEX_64_RE.test(p.id) ||
+    typeof p.sha256 !== 'string' ||
+    !FLASH_HEX_64_RE.test(p.sha256) ||
+    typeof p.deleteToken !== 'string' ||
+    !FLASH_HEX_64_RE.test(p.deleteToken) ||
+    typeof p.keyB64 !== 'string' ||
+    !FLASH_BASE64_RE.test(p.keyB64) ||
+    typeof p.ivB64 !== 'string' ||
+    !FLASH_BASE64_RE.test(p.ivB64) ||
+    typeof p.cipherSize !== 'number' ||
+    !Number.isFinite(p.cipherSize) ||
+    p.cipherSize <= 0 ||
+    p.cipherSize > 25 * 1024 * 1024
+  ) {
+    return null;
+  }
+  return {
+    id: p.id,
+    keyB64: p.keyB64,
+    ivB64: p.ivB64,
+    sha256: p.sha256,
+    deleteToken: p.deleteToken,
+    cipherSize: Math.floor(p.cipherSize),
+  };
+}
 
 export function isValidSafeAvatarDataUrl(value: unknown): value is string {
   return (
@@ -256,6 +292,65 @@ export function encodeControlWirePayload(event: ControlSyncEvent): Uint8Array {
       isTyping: Boolean(event.isTyping),
       sentAt: Number.isFinite(event.sentAt) ? event.sentAt : Date.now(),
     };
+  } else if (event.action === 'flash-post') {
+    const pointer = sanitizeFlashPointer(event.filePointer);
+    if (!pointer) {
+      throw new Error('Referência de Flash cifrado inválida.');
+    }
+    const cleanFlashId = String(event.flashId || '').trim().slice(0, 64);
+    const cleanMime = String(event.mimeType || '').trim().slice(0, 48);
+    if (
+      !cleanFlashId ||
+      (event.mediaType !== 'image' && event.mediaType !== 'video') ||
+      !FLASH_ALLOWED_MEDIA_MIME_RE.test(cleanMime)
+    ) {
+      throw new Error('Dados de Flash inválidos.');
+    }
+    const now = Date.now();
+    const createdAt = Number.isFinite(event.createdAt) ? event.createdAt : now;
+    const expiresAt = Number.isFinite(event.expiresAt)
+      ? Math.min(event.expiresAt, createdAt + 25 * 60 * 60 * 1000)
+      : createdAt + 24 * 60 * 60 * 1000;
+    clean = {
+      action: 'flash-post',
+      flashId: cleanFlashId,
+      mediaType: event.mediaType,
+      mimeType: cleanMime,
+      filePointer: pointer,
+      createdAt,
+      expiresAt,
+      sentAt: Number.isFinite(event.sentAt) ? event.sentAt : now,
+    };
+  } else if (event.action === 'flash-delete') {
+    const cleanFlashId = String(event.flashId || '').trim().slice(0, 64);
+    if (!cleanFlashId) {
+      throw new Error('ID de Flash inválido.');
+    }
+    clean = {
+      action: 'flash-delete',
+      flashId: cleanFlashId,
+      sentAt: Number.isFinite(event.sentAt) ? event.sentAt : Date.now(),
+    };
+  } else if (event.action === 'flash-viewed') {
+    const cleanFlashId = String(event.flashId || '').trim().slice(0, 64);
+    if (!cleanFlashId) {
+      throw new Error('ID de Flash inválido.');
+    }
+    clean = {
+      action: 'flash-viewed',
+      flashId: cleanFlashId,
+      sentAt: Number.isFinite(event.sentAt) ? event.sentAt : Date.now(),
+    };
+  } else if (event.action === 'delete-message') {
+    const cleanMsgId = String(event.messageId || '').trim().slice(0, 80);
+    if (!cleanMsgId) {
+      throw new Error('ID de mensagem inválido.');
+    }
+    clean = {
+      action: 'delete-message',
+      messageId: cleanMsgId,
+      sentAt: Number.isFinite(event.sentAt) ? event.sentAt : Date.now(),
+    };
   } else {
     clean = {
       action: 'media-viewed',
@@ -460,6 +555,7 @@ const VALID_GROUP_ACTIONS = new Set<GroupSyncAction>([
   'message',
   'file',
   'messages-read',
+  'delete-message',
   'add-member',
   'remove-member',
   'leave',
@@ -859,6 +955,71 @@ export function decodeWirePayload(bytes: Uint8Array): DecodedWirePayload {
       return {
         kind: 'control',
         event: { action: 'typing', isTyping: Boolean(rawJson.isTyping), sentAt },
+      };
+    }
+
+    if (action === 'flash-post') {
+      const flashId = typeof rawJson.flashId === 'string' ? rawJson.flashId.trim().slice(0, 64) : '';
+      const mediaType = rawJson.mediaType;
+      const mimeType = typeof rawJson.mimeType === 'string' ? rawJson.mimeType.trim().slice(0, 48) : '';
+      const filePointer = sanitizeFlashPointer(rawJson.filePointer);
+      if (
+        !flashId ||
+        (mediaType !== 'image' && mediaType !== 'video') ||
+        !FLASH_ALLOWED_MEDIA_MIME_RE.test(mimeType) ||
+        !filePointer
+      ) {
+        throw new Error('Flash recebido inválido.');
+      }
+      const createdAt =
+        typeof rawJson.createdAt === 'number' && Number.isFinite(rawJson.createdAt)
+          ? rawJson.createdAt
+          : sentAt;
+      const rawExpires =
+        typeof rawJson.expiresAt === 'number' && Number.isFinite(rawJson.expiresAt)
+          ? rawJson.expiresAt
+          : createdAt + 24 * 60 * 60 * 1000;
+      const expiresAt = Math.min(rawExpires, createdAt + 25 * 60 * 60 * 1000);
+      return {
+        kind: 'control',
+        event: {
+          action: 'flash-post',
+          flashId,
+          mediaType,
+          mimeType,
+          filePointer,
+          createdAt,
+          expiresAt,
+          sentAt,
+        },
+      };
+    }
+
+    if (action === 'flash-delete') {
+      const flashId = typeof rawJson.flashId === 'string' ? rawJson.flashId.trim().slice(0, 64) : '';
+      if (!flashId) throw new Error('Evento de remoção de Flash inválido.');
+      return {
+        kind: 'control',
+        event: { action: 'flash-delete', flashId, sentAt },
+      };
+    }
+
+    if (action === 'flash-viewed') {
+      const flashId = typeof rawJson.flashId === 'string' ? rawJson.flashId.trim().slice(0, 64) : '';
+      if (!flashId) throw new Error('Evento de visualização de Flash inválido.');
+      return {
+        kind: 'control',
+        event: { action: 'flash-viewed', flashId, sentAt },
+      };
+    }
+
+    if (action === 'delete-message') {
+      const messageId =
+        typeof rawJson.messageId === 'string' ? rawJson.messageId.trim().slice(0, 80) : '';
+      if (!messageId) throw new Error('Evento de exclusão de mensagem inválido.');
+      return {
+        kind: 'control',
+        event: { action: 'delete-message', messageId, sentAt },
       };
     }
 

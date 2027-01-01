@@ -27,6 +27,7 @@ interface SeloAndroidNativeBridge {
     mutedGroupTagsJson: string,
     identitiesJson: string
   ) => void;
+  syncMutedDirectPeerIds?: (mutedDirectIdsJson: string) => void;
   setBlindPollToken?: (token: string) => void;
   consumePollTokenInvalidFlag?: () => boolean;
   getFcmToken?: () => string;
@@ -120,6 +121,19 @@ export function syncNativeNotificationFilterConfig(
     }
   } catch {
     // Ignore if running on older APK without notification filter bridge
+  }
+}
+
+export function syncNativeMutedDirectPeerIds(mutedPeerIds: string[]): void {
+  try {
+    const bridge = getNativeAndroidBridge();
+    if (!bridge || typeof bridge.syncMutedDirectPeerIds !== 'function') return;
+    const cleanMuted = Array.from(
+      new Set(mutedPeerIds.filter((id) => typeof id === 'string' && id.trim().length > 0))
+    ).slice(-200);
+    bridge.syncMutedDirectPeerIds(JSON.stringify(cleanMuted));
+  } catch {
+    // Ignore if running on older APK without muted-direct filter bridge
   }
 }
 

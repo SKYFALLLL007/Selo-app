@@ -43,6 +43,7 @@ export interface IncomingRelayRequest {
   fromName: string;
   fromPublicKeyJwk: PublicKeyJwk;
   timestamp: number;
+  silent?: boolean;
 }
 
 export interface IncomingLivePulse {
@@ -533,6 +534,7 @@ export function useLocalRelay({
             fromName: String(data.fromName || 'Contato'),
             fromPublicKeyJwk: data.fromPublicKeyJwk as PublicKeyJwk,
             timestamp: Number(data.timestamp) || Date.now(),
+            ...(data.silent === true || data.type === 'relay:accept' ? { silent: true } : {}),
           });
         } else if (data.type === 'relay:ack' && typeof data.messageId === 'string') {
           const st =
@@ -1056,10 +1058,17 @@ export function useLocalRelay({
   }, [mailboxesKey, identity, connectionState, buildAuthenticatedMailboxPayload]);
 
   const sendRelayHandshake = useCallback(
-    (type: 'relay:request' | 'relay:accept', toPeerId: string): boolean => {
+    (type: 'relay:request' | 'relay:accept', toPeerId: string, silent?: boolean): boolean => {
       const socket = wsRef.current;
       if (!socket || socket.readyState !== WebSocket.OPEN) return false;
-      socket.send(JSON.stringify({ type, toPeerId, requestId: crypto.randomUUID() }));
+      socket.send(
+        JSON.stringify({
+          type,
+          toPeerId,
+          requestId: crypto.randomUUID(),
+          ...(silent || type === 'relay:accept' ? { silent: true } : {}),
+        })
+      );
       return true;
     },
     []

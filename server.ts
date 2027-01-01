@@ -2445,6 +2445,7 @@ async function startServer() {
     fromPublicKeyJwk: PublicKeyJwk;
     timestamp: number;
     expiresAt: number;
+    silent?: boolean;
   }
 
   interface QueuedAck {
@@ -3587,8 +3588,10 @@ async function startServer() {
         }
       }
       if (handshakes && handshakes.length > 0) {
-        totalPending += handshakes.length;
         for (const item of handshakes) {
+          // Never notify for silent reconnect handshakes or relay:accept responses (no message!)
+          if (item.silent === true || item.type === 'relay:accept') continue;
+          totalPending += 1;
           if (item.timestamp > latestPendingTs) latestPendingTs = item.timestamp;
           if (pendingInspect.length >= MAX_INSPECT_ITEMS) {
             inspectTruncated = true;
@@ -4122,6 +4125,7 @@ async function startServer() {
           fromName: h.fromName,
           fromPublicKeyJwk: h.fromPublicKeyJwk,
           timestamp: h.timestamp,
+          ...(h.silent === true || h.type === 'relay:accept' ? { silent: true } : {}),
         });
       }
     }
@@ -4952,6 +4956,7 @@ async function startServer() {
       if (type === 'relay:request' || type === 'relay:accept') {
         if (!isValidPeerId(msg.toPeerId)) return;
         const toPeerId = msg.toPeerId;
+        const isSilent = msg.silent === true || type === 'relay:accept';
         const queueHandshake = () => {
           const list = pendingHandshakes.get(toPeerId) || [];
           const filtered = list.filter(
@@ -4965,11 +4970,14 @@ async function startServer() {
               fromPublicKeyJwk: sender.publicKeyJwk,
               timestamp: Date.now(),
               expiresAt: Date.now() + QUEUE_TTL_MS,
+              ...(isSilent ? { silent: true } : {}),
             });
             pendingHandshakes.set(toPeerId, filtered);
             schedulePersistState();
           }
-          triggerBlindPush(toPeerId);
+          if (!isSilent) {
+            triggerBlindPush(toPeerId);
+          }
           if (typeof msg.requestId === 'string') {
             sendJson(ws, {
               type: 'relay:ack',
@@ -4992,6 +5000,7 @@ async function startServer() {
               fromName: sender.displayName,
               fromPublicKeyJwk: sender.publicKeyJwk,
               timestamp: Date.now(),
+              ...(isSilent ? { silent: true } : {}),
             })
           );
           if (typeof msg.requestId === 'string') {

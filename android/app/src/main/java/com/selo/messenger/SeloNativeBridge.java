@@ -276,6 +276,15 @@ public class SeloNativeBridge {
     }
 
     @JavascriptInterface
+    public void syncMutedDirectPeerIds(String mutedDirectIdsJson) {
+        try {
+            Context ctx = activity.getApplicationContext();
+            SeloRevokedFilter.syncMutedDirectPeerIds(ctx, mutedDirectIdsJson);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    @JavascriptInterface
     public void setBlindPollToken(String token) {
         try {
             Context ctx = activity.getApplicationContext();

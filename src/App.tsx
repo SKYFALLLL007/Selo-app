@@ -20,7 +20,6 @@ import {
   Flame,
   Gamepad2,
   Keyboard,
-  KeyRound,
   Lock,
   LockOpen,
   MessageSquareLock,
@@ -42,6 +41,7 @@ import {
   Trash2,
   Tv,
   Unlink,
+  User,
   UserPlus,
   Users,
   Video,
@@ -78,7 +78,7 @@ import {
   EncryptedSilentVideoRelay,
   tuneVideoSenderParams,
 } from './lib/encryptedSilentVideo';
-import { deleteAttachmentBlob, saveAttachmentBlob } from './lib/fileStore';
+import { deleteAttachmentBlob, loadAttachmentBlob, saveAttachmentBlob } from './lib/fileStore';
 import {
   GroupLiveBroadcaster,
   GroupLiveViewer,
@@ -92,6 +92,7 @@ import {
 import { sanitizeFileMetadata } from './lib/metadataSanitizer';
 import {
   consumeNativePollTokenInvalid,
+  syncNativeMutedDirectPeerIds,
   syncNativeNotificationFilterConfig,
   disableBlindPush,
   enableAndSyncBlindPush,
@@ -178,9 +179,24 @@ import {
   type VoiceMaskPipeline,
 } from './lib/voiceMasking';
 import {
+  deleteRemoteEncryptedAttachment,
   downloadAndDecryptAttachment,
   encryptAndUploadAttachment,
 } from './lib/encryptedAttachment';
+import {
+  FLASH_TTL_MS,
+  getFlashBlobKey,
+  loadFlashes,
+  computeFlashViewerHash,
+  loadFlashPublishLog,
+  loadFlashSyncMap,
+  prepareFlashMedia,
+  pruneExpiredFlashes,
+  pruneFlashLog,
+  saveFlashes,
+  saveFlashPublishLog,
+  saveFlashSyncMap,
+} from './lib/flash';
 import {
   decodeWirePayload,
   encodeControlWirePayload,
@@ -227,6 +243,7 @@ import {
   type LeaveGroupOptions,
   type MessageTransport,
   type PendingAliasRecord,
+  type FlashItem,
   type PendingConnectionRequest,
   type PendingGroupInvite,
   type RatchetState,
@@ -243,6 +260,7 @@ import {
 } from './components/AttachmentBubble';
 import { ContactManageModal, type ContactManageAction } from './components/ContactManageModal';
 import { DecryptPacketPanel } from './components/DecryptPacketModal';
+import { FlashViewerModal } from './components/FlashViewerModal';
 import { MyKeyPanel } from './components/MyKeyModal';
 import { PacketExportModal } from './components/PacketExportModal';
 import { copyTextToClipboard } from './lib/clipboard';
@@ -604,6 +622,7 @@ export default function App() {
   const [localVideoStreamState, setLocalVideoStreamState] = useState<MediaStream | null>(null);
   const [remoteVideoStreamState, setRemoteVideoStreamState] = useState<MediaStream | null>(null);
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
+  const [confirmDeleteMsgId, setConfirmDeleteMsgId] = useState<string | null>(null);
   const [unreadDividerByPeer, setUnreadDividerByPeer] = useState<{
     peerId: string;
     firstUnreadId: string;
@@ -903,8 +922,9 @@ export default function App() {
   const cloudVaultSyncInFlightRef = useRef<boolean>(false);
   const sendSilentRatchetResyncRef = useRef<(peerId: string) => Promise<void>>(async () => {});
   const sendRelayHandshakeRef = useRef<
-    (type: 'relay:request' | 'relay:accept', toPeerId: string) => boolean
+    (type: 'relay:request' | 'relay:accept', toPeerId: string, silent?: boolean) => boolean
   >(() => false);
+  const silentHandshakePeersRef = useRef<Set<string>>(new Set());
   const sendProfileAvatarToContactRef = useRef<
     (peerId: string, avatarDataUrl: string, fallbackContact?: Contact) => Promise<boolean>
   >(async () => false);
@@ -925,6 +945,22 @@ export default function App() {
     } catch {
       // Ignore storage quota errors
     }
+  }, []);
+  const [flashes, setFlashes] = useState<FlashItem[]>(() => loadFlashes());
+  const [flashLog, setFlashLog] = useState<number[]>(() => loadFlashPublishLog());
+  const [viewingFlashSession, setViewingFlashSession] = useState<{
+    ownerPeerId: string;
+    flashIds: string[];
+  } | null>(null);
+  const flashesRef = useRef<FlashItem[]>(flashes);
+  flashesRef.current = flashes;
+  const flashLogRef = useRef<number[]>(flashLog);
+  flashLogRef.current = flashLog;
+  const flashAttemptKeyByPeerRef = useRef<Set<string>>(new Set());
+  const flashViewReceiptAttemptRef = useRef<Set<string>>(new Set());
+  const sentFlashIdsByPeerRef = useRef<Record<string, string[]>>(loadFlashSyncMap());
+  const persistSentFlashMap = useCallback(() => {
+    saveFlashSyncMap(sentFlashIdsByPeerRef.current);
   }, []);
   const sendEncryptedMessageRef = useRef<
     (payload: {
@@ -1087,16 +1123,23 @@ export default function App() {
     });
   }, []);
 
-  const sendOrQueueHandshake = useCallback((peerId: string) => {
-    const sent = sendRelayHandshakeRef.current('relay:request', peerId);
-    if (!sent) {
-      setOutboxHandshakes((prev) => {
-        if (prev.includes(peerId)) return prev;
-        const next = [...prev, peerId].slice(-50);
-        outboxHandshakesRef.current = next;
-        return next;
-      });
+  const sendOrQueueHandshake = useCallback((peerId: string, silent?: boolean) => {
+    const sent = sendRelayHandshakeRef.current('relay:request', peerId, silent);
+    if (sent) {
+      silentHandshakePeersRef.current.delete(peerId);
+      return;
     }
+    if (silent) {
+      silentHandshakePeersRef.current.add(peerId);
+    } else {
+      silentHandshakePeersRef.current.delete(peerId);
+    }
+    setOutboxHandshakes((prev) => {
+      if (prev.includes(peerId)) return prev;
+      const next = [...prev, peerId].slice(-50);
+      outboxHandshakesRef.current = next;
+      return next;
+    });
   }, []);
 
   const withPeerLock = useCallback(<T,>(peerId: string, task: () => Promise<T>): Promise<T> => {
@@ -1233,6 +1276,7 @@ export default function App() {
       const effId = latestContact.myLocalIdentity || myId;
       const targetId = latestContact.theirAliasId || latestContact.peerId;
       const useSealed = appearanceRef.current.sealedSender !== false;
+      const isSilentPacket = Boolean(silent) || outboxKind === 'control';
 
       if (useSealed) {
         const groupTag = groupId
@@ -1265,7 +1309,7 @@ export default function App() {
                 sealedEnvelope,
                 timestamp,
                 ephemeral,
-                ...(silent ? { silent: true } : {}),
+                ...(isSilentPacket ? { silent: true } : {}),
               })
             : false;
 
@@ -1279,7 +1323,7 @@ export default function App() {
             iv: 'dr3',
             timestamp,
             kind: outboxKind,
-            ...(silent ? { silent: true } : {}),
+            ...(isSilentPacket ? { silent: true } : {}),
           });
         }
         return sent;
@@ -1294,7 +1338,7 @@ export default function App() {
               iv: 'dr3',
               timestamp,
               ephemeral,
-              ...(silent ? { silent: true } : {}),
+              ...(isSilentPacket ? { silent: true } : {}),
             })
           : false;
 
@@ -1306,7 +1350,7 @@ export default function App() {
           iv: 'dr3',
           timestamp,
           kind: outboxKind,
-          ...(silent ? { silent: true } : {}),
+          ...(isSilentPacket ? { silent: true } : {}),
         });
       }
       return sent;
@@ -1542,6 +1586,7 @@ export default function App() {
   const notifyIfNeeded = useCallback(
     (_senderName: string, peerId: string, _body: string, blindSafeBody?: string, groupId?: string) => {
       if (typeof document === 'undefined') return;
+      if (!groupId && contactsRef.current.find((c) => c.peerId === peerId)?.muted) return;
       const isHidden = document.visibilityState !== 'visible';
       if (hasNativeAndroidNotifications()) {
         // On Android APK, never pop an OS notification when the user is already inside the app.
@@ -2304,6 +2349,27 @@ export default function App() {
                 return;
               }
 
+              if (ev.action === 'delete-message') {
+                const targetMsgId = ev.msgId;
+                if (!targetMsgId) return;
+                const targetMsg = groupMessagesRef.current.find(
+                  (m) => m.id === targetMsgId && m.groupId === existing.id
+                );
+                // Only allow a sender to delete their own message for everyone
+                if (!targetMsg || targetMsg.direction !== 'incoming' || targetMsg.senderPeerId !== senderPeerId) {
+                  return;
+                }
+                void deleteAttachmentBlob(targetMsgId);
+                setGroupMessages((prev) => {
+                  const next = prev.filter(
+                    (m) => !(m.id === targetMsgId && m.groupId === existing.id)
+                  );
+                  groupMessagesRef.current = next;
+                  return next;
+                });
+                return;
+              }
+
               if (ev.action === 'live-start') {
                 const liveCallId = ev.callId;
                 if (!liveCallId || !liveCallId.startsWith('glive_')) return;
@@ -2938,6 +3004,116 @@ export default function App() {
                 return;
               }
 
+              if (ev.action === 'flash-post') {
+                const now = Date.now();
+                if (ev.expiresAt <= now) return;
+                const incomingFlash: FlashItem = {
+                  id: ev.flashId,
+                  ownerPeerId: latestContact.peerId,
+                  ownerName: latestContact.displayName,
+                  mediaType: ev.mediaType,
+                  mimeType: ev.mimeType,
+                  filePointer: ev.filePointer,
+                  createdAt: ev.createdAt,
+                  expiresAt: ev.expiresAt,
+                  viewed: false,
+                };
+                setFlashes((prev) => {
+                  if (prev.some((f) => f.id === incomingFlash.id && f.ownerPeerId === incomingFlash.ownerPeerId)) {
+                    return prev;
+                  }
+                  const { active } = pruneExpiredFlashes([...prev, incomingFlash], now);
+                  saveFlashes(active);
+                  flashesRef.current = active;
+                  return active;
+                });
+                // Preload & decrypt Flash media in background so tapping "Flash" opens immediately
+                void (async () => {
+                  try {
+                    const blobKey = getFlashBlobKey(incomingFlash.id);
+                    const cached = await loadAttachmentBlob(blobKey);
+                    if (cached) return;
+                    const bytes = await downloadAndDecryptAttachment(incomingFlash.filePointer, true);
+                    const blob = new Blob([bytes as unknown as BlobPart], { type: incomingFlash.mimeType });
+                    await saveAttachmentBlob(blobKey, blob);
+                  } catch {
+                    // Best-effort preload; viewer falls back to on-demand download
+                  }
+                })();
+                return;
+              }
+
+              if (ev.action === 'flash-delete') {
+                const targetFlashId = ev.flashId;
+                setFlashes((prev) => {
+                  const removed = prev.filter(
+                    (f) => f.id === targetFlashId && f.ownerPeerId === latestContact.peerId
+                  );
+                  if (removed.length === 0) return prev;
+                  for (const item of removed) {
+                    void deleteAttachmentBlob(getFlashBlobKey(item.id));
+                  }
+                  const next = prev.filter(
+                    (f) => !(f.id === targetFlashId && f.ownerPeerId === latestContact.peerId)
+                  );
+                  saveFlashes(next);
+                  flashesRef.current = next;
+                  return next;
+                });
+                return;
+              }
+
+              if (ev.action === 'flash-viewed') {
+                const myId = identityRef.current;
+                if (!myId) return;
+                const targetFlashId = ev.flashId;
+                const viewerPeerId = latestContact.peerId;
+                void (async () => {
+                  try {
+                    const viewerHash = await computeFlashViewerHash(targetFlashId, viewerPeerId);
+                    setFlashes((prev) => {
+                      let changed = false;
+                      const next = prev.map((f) => {
+                        if (f.id === targetFlashId && f.ownerPeerId === myId.peerId) {
+                          const existingHashes = Array.isArray(f.viewerHashes) ? f.viewerHashes : [];
+                          if (!existingHashes.includes(viewerHash)) {
+                            changed = true;
+                            return { ...f, viewerHashes: [...existingHashes, viewerHash] };
+                          }
+                        }
+                        return f;
+                      });
+                      if (!changed) return prev;
+                      saveFlashes(next);
+                      flashesRef.current = next;
+                      return next;
+                    });
+                  } catch {
+                    // Ignore hash error
+                  }
+                })();
+                return;
+              }
+
+              if (ev.action === 'delete-message') {
+                const targetMsgId = ev.messageId;
+                if (!targetMsgId) return;
+                const targetMsg = messagesRef.current.find(
+                  (m) => m.id === targetMsgId && m.contactPeerId === latestContact.peerId
+                );
+                // Only allow a contact to delete their own incoming message for everyone
+                if (!targetMsg || targetMsg.direction !== 'incoming') return;
+                void deleteAttachmentBlob(targetMsgId);
+                setMessages((prev) => {
+                  const next = prev.filter(
+                    (m) => !(m.id === targetMsgId && m.contactPeerId === latestContact.peerId)
+                  );
+                  saveMessages(next);
+                  return next;
+                });
+                return;
+              }
+
               if (ev.action === 'media-viewed') {
                 const viewedId = ev.messageId;
                 setMessages((prev) => {
@@ -3495,7 +3671,7 @@ export default function App() {
 
     const existingContact = contactsRef.current.find((c) => c.peerId === derived.peerId);
     if (existingContact) {
-      sendRelayHandshakeRef.current('relay:accept', derived.peerId);
+      sendRelayHandshakeRef.current('relay:accept', derived.peerId, true);
       if (myId.avatarDataUrl && isValidSafeAvatarDataUrl(myId.avatarDataUrl)) {
         delete sentAvatarKeyByPeerRef.current[existingContact.peerId];
         delete avatarAttemptKeyByPeerRef.current[existingContact.peerId];
@@ -3538,7 +3714,9 @@ export default function App() {
         ...prev,
       ];
     });
-    notifyIfNeeded(req.fromName, derived.peerId, 'Enviou a chave para conectar com você no Selo');
+    if (!req.silent) {
+      notifyIfNeeded(req.fromName, derived.peerId, 'Enviou a chave para conectar com você no Selo');
+    }
   }, [notifyIfNeeded, upsertContact]);
 
   const handleDeliveryAck = useCallback(
@@ -3641,7 +3819,7 @@ export default function App() {
     try {
       const res = await fetch(buildApiUrl('/api/rtc/ice-config'), {
         cache: 'no-store',
-        signal: AbortSignal.timeout(1200),
+        signal: AbortSignal.timeout(600),
       });
       if (res.ok) {
         const data = (await res.json()) as { iceServers?: RTCIceServer[] };
@@ -3845,7 +4023,7 @@ export default function App() {
   );
 
   const scheduleVideoP2pFallback = useCallback(
-    (callId: string, delayMs = 3500) => {
+    (callId: string, delayMs = 2200) => {
       if (vcallFallbackTimerRef.current !== null) {
         window.clearTimeout(vcallFallbackTimerRef.current);
       }
@@ -3944,9 +4122,14 @@ export default function App() {
           setRemoteVideoStreamState(remoteStream);
           ev.track.onunmute = () => {
             if (activeVideoCallRef.current?.callId !== callId) return;
-            markConnected();
+            if (
+              pc.connectionState === 'connected' ||
+              pc.iceConnectionState === 'connected' ||
+              pc.iceConnectionState === 'completed'
+            ) {
+              markConnected();
+            }
           };
-          markConnected();
         }
       };
 
@@ -4278,7 +4461,7 @@ export default function App() {
           ) {
             fallbackGroupLiveHostViewerToRelay(callId, viewerContact.peerId, true);
           }
-        }, 3500);
+        }, 2200);
       } catch {
         fallbackGroupLiveHostViewerToRelay(callId, viewerContact.peerId, true);
       }
@@ -4617,9 +4800,14 @@ export default function App() {
               setGroupLiveRemoteStream(stream);
               ev.track.onunmute = () => {
                 if (groupLiveStateRef.current?.callId !== resolvedCallId) return;
-                markViewerLive();
+                if (
+                  pc.connectionState === 'connected' ||
+                  pc.iceConnectionState === 'connected' ||
+                  pc.iceConnectionState === 'completed'
+                ) {
+                  markViewerLive();
+                }
               };
-              markViewerLive();
             }
           };
 
@@ -4694,7 +4882,7 @@ export default function App() {
               ) {
                 fallbackGroupLiveViewerToRelay(resolvedCallId, true);
               }
-            }, 3500);
+            }, 2200);
           } catch {
             fallbackGroupLiveViewerToRelay(resolvedCallId, true);
           }
@@ -4729,6 +4917,7 @@ export default function App() {
             }
           })
           .catch(() => {});
+        void fetchCallIceServers();
         activeVideoCallRef.current = {
           callId: resolvedCallId,
           peerId: known.peerId,
@@ -5098,10 +5287,20 @@ export default function App() {
 
   useEffect(() => {
     const mutedGroups = groups.filter((g) => Boolean(g.muted));
-    if (!identity || (revokedPeers.length === 0 && mutedGroups.length === 0)) {
+    const mutedContacts = contacts.filter((c) => Boolean(c.muted));
+    if (!identity || (revokedPeers.length === 0 && mutedGroups.length === 0 && mutedContacts.length === 0)) {
+      syncNativeMutedDirectPeerIds([]);
       syncNativeNotificationFilterConfig([], [], []);
       return;
     }
+
+    const mutedDirectIds = Array.from(
+      new Set(
+        mutedContacts
+          .flatMap((c) => [c.peerId, c.theirAliasId])
+          .filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+      )
+    );
 
     let cancelled = false;
     void (async () => {
@@ -5160,6 +5359,8 @@ export default function App() {
       }
 
       if (cancelled) return;
+      // Sync muted direct IDs before syncConfig so SeloRevokedFilter retains identities when only contacts are muted
+      syncNativeMutedDirectPeerIds(mutedDirectIds);
       syncNativeNotificationFilterConfig(revokedPeers, Array.from(mutedTagSet), localIdentities);
     })();
 
@@ -5253,7 +5454,7 @@ export default function App() {
     onIncomingCallSignal: handleIncomingCallSignal,
     onNameRejected: (info) => {
       setComposerError(
-        `${info.message} Toque em "Minha Chave" para escolher outro nome.`
+        `${info.message} Toque em "Meu Perfil" para escolher outro nome.`
       );
     },
   });
@@ -5409,14 +5610,25 @@ export default function App() {
     if (connectionState !== 'connected' || outboxHandshakesRef.current.length === 0) return;
     const remaining: string[] = [];
     for (const peerId of outboxHandshakesRef.current) {
-      const ok = sendRelayHandshake('relay:request', peerId);
-      if (!ok) remaining.push(peerId);
+      const isSilent = silentHandshakePeersRef.current.has(peerId);
+      const ok = sendRelayHandshake('relay:request', peerId, isSilent);
+      if (ok) {
+        silentHandshakePeersRef.current.delete(peerId);
+      } else {
+        remaining.push(peerId);
+      }
     }
     if (remaining.length !== outboxHandshakesRef.current.length) {
       outboxHandshakesRef.current = remaining;
       setOutboxHandshakes(remaining);
     }
   }, [connectionState, outboxHandshakes.length, sendRelayHandshake]);
+
+  useEffect(() => {
+    if (connectionState === 'connected') {
+      void fetchCallIceServers();
+    }
+  }, [connectionState, fetchCallIceServers]);
 
   const searchAllDirectories = useCallback(
     async (
@@ -5642,8 +5854,11 @@ export default function App() {
         if (currentHandshakes.length > 0) {
           const unackedHandshakes: string[] = [];
           for (const peerId of currentHandshakes) {
-            const sent = sendRelayHandshakeRef.current('relay:request', peerId);
-            if (!sent) {
+            const isSilent = silentHandshakePeersRef.current.has(peerId);
+            const sent = sendRelayHandshakeRef.current('relay:request', peerId, isSilent);
+            if (sent) {
+              silentHandshakePeersRef.current.delete(peerId);
+            } else {
               unackedHandshakes.push(peerId);
             }
           }
@@ -6147,16 +6362,31 @@ export default function App() {
 
   const filteredContacts = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    const sorted = [...contacts].sort(
-      (a, b) => (b.lastMessageAt || b.addedAt) - (a.lastMessageAt || a.addedAt)
-    );
+    const nowTs = Date.now();
+    const latestUnviewedFlashByPeer = new Map<string, number>();
+    const myPeerId = identity?.peerId;
+    for (const f of flashes) {
+      if (f.ownerPeerId === myPeerId || f.viewed || f.expiresAt <= nowTs) continue;
+      const prev = latestUnviewedFlashByPeer.get(f.ownerPeerId) ?? 0;
+      if (f.createdAt > prev) {
+        latestUnviewedFlashByPeer.set(f.ownerPeerId, f.createdAt);
+      }
+    }
+    const sorted = [...contacts].sort((a, b) => {
+      const flashA = latestUnviewedFlashByPeer.get(a.peerId) ?? 0;
+      const flashB = latestUnviewedFlashByPeer.get(b.peerId) ?? 0;
+      if (flashA > 0 && flashB === 0) return -1;
+      if (flashB > 0 && flashA === 0) return 1;
+      if (flashA > 0 && flashB > 0 && flashA !== flashB) return flashB - flashA;
+      return (b.lastMessageAt || b.addedAt) - (a.lastMessageAt || a.addedAt);
+    });
     if (!q) return sorted;
     return sorted.filter(
       (c) =>
         c.displayName.toLowerCase().includes(q) ||
         c.peerId.toLowerCase().includes(q)
     );
-  }, [contacts, searchQuery]);
+  }, [contacts, flashes, identity?.peerId, searchQuery]);
 
   const { unreadByPeer, totalUnreadCount } = useMemo(() => {
     const counts: Record<string, number> = {};
@@ -7571,6 +7801,38 @@ export default function App() {
     [fanOutGroupEvent]
   );
 
+  const handleDeleteGroupMessageForEveryone = useCallback(
+    async (groupId: string, msgId: string) => {
+      const myId = identityRef.current;
+      const group = groupsRef.current.find((g) => g.id === groupId);
+      if (!myId || !group) return;
+      const targetMsg = groupMessagesRef.current.find(
+        (m) => m.id === msgId && m.groupId === groupId && m.direction === 'outgoing'
+      );
+      if (!targetMsg) return;
+
+      void deleteAttachmentBlob(msgId);
+      setGroupMessages((prev) => {
+        const next = prev.filter((m) => !(m.id === msgId && m.groupId === groupId));
+        groupMessagesRef.current = next;
+        return next;
+      });
+      setConfirmDeleteMsgId((cur) => (cur === msgId ? null : cur));
+
+      await fanOutGroupEvent(
+        group.members.map((m) => m.peerId),
+        {
+          action: 'delete-message',
+          groupId,
+          msgId,
+          senderName: myId.displayName,
+          sentAt: Date.now(),
+        }
+      );
+    },
+    [fanOutGroupEvent]
+  );
+
   const handleLeaveGroup = useCallback(
     async (groupId: string, options?: LeaveGroupOptions) => {
       const myId = identityRef.current;
@@ -7674,6 +7936,14 @@ export default function App() {
     setGroups((prev) => {
       const next = prev.map((g) => (g.id === groupId ? { ...g, muted: !g.muted } : g));
       groupsRef.current = next;
+      return next;
+    });
+  }, []);
+
+  const handleToggleContactMute = useCallback((peerId: string) => {
+    setContacts((prev) => {
+      const next = prev.map((c) => (c.peerId === peerId ? { ...c, muted: !c.muted } : c));
+      contactsRef.current = next;
       return next;
     });
   }, []);
@@ -7907,7 +8177,7 @@ export default function App() {
         ) {
           fallbackGroupLiveViewerToRelay(callId, false);
         }
-      }, 5500);
+      }, 2800);
 
       await fanOutGroupEvent([live.hostPeerId], {
         action: 'live-join',
@@ -8765,7 +9035,7 @@ export default function App() {
       myAliasId: generateDisposableMailboxId(),
     };
     upsertContact(nextContact);
-    sendRelayHandshake('relay:accept', req.fromPeerId);
+    sendRelayHandshake('relay:accept', req.fromPeerId, true);
     setPendingRequests((prev) => prev.filter((p) => p.fromPeerId !== req.fromPeerId));
     const myAvatar = identityRef.current?.avatarDataUrl;
     if (myAvatar && isValidSafeAvatarDataUrl(myAvatar)) {
@@ -8781,6 +9051,7 @@ export default function App() {
     if (!identity) return;
     const derived = await derivePeerIdAndFingerprint(peer.publicKeyJwk);
     const safety = await computeSafetyVerification(identity.publicKeyJwk, peer.publicKeyJwk);
+    const wasRevoked = revokedPeersRef.current.includes(derived.peerId);
     upsertContact({
       peerId: derived.peerId,
       displayName: peer.displayName,
@@ -8794,7 +9065,7 @@ export default function App() {
       addedAt: Date.now(),
       myAliasId: generateDisposableMailboxId(),
     });
-    sendOrQueueHandshake(derived.peerId);
+    sendOrQueueHandshake(derived.peerId, wasRevoked);
     setSearchQuery('');
     setDirectoryMatches([]);
   };
@@ -8894,6 +9165,385 @@ export default function App() {
     },
     [persistSentAvatarMap, sendProfileAvatarToContact]
   );
+
+  // Periodically auto-delete expired Flashes (24h TTL) & prune rolling 24h daily limit log
+  useEffect(() => {
+    const prune = () => {
+      const now = Date.now();
+      setFlashes((prev) => {
+        const { active, expired } = pruneExpiredFlashes(prev, now);
+        if (expired.length === 0) return prev;
+        for (const item of expired) {
+          void deleteAttachmentBlob(getFlashBlobKey(item.id));
+        }
+        saveFlashes(active);
+        flashesRef.current = active;
+        return active;
+      });
+      setFlashLog((prev) => {
+        const clean = pruneFlashLog(prev, now);
+        if (clean.length === prev.length) return prev;
+        saveFlashPublishLog(clean);
+        flashLogRef.current = clean;
+        return clean;
+      });
+    };
+    const timer = window.setInterval(prune, 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const sendFlashControlToContact = useCallback(
+    async (
+      peerId: string,
+      controlEvent:
+        | Extract<import('./types').ControlSyncEvent, { action: 'flash-post' }>
+        | Extract<import('./types').ControlSyncEvent, { action: 'flash-delete' }>
+        | Extract<import('./types').ControlSyncEvent, { action: 'flash-viewed' }>
+        | Extract<import('./types').ControlSyncEvent, { action: 'delete-message' }>,
+      fallbackContact?: Contact
+    ): Promise<boolean> => {
+      const myId = identityRef.current;
+      if (!myId) return false;
+      let delivered = false;
+      await withPeerLock(peerId, async () => {
+        try {
+          const latestContact =
+            contactsRef.current.find((c) => c.peerId === peerId) || fallbackContact;
+          if (!latestContact || latestContact.keyChangeBlocked) return;
+          const wireBytes = padWirePayload(encodeControlWirePayload(controlEvent));
+          const effId = latestContact.myLocalIdentity || myId;
+          const res = await ratchetEncryptBytes(effId, latestContact, wireBytes);
+          updateContactRatchet(latestContact.peerId, res.nextRatchet);
+          const sent = await deliverRatchetPayload(
+            { ...latestContact, ratchet: res.nextRatchet },
+            res.rawPacket,
+            res.envelope.id,
+            res.envelope.ts,
+            false,
+            'control',
+            true
+          );
+          if (sent) {
+            delivered = true;
+            if (controlEvent.action === 'flash-post') {
+              const prevList = sentFlashIdsByPeerRef.current[latestContact.peerId] || [];
+              if (!prevList.includes(controlEvent.flashId)) {
+                sentFlashIdsByPeerRef.current[latestContact.peerId] = [
+                  ...prevList,
+                  controlEvent.flashId,
+                ].slice(-40);
+                persistSentFlashMap();
+              }
+            }
+          }
+        } catch {
+          // Ignore per-peer transient failure; background sync retries
+        }
+      });
+      return delivered;
+    },
+    [deliverRatchetPayload, persistSentFlashMap, updateContactRatchet, withPeerLock]
+  );
+
+  // Automatically sync active unexpired own Flashes and pending anonymous view receipts
+  useEffect(() => {
+    if (connectionState !== 'connected' || !identity) {
+      flashAttemptKeyByPeerRef.current.clear();
+      flashViewReceiptAttemptRef.current.clear();
+      return;
+    }
+    const now = Date.now();
+    const ownActive = flashes.filter(
+      (f) => f.ownerPeerId === identity.peerId && f.expiresAt > now
+    );
+    if (ownActive.length > 0) {
+      for (const peer of contacts) {
+        if (peer.keyChangeBlocked || revokedPeersRef.current.includes(peer.peerId)) continue;
+        if (peer.source === 'directory' && !peer.ratchet && !peer.theirAliasId && !peer.lastMessageAt) {
+          continue;
+        }
+        const alreadySent = new Set(sentFlashIdsByPeerRef.current[peer.peerId] || []);
+        for (const item of ownActive) {
+          if (alreadySent.has(item.id)) continue;
+          const attemptKey = `${peer.peerId}:${item.id}`;
+          if (flashAttemptKeyByPeerRef.current.has(attemptKey)) continue;
+          flashAttemptKeyByPeerRef.current.add(attemptKey);
+          void sendFlashControlToContact(
+            peer.peerId,
+            {
+              action: 'flash-post',
+              flashId: item.id,
+              mediaType: item.mediaType,
+              mimeType: item.mimeType,
+              filePointer: item.filePointer,
+              createdAt: item.createdAt,
+              expiresAt: item.expiresAt,
+              sentAt: now,
+            },
+            peer
+          ).then((ok) => {
+            if (!ok) {
+              flashAttemptKeyByPeerRef.current.delete(attemptKey);
+            }
+          });
+        }
+      }
+    }
+
+    // Retry sending any pending anonymous flash-viewed receipts for contact Flashes
+    const pendingReceipts = flashes.filter(
+      (f) =>
+        f.ownerPeerId !== identity.peerId &&
+        f.expiresAt > now &&
+        f.viewed &&
+        !f.viewReceiptSent
+    );
+    for (const item of pendingReceipts) {
+      if (flashViewReceiptAttemptRef.current.has(item.id)) continue;
+      const ownerPeer = contacts.find((c) => c.peerId === item.ownerPeerId);
+      if (!ownerPeer || ownerPeer.keyChangeBlocked) continue;
+      flashViewReceiptAttemptRef.current.add(item.id);
+      void sendFlashControlToContact(
+        ownerPeer.peerId,
+        { action: 'flash-viewed', flashId: item.id, sentAt: now },
+        ownerPeer
+      ).then((ok) => {
+        if (ok) {
+          setFlashes((prev) => {
+            let changed = false;
+            const next = prev.map((f) => {
+              if (f.id === item.id && !f.viewReceiptSent) {
+                changed = true;
+                return { ...f, viewReceiptSent: true };
+              }
+              return f;
+            });
+            if (!changed) return prev;
+            saveFlashes(next);
+            flashesRef.current = next;
+            return next;
+          });
+        } else {
+          flashViewReceiptAttemptRef.current.delete(item.id);
+        }
+      });
+    }
+  }, [connectionState, contacts, flashes, identity, sendFlashControlToContact]);
+
+  const handlePostFlash = useCallback(
+    async (file: File): Promise<{ ok: boolean; error?: string }> => {
+      const myId = identityRef.current;
+      if (!myId) return { ok: false, error: 'Identidade indisponível.' };
+      if (connectionState !== 'connected') {
+        return { ok: false, error: 'Conecte-se à Rede Local para publicar um Flash.' };
+      }
+
+      const now = Date.now();
+      const recentLog = pruneFlashLog(flashLogRef.current, now);
+
+      const prepared = await prepareFlashMedia(file);
+      const pointer = await encryptAndUploadAttachment(prepared.blob);
+      const flashId = `fl_${crypto.randomUUID().replace(/-/g, '').slice(0, 20)}`;
+      const expiresAt = now + FLASH_TTL_MS;
+
+      await saveAttachmentBlob(getFlashBlobKey(flashId), prepared.blob);
+
+      const newItem: FlashItem = {
+        id: flashId,
+        ownerPeerId: myId.peerId,
+        ownerName: myId.displayName,
+        mediaType: prepared.mediaType,
+        mimeType: prepared.mimeType,
+        filePointer: pointer,
+        createdAt: now,
+        expiresAt,
+        viewed: false,
+      };
+
+      const nextLog = [...recentLog, now];
+      flashLogRef.current = nextLog;
+      setFlashLog(nextLog);
+      saveFlashPublishLog(nextLog);
+
+      setFlashes((prev) => {
+        const { active } = pruneExpiredFlashes([...prev, newItem], now);
+        saveFlashes(active);
+        flashesRef.current = active;
+        return active;
+      });
+
+      const controlPayload: Extract<import('./types').ControlSyncEvent, { action: 'flash-post' }> = {
+        action: 'flash-post',
+        flashId,
+        mediaType: prepared.mediaType,
+        mimeType: prepared.mimeType,
+        filePointer: pointer,
+        createdAt: now,
+        expiresAt,
+        sentAt: now,
+      };
+
+      for (const peer of contactsRef.current) {
+        if (peer.keyChangeBlocked || revokedPeersRef.current.includes(peer.peerId)) continue;
+        if (peer.source === 'directory' && !peer.ratchet && !peer.theirAliasId && !peer.lastMessageAt) {
+          continue;
+        }
+        flashAttemptKeyByPeerRef.current.add(`${peer.peerId}:${flashId}`);
+        void sendFlashControlToContact(peer.peerId, controlPayload, peer).then((ok) => {
+          if (!ok) {
+            flashAttemptKeyByPeerRef.current.delete(`${peer.peerId}:${flashId}`);
+          }
+        });
+      }
+
+      return { ok: true };
+    },
+    [connectionState, sendFlashControlToContact]
+  );
+
+  const handleDeleteOwnFlash = useCallback(
+    (flashId: string) => {
+      const myId = identityRef.current;
+      if (!myId) return;
+      const target = flashesRef.current.find(
+        (f) => f.id === flashId && f.ownerPeerId === myId.peerId
+      );
+      if (!target) return;
+
+      void deleteAttachmentBlob(getFlashBlobKey(flashId));
+      void deleteRemoteEncryptedAttachment(target.filePointer.id, target.filePointer.deleteToken);
+
+      setFlashes((prev) => {
+        const next = prev.filter((f) => !(f.id === flashId && f.ownerPeerId === myId.peerId));
+        saveFlashes(next);
+        flashesRef.current = next;
+        return next;
+      });
+
+      const delEvent: Extract<import('./types').ControlSyncEvent, { action: 'flash-delete' }> = {
+        action: 'flash-delete',
+        flashId,
+        sentAt: Date.now(),
+      };
+      for (const peer of contactsRef.current) {
+        if (peer.keyChangeBlocked || revokedPeersRef.current.includes(peer.peerId)) continue;
+        void sendFlashControlToContact(peer.peerId, delEvent, peer);
+      }
+    },
+    [sendFlashControlToContact]
+  );
+
+  const handleMarkFlashViewed = useCallback(
+    (flashId: string) => {
+      const myId = identityRef.current;
+      const target = flashesRef.current.find((f) => f.id === flashId);
+      setFlashes((prev) => {
+        let changed = false;
+        const next = prev.map((f) => {
+          if (f.id === flashId && !f.viewed) {
+            changed = true;
+            return { ...f, viewed: true };
+          }
+          return f;
+        });
+        if (!changed) return prev;
+        saveFlashes(next);
+        flashesRef.current = next;
+        return next;
+      });
+      // Send anonymous view receipt to owner (count only, never viewer identity displayed)
+      if (
+        myId &&
+        target &&
+        target.ownerPeerId !== myId.peerId &&
+        !target.viewReceiptSent &&
+        !flashViewReceiptAttemptRef.current.has(flashId) &&
+        connectionStateRef.current === 'connected'
+      ) {
+        const ownerPeer = contactsRef.current.find((c) => c.peerId === target.ownerPeerId);
+        if (ownerPeer && !ownerPeer.keyChangeBlocked) {
+          flashViewReceiptAttemptRef.current.add(flashId);
+          void sendFlashControlToContact(
+            ownerPeer.peerId,
+            { action: 'flash-viewed', flashId, sentAt: Date.now() },
+            ownerPeer
+          ).then((ok) => {
+            if (ok) {
+              setFlashes((prev) => {
+                let changed = false;
+                const next = prev.map((f) => {
+                  if (f.id === flashId && !f.viewReceiptSent) {
+                    changed = true;
+                    return { ...f, viewReceiptSent: true };
+                  }
+                  return f;
+                });
+                if (!changed) return prev;
+                saveFlashes(next);
+                flashesRef.current = next;
+                return next;
+              });
+            } else {
+              flashViewReceiptAttemptRef.current.delete(flashId);
+            }
+          });
+        }
+      }
+    },
+    [sendFlashControlToContact]
+  );
+
+  const handleDeleteChatMessageForEveryone = useCallback(
+    async (contactPeerId: string, messageId: string) => {
+      const targetMsg = messagesRef.current.find(
+        (m) => m.id === messageId && m.contactPeerId === contactPeerId && m.direction === 'outgoing'
+      );
+      if (!targetMsg) return;
+
+      void deleteAttachmentBlob(messageId);
+      setMessages((prev) => {
+        const next = prev.filter(
+          (m) => !(m.id === messageId && m.contactPeerId === contactPeerId)
+        );
+        saveMessages(next);
+        return next;
+      });
+      setOutbox((prev) => {
+        const next = prev.filter((item) => item.id !== messageId);
+        if (next.length === prev.length) return prev;
+        outboxRef.current = next;
+        return next;
+      });
+      setConfirmDeleteMsgId((cur) => (cur === messageId ? null : cur));
+
+      await sendFlashControlToContact(contactPeerId, {
+        action: 'delete-message',
+        messageId,
+        sentAt: Date.now(),
+      });
+    },
+    [sendFlashControlToContact]
+  );
+
+  const openFlashViewer = useCallback((ownerPeerId: string) => {
+    const myId = identityRef.current;
+    const nowTs = Date.now();
+    const active = flashesRef.current
+      .filter((f) => f.ownerPeerId === ownerPeerId && f.expiresAt > nowTs)
+      .sort((a, b) => a.createdAt - b.createdAt);
+    if (active.length === 0) return;
+    const isOwn = Boolean(myId && ownerPeerId === myId.peerId);
+    const list = isOwn
+      ? active
+      : (() => {
+          const unviewed = active.filter((f) => !f.viewed);
+          return unviewed.length > 0 ? unviewed : active;
+        })();
+    setViewingFlashSession({
+      ownerPeerId,
+      flashIds: list.map((f) => f.id),
+    });
+  }, []);
 
   const handleToggleVerified = (peerId: string) => {
     let becameVerified = false;
@@ -9199,7 +9849,7 @@ export default function App() {
           await activateVideoRelayFallback(callId, true);
           return;
         }
-        scheduleVideoP2pFallback(callId, 3500);
+        scheduleVideoP2pFallback(callId, 2200);
       } catch {
         await activateVideoRelayFallback(callId, true);
       }
@@ -10284,13 +10934,14 @@ export default function App() {
           <button
             type="button"
             onClick={() => setActiveView('my-key')}
-            className={`py-4 border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+            className={`py-4 border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center gap-1.5 ${
               activeView === 'my-key'
                 ? 'border-teal-700 dark:border-teal-400 text-slate-900 dark:text-slate-100'
                 : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
             }`}
           >
-            Minha Chave
+            <User className="w-4 h-4 shrink-0" />
+            <span>Meu Perfil</span>
           </button>
           <button
             type="button"
@@ -10897,23 +11548,37 @@ export default function App() {
                   ? lastMsg.plaintext.trim() ||
                     (lastMsg.attachment ? lastMsg.attachment.name || 'Arquivo recebido' : '')
                   : '';
+                const nowFlashTs = Date.now();
+                const hasUnviewedFlash =
+                  !isMultiSelectPulseMode &&
+                  flashes.some(
+                    (f) => f.ownerPeerId === contact.peerId && f.expiresAt > nowFlashTs && !f.viewed
+                  );
+                const openContactRow = () => {
+                  if (isMultiSelectPulseMode) {
+                    setSelectedPeerIdsForPulse((prev) =>
+                      prev.includes(contact.peerId)
+                        ? prev.filter((id) => id !== contact.peerId)
+                        : [...prev, contact.peerId]
+                    );
+                    return;
+                  }
+                  setSelectedGroupId(null);
+                  setSelectedPeerId(contact.peerId);
+                  setShowChatManageMenu(false);
+                  setActiveView('chats');
+                };
                 return (
-                  <button
+                  <div
                     key={contact.peerId}
-                    type="button"
-                    onClick={() => {
-                      if (isMultiSelectPulseMode) {
-                        setSelectedPeerIdsForPulse((prev) =>
-                          prev.includes(contact.peerId)
-                            ? prev.filter((id) => id !== contact.peerId)
-                            : [...prev, contact.peerId]
-                        );
-                        return;
+                    role="button"
+                    tabIndex={0}
+                    onClick={openContactRow}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        openContactRow();
                       }
-                      setSelectedGroupId(null);
-                      setSelectedPeerId(contact.peerId);
-                      setShowChatManageMenu(false);
-                      setActiveView('chats');
                     }}
                     className={`w-full min-h-[68px] px-4 py-3 flex items-center gap-3 text-left transition-colors cursor-pointer ${
                       isSelected
@@ -10945,25 +11610,61 @@ export default function App() {
                       </div>
                     )}
                     <div className="relative shrink-0">
-                      <div
-                        className={`h-10 w-10 rounded-full text-sm font-semibold flex items-center justify-center overflow-hidden ${
-                          isSelected
-                            ? 'bg-teal-700 text-white'
-                            : 'bg-slate-200 dark:bg-slate-800 text-slate-800 dark:text-slate-100'
-                        }`}
-                      >
-                        {contact.avatarDataUrl &&
-                        isValidSafeAvatarDataUrl(contact.avatarDataUrl) ? (
-                          <img
-                            src={contact.avatarDataUrl}
-                            alt={contact.displayName}
-                            className="h-full w-full object-cover"
-                          />
-                        ) : (
-                          contact.displayName.slice(0, 2).toUpperCase()
-                        )}
-                      </div>
-                      {connectionState === 'connected' && (
+                      {hasUnviewedFlash ? (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            openFlashViewer(contact.peerId);
+                          }}
+                          title={`Ver Flash de ${contact.displayName}`}
+                          aria-label={`Ver Flash de ${contact.displayName}`}
+                          className="relative h-10 w-10 rounded-full text-sm font-semibold flex items-center justify-center overflow-hidden ring-2 ring-teal-500 ring-offset-2 ring-offset-white dark:ring-offset-slate-900 bg-teal-700 text-white cursor-pointer hover:scale-105 transition-transform"
+                        >
+                          {contact.avatarDataUrl &&
+                          isValidSafeAvatarDataUrl(contact.avatarDataUrl) ? (
+                            <img
+                              src={contact.avatarDataUrl}
+                              alt={contact.displayName}
+                              className="h-full w-full object-cover"
+                            />
+                          ) : (
+                            contact.displayName.slice(0, 2).toUpperCase()
+                          )}
+                        </button>
+                      ) : (
+                        <div
+                          className={`h-10 w-10 rounded-full text-sm font-semibold flex items-center justify-center overflow-hidden ${
+                            isSelected
+                              ? 'bg-teal-700 text-white'
+                              : 'bg-slate-200 dark:bg-slate-800 text-slate-800 dark:text-slate-100'
+                          }`}
+                        >
+                          {contact.avatarDataUrl &&
+                          isValidSafeAvatarDataUrl(contact.avatarDataUrl) ? (
+                            <img
+                              src={contact.avatarDataUrl}
+                              alt={contact.displayName}
+                              className="h-full w-full object-cover"
+                            />
+                          ) : (
+                            contact.displayName.slice(0, 2).toUpperCase()
+                          )}
+                        </div>
+                      )}
+                      {hasUnviewedFlash && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            openFlashViewer(contact.peerId);
+                          }}
+                          className="absolute -bottom-1.5 left-1/2 -translate-x-1/2 rounded-full bg-teal-600 text-white px-1.5 py-[1px] text-[9px] font-bold leading-none tracking-tight border border-white dark:border-slate-900 shadow-xs cursor-pointer"
+                        >
+                          Flash
+                        </button>
+                      )}
+                      {!hasUnviewedFlash && connectionState === 'connected' && (
                         <span
                           title={isPeerOnline ? 'Online agora' : 'Offline · Recebe ao conectar'}
                           className={`absolute -bottom-0.5 -right-0.5 h-3 w-3 rounded-full border-2 border-white dark:border-slate-900 ${
@@ -10974,8 +11675,16 @@ export default function App() {
                     </div>
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center justify-between gap-2">
-                        <span className="text-base font-semibold text-slate-900 dark:text-slate-100 truncate">
-                          {contact.displayName}
+                        <span className="flex items-center gap-1.5 min-w-0">
+                          <span className="text-base font-semibold text-slate-900 dark:text-slate-100 truncate">
+                            {contact.displayName}
+                          </span>
+                          {contact.muted && (
+                            <BellOff
+                              className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500 shrink-0"
+                              aria-label="Notificações silenciadas"
+                            />
+                          )}
                         </span>
                         <span
                           className={`text-xs tabular-nums shrink-0 ${
@@ -11042,7 +11751,7 @@ export default function App() {
                       </div>
                     </div>
                     <ChevronRight className="w-4 h-4 text-slate-300 dark:text-slate-600 shrink-0" />
-                  </button>
+                  </div>
                 );
               })
             )}
@@ -11139,6 +11848,16 @@ export default function App() {
                   }}
                   onUpdateAvatar={handleUpdateMyAvatar}
                   onCreateDisposableAlias={handleCreateDisposableAlias}
+                  onPostFlash={handlePostFlash}
+                  onOpenOwnFlashes={() => openFlashViewer(identity.peerId)}
+                  ownFlashCount={
+                    flashes.filter(
+                      (f) => f.ownerPeerId === identity.peerId && f.expiresAt > Date.now()
+                    ).length
+                  }
+                  ownFlashViewsTotal={flashes
+                    .filter((f) => f.ownerPeerId === identity.peerId && f.expiresAt > Date.now())
+                    .reduce((sum, f) => sum + (f.viewerHashes?.length ?? 0), 0)}
                 />
               </div>
             </div>
@@ -11160,6 +11879,7 @@ export default function App() {
               onSendMessage={handleSendGroupMessage}
               onSendFile={handleSendGroupFile}
               onConsumeViewOnce={handleConsumeGroupViewOnce}
+              onDeleteMessage={handleDeleteGroupMessageForEveryone}
               onAddMembers={handleAddGroupMembers}
               onRemoveMember={handleRemoveGroupMember}
               onRenameGroup={handleRenameGroup}
@@ -11263,8 +11983,14 @@ export default function App() {
                     )}
                   </div>
                   <div className="min-w-0 flex-1">
-                    <h2 className="text-sm sm:text-lg font-semibold text-slate-900 dark:text-slate-100 truncate leading-tight">
-                      {activeContact.displayName}
+                    <h2 className="text-sm sm:text-lg font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-1.5 min-w-0 leading-tight">
+                      <span className="truncate">{activeContact.displayName}</span>
+                      {activeContact.muted && (
+                        <BellOff
+                          className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-slate-400 dark:text-slate-500 shrink-0"
+                          aria-label="Notificações silenciadas"
+                        />
+                      )}
                     </h2>
                     <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 truncate tabular-nums flex items-center gap-1.5 leading-tight mt-0.5">
                       {recordingAudioPeers[activeContact.peerId] ? (
@@ -11544,6 +12270,24 @@ export default function App() {
                           >
                             <LockOpen className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
                             <span>Decifrar pacote offline</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setShowChatManageMenu(false);
+                              handleToggleContactMute(activeContact.peerId);
+                            }}
+                            className="w-full min-h-[38px] flex items-center gap-2.5 rounded-xl px-3 py-2 text-xs sm:text-sm font-medium text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer text-left"
+                          >
+                            {activeContact.muted ? (
+                              <Bell className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
+                            ) : (
+                              <BellOff className="w-4 h-4 text-slate-500 dark:text-slate-400 shrink-0" />
+                            )}
+                            <span>
+                              {activeContact.muted ? 'Ativar notificações' : 'Silenciar notificações'}
+                            </span>
                           </button>
 
                           <button
@@ -11954,24 +12698,63 @@ export default function App() {
                                 )}
                               </span>
                             )}
-                            <span aria-hidden="true">·</span>
-                            <span>
-                              {msg.transport === 'offline-packet'
-                                ? 'Pacote offline'
-                                : msg.status === 'read'
-                                ? 'Visualizada'
-                                : msg.status === 'delivered'
-                                ? 'Entregue'
-                                : msg.status === 'queued'
-                                ? outbox.some((o) => o.id === msg.id)
-                                  ? 'Aguardando sua conexão'
-                                  : 'Na caixa cifrada · Entrega ao conectar'
-                                : msg.status === 'peer_offline'
-                                ? 'Destinatário offline na rede'
-                                : msg.status === 'received'
-                                ? 'Recebida'
-                                : 'Enviando...'}
-                            </span>
+                            {isOutgoing && msg.transport === 'local-network' ? (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                {confirmDeleteMsgId === msg.id ? (
+                                  <span className="inline-flex items-center gap-1.5">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        void handleDeleteChatMessageForEveryone(
+                                          activeContact.peerId,
+                                          msg.id
+                                        );
+                                      }}
+                                      className="text-[11px] font-semibold text-red-600 dark:text-red-400 hover:underline cursor-pointer"
+                                    >
+                                      Confirmar
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setConfirmDeleteMsgId(null)}
+                                      className="text-[11px] text-slate-400 hover:text-slate-600 dark:hover:text-slate-300 cursor-pointer"
+                                    >
+                                      Cancelar
+                                    </button>
+                                  </span>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeleteMsgId(msg.id)}
+                                    className="inline-flex items-center gap-0.5 text-[11px] font-medium text-slate-500 hover:text-red-600 dark:text-slate-400 dark:hover:text-red-400 transition-colors cursor-pointer"
+                                    title="Apagar mensagem para todos"
+                                    aria-label="Apagar mensagem para todos"
+                                  >
+                                    <span>Apagar</span>
+                                  </button>
+                                )}
+                              </>
+                            ) : msg.status !== 'read' ? (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span>
+                                  {msg.transport === 'offline-packet'
+                                    ? 'Pacote offline'
+                                    : msg.status === 'delivered'
+                                    ? 'Entregue'
+                                    : msg.status === 'queued'
+                                    ? outbox.some((o) => o.id === msg.id)
+                                      ? 'Aguardando sua conexão'
+                                      : 'Na caixa cifrada · Entrega ao conectar'
+                                    : msg.status === 'peer_offline'
+                                    ? 'Destinatário offline na rede'
+                                    : msg.status === 'received'
+                                    ? 'Recebida'
+                                    : 'Enviando...'}
+                                </span>
+                              </>
+                            ) : null}
                             {msg.ratchetStep !== undefined && (
                               <>
                                 <span aria-hidden="true">·</span>
@@ -12455,9 +13238,9 @@ export default function App() {
               : 'text-slate-500 dark:text-slate-400 font-medium'
           }`}
         >
-          <KeyRound className="w-5 h-5" strokeWidth={activeView === 'my-key' ? 2.4 : 2} />
+          <User className="w-5 h-5" strokeWidth={activeView === 'my-key' ? 2.4 : 2} />
           <span className="text-[10.5px] leading-tight whitespace-nowrap truncate max-w-full">
-            Minha Chave
+            Meu Perfil
           </span>
         </button>
         <button
@@ -12681,7 +13464,8 @@ export default function App() {
                         <button
                           type="button"
                           onClick={() => {
-                            sendOrQueueHandshake(peer.peerId);
+                            const wasRevoked = revokedPeersRef.current.includes(peer.peerId);
+                            sendOrQueueHandshake(peer.peerId, wasRevoked);
                             setIsSearchOpen(false);
                             setShowSearchKeyboard(false);
                           }}
@@ -13078,6 +13862,34 @@ export default function App() {
           onDismiss={dismissIncomingTactileOverlay}
         />
       )}
+
+      {viewingFlashSession && (() => {
+        const isOwnViewer = viewingFlashSession.ownerPeerId === identity.peerId;
+        const nowTs = Date.now();
+        const ownerContact = contacts.find((c) => c.peerId === viewingFlashSession.ownerPeerId);
+        const byId = new Map(
+          flashes
+            .filter(
+              (f) => f.ownerPeerId === viewingFlashSession.ownerPeerId && f.expiresAt > nowTs
+            )
+            .map((f) => [f.id, f])
+        );
+        const sessionFlashes = viewingFlashSession.flashIds
+          .map((id) => byId.get(id))
+          .filter((f): f is FlashItem => Boolean(f));
+        if (sessionFlashes.length === 0) return null;
+        return (
+          <FlashViewerModal
+            ownerName={isOwnViewer ? identity.displayName : ownerContact?.displayName || sessionFlashes[0].ownerName}
+            ownerAvatarDataUrl={isOwnViewer ? identity.avatarDataUrl : ownerContact?.avatarDataUrl}
+            flashes={sessionFlashes}
+            isOwn={isOwnViewer}
+            onMarkViewed={handleMarkFlashViewed}
+            onDeleteFlash={isOwnViewer ? handleDeleteOwnFlash : undefined}
+            onClose={() => setViewingFlashSession(null)}
+          />
+        );
+      })()}
 
       <GlobalSeloKeyboardHost />
     </div>

@@ -163,15 +163,17 @@ export async function acquireSilentVideoStream(
   targetFacing: 'user' | 'environment' = 'user',
   avoidDeviceId?: string
 ): Promise<MediaStream> {
-  // 1. Try wide landscape 16:9 / open framing @ 24-30fps with exact facing mode
+  // 1. Try wide landscape 16:9 / open framing @ 24-30fps (use ideal facingMode on initial open for instant startup)
+  const facingConstraint: ConstrainDOMString = avoidDeviceId
+    ? { exact: targetFacing }
+    : { ideal: targetFacing };
   try {
     const stream = await navigator.mediaDevices.getUserMedia({
       audio: false,
       video: {
-        facingMode: { exact: targetFacing },
+        facingMode: facingConstraint,
         width: { ideal: 960, max: 1280 },
         height: { ideal: 540, max: 720 },
-        aspectRatio: { ideal: 16 / 9 },
         frameRate: { ideal: 24, max: 30 },
       },
     });
@@ -184,10 +186,9 @@ export async function acquireSilentVideoStream(
     const stream = await navigator.mediaDevices.getUserMedia({
       audio: false,
       video: {
-        facingMode: { exact: targetFacing },
+        facingMode: facingConstraint,
         width: { ideal: 640, max: 1280 },
         height: { ideal: 480, max: 720 },
-        aspectRatio: { ideal: 4 / 3 },
         frameRate: { ideal: 24, max: 30 },
       },
     });

@@ -12387,6 +12387,16 @@ var Keyboard = createLucideIcon("keyboard", [
 * This source code is licensed under the ISC license.
 * See the LICENSE file in the root directory of this source tree.
 */
+var LoaderCircle = createLucideIcon("loader-circle", [["path", {
+	d: "M21 12a9 9 0 1 1-6.219-8.56",
+	key: "13zald"
+}]]);
+/**
+* @license lucide-react v0.546.0 - ISC
+*
+* This source code is licensed under the ISC license.
+* See the LICENSE file in the root directory of this source tree.
+*/
 var LockOpen = createLucideIcon("lock-open", [["rect", {
 	width: "18",
 	height: "11",
@@ -13301,6 +13311,21 @@ var UserX = createLucideIcon("user-x", [
 		key: "1swrse"
 	}]
 ]);
+/**
+* @license lucide-react v0.546.0 - ISC
+*
+* This source code is licensed under the ISC license.
+* See the LICENSE file in the root directory of this source tree.
+*/
+var User = createLucideIcon("user", [["path", {
+	d: "M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2",
+	key: "975kel"
+}], ["circle", {
+	cx: "12",
+	cy: "7",
+	r: "4",
+	key: "17ys0d"
+}]]);
 /**
 * @license lucide-react v0.546.0 - ISC
 *
@@ -17154,11 +17179,12 @@ async function applyWidestCameraFraming(stream) {
 * Defaults to wide landscape framing and minimum hardware zoom when supported.
 */
 async function acquireSilentVideoStream(targetFacing = "user", avoidDeviceId) {
+	const facingConstraint = avoidDeviceId ? { exact: targetFacing } : { ideal: targetFacing };
 	try {
 		return applyWidestCameraFraming(await navigator.mediaDevices.getUserMedia({
 			audio: false,
 			video: {
-				facingMode: { exact: targetFacing },
+				facingMode: facingConstraint,
 				width: {
 					ideal: 960,
 					max: 1280
@@ -17167,7 +17193,6 @@ async function acquireSilentVideoStream(targetFacing = "user", avoidDeviceId) {
 					ideal: 540,
 					max: 720
 				},
-				aspectRatio: { ideal: 16 / 9 },
 				frameRate: {
 					ideal: 24,
 					max: 30
@@ -17179,7 +17204,7 @@ async function acquireSilentVideoStream(targetFacing = "user", avoidDeviceId) {
 		return applyWidestCameraFraming(await navigator.mediaDevices.getUserMedia({
 			audio: false,
 			video: {
-				facingMode: { exact: targetFacing },
+				facingMode: facingConstraint,
 				width: {
 					ideal: 640,
 					max: 1280
@@ -17188,7 +17213,6 @@ async function acquireSilentVideoStream(targetFacing = "user", avoidDeviceId) {
 					ideal: 480,
 					max: 720
 				},
-				aspectRatio: { ideal: 4 / 3 },
 				frameRate: {
 					ideal: 24,
 					max: 30
@@ -17982,6 +18006,22 @@ function isPreviewableImageMime(mimeType) {
 	return SAFE_PREVIEW_IMAGE_MIMES.has(mimeType.toLowerCase());
 }
 var SAFE_AVATAR_DATA_URL_RE = /^data:image\/(jpeg|webp|png);base64,[A-Za-z0-9+/=]+$/i;
+var FLASH_HEX_64_RE = /^[a-f0-9]{64}$/;
+var FLASH_BASE64_RE = /^[A-Za-z0-9+/=]{12,128}$/;
+var FLASH_ALLOWED_MEDIA_MIME_RE = /^(image\/(jpeg|jpg|png|webp|gif)|video\/(mp4|webm|quicktime|ogg|3gpp))$/i;
+function sanitizeFlashPointer(raw) {
+	if (!raw || typeof raw !== "object") return null;
+	const p = raw;
+	if (typeof p.id !== "string" || !FLASH_HEX_64_RE.test(p.id) || typeof p.sha256 !== "string" || !FLASH_HEX_64_RE.test(p.sha256) || typeof p.deleteToken !== "string" || !FLASH_HEX_64_RE.test(p.deleteToken) || typeof p.keyB64 !== "string" || !FLASH_BASE64_RE.test(p.keyB64) || typeof p.ivB64 !== "string" || !FLASH_BASE64_RE.test(p.ivB64) || typeof p.cipherSize !== "number" || !Number.isFinite(p.cipherSize) || p.cipherSize <= 0 || p.cipherSize > 26214400) return null;
+	return {
+		id: p.id,
+		keyB64: p.keyB64,
+		ivB64: p.ivB64,
+		sha256: p.sha256,
+		deleteToken: p.deleteToken,
+		cipherSize: Math.floor(p.cipherSize)
+	};
+}
 function isValidSafeAvatarDataUrl(value) {
 	return typeof value === "string" && value.length >= 32 && value.length <= 45e3 && SAFE_AVATAR_DATA_URL_RE.test(value);
 }
@@ -18124,7 +18164,50 @@ function encodeControlWirePayload(event) {
 		isTyping: Boolean(event.isTyping),
 		sentAt: Number.isFinite(event.sentAt) ? event.sentAt : Date.now()
 	};
-	else clean = {
+	else if (event.action === "flash-post") {
+		const pointer = sanitizeFlashPointer(event.filePointer);
+		if (!pointer) throw new Error("Referência de Flash cifrado inválida.");
+		const cleanFlashId = String(event.flashId || "").trim().slice(0, 64);
+		const cleanMime = String(event.mimeType || "").trim().slice(0, 48);
+		if (!cleanFlashId || event.mediaType !== "image" && event.mediaType !== "video" || !FLASH_ALLOWED_MEDIA_MIME_RE.test(cleanMime)) throw new Error("Dados de Flash inválidos.");
+		const now = Date.now();
+		const createdAt = Number.isFinite(event.createdAt) ? event.createdAt : now;
+		const expiresAt = Number.isFinite(event.expiresAt) ? Math.min(event.expiresAt, createdAt + 9e7) : createdAt + 864e5;
+		clean = {
+			action: "flash-post",
+			flashId: cleanFlashId,
+			mediaType: event.mediaType,
+			mimeType: cleanMime,
+			filePointer: pointer,
+			createdAt,
+			expiresAt,
+			sentAt: Number.isFinite(event.sentAt) ? event.sentAt : now
+		};
+	} else if (event.action === "flash-delete") {
+		const cleanFlashId = String(event.flashId || "").trim().slice(0, 64);
+		if (!cleanFlashId) throw new Error("ID de Flash inválido.");
+		clean = {
+			action: "flash-delete",
+			flashId: cleanFlashId,
+			sentAt: Number.isFinite(event.sentAt) ? event.sentAt : Date.now()
+		};
+	} else if (event.action === "flash-viewed") {
+		const cleanFlashId = String(event.flashId || "").trim().slice(0, 64);
+		if (!cleanFlashId) throw new Error("ID de Flash inválido.");
+		clean = {
+			action: "flash-viewed",
+			flashId: cleanFlashId,
+			sentAt: Number.isFinite(event.sentAt) ? event.sentAt : Date.now()
+		};
+	} else if (event.action === "delete-message") {
+		const cleanMsgId = String(event.messageId || "").trim().slice(0, 80);
+		if (!cleanMsgId) throw new Error("ID de mensagem inválido.");
+		clean = {
+			action: "delete-message",
+			messageId: cleanMsgId,
+			sentAt: Number.isFinite(event.sentAt) ? event.sentAt : Date.now()
+		};
+	} else clean = {
 		action: "media-viewed",
 		messageId: String(event.messageId || "").slice(0, 80),
 		sentAt: Number.isFinite(event.sentAt) ? event.sentAt : Date.now()
@@ -18254,6 +18337,7 @@ var VALID_GROUP_ACTIONS = /* @__PURE__ */ new Set([
 	"message",
 	"file",
 	"messages-read",
+	"delete-message",
 	"add-member",
 	"remove-member",
 	"leave",
@@ -18531,6 +18615,64 @@ function decodeWirePayload(bytes) {
 				sentAt
 			}
 		};
+		if (action === "flash-post") {
+			const flashId = typeof rawJson.flashId === "string" ? rawJson.flashId.trim().slice(0, 64) : "";
+			const mediaType = rawJson.mediaType;
+			const mimeType = typeof rawJson.mimeType === "string" ? rawJson.mimeType.trim().slice(0, 48) : "";
+			const filePointer = sanitizeFlashPointer(rawJson.filePointer);
+			if (!flashId || mediaType !== "image" && mediaType !== "video" || !FLASH_ALLOWED_MEDIA_MIME_RE.test(mimeType) || !filePointer) throw new Error("Flash recebido inválido.");
+			const createdAt = typeof rawJson.createdAt === "number" && Number.isFinite(rawJson.createdAt) ? rawJson.createdAt : sentAt;
+			const rawExpires = typeof rawJson.expiresAt === "number" && Number.isFinite(rawJson.expiresAt) ? rawJson.expiresAt : createdAt + 864e5;
+			return {
+				kind: "control",
+				event: {
+					action: "flash-post",
+					flashId,
+					mediaType,
+					mimeType,
+					filePointer,
+					createdAt,
+					expiresAt: Math.min(rawExpires, createdAt + 9e7),
+					sentAt
+				}
+			};
+		}
+		if (action === "flash-delete") {
+			const flashId = typeof rawJson.flashId === "string" ? rawJson.flashId.trim().slice(0, 64) : "";
+			if (!flashId) throw new Error("Evento de remoção de Flash inválido.");
+			return {
+				kind: "control",
+				event: {
+					action: "flash-delete",
+					flashId,
+					sentAt
+				}
+			};
+		}
+		if (action === "flash-viewed") {
+			const flashId = typeof rawJson.flashId === "string" ? rawJson.flashId.trim().slice(0, 64) : "";
+			if (!flashId) throw new Error("Evento de visualização de Flash inválido.");
+			return {
+				kind: "control",
+				event: {
+					action: "flash-viewed",
+					flashId,
+					sentAt
+				}
+			};
+		}
+		if (action === "delete-message") {
+			const messageId = typeof rawJson.messageId === "string" ? rawJson.messageId.trim().slice(0, 80) : "";
+			if (!messageId) throw new Error("Evento de exclusão de mensagem inválido.");
+			return {
+				kind: "control",
+				event: {
+					action: "delete-message",
+					messageId,
+					sentAt
+				}
+			};
+		}
 		throw new Error("Evento de controle inválido.");
 	}
 	if (kind === KIND_GAME) {
@@ -18879,12 +19021,20 @@ function syncNativeNotificationFilterConfig(revokedPeerIds, mutedGroupTags, iden
 		if (typeof bridge.syncRevokedFilterConfig === "function") bridge.syncRevokedFilterConfig(JSON.stringify(cleanRevoked), JSON.stringify(cleanIdentities));
 	} catch (_unused4) {}
 }
+function syncNativeMutedDirectPeerIds(mutedPeerIds) {
+	try {
+		const bridge = getNativeAndroidBridge();
+		if (!bridge || typeof bridge.syncMutedDirectPeerIds !== "function") return;
+		const cleanMuted = Array.from(new Set(mutedPeerIds.filter((id) => typeof id === "string" && id.trim().length > 0))).slice(-200);
+		bridge.syncMutedDirectPeerIds(JSON.stringify(cleanMuted));
+	} catch (_unused5) {}
+}
 function ensureNativeCameraAndAudioPermission() {
 	const bridge = getNativeAndroidBridge();
 	if (!bridge || typeof bridge.hasCameraAndAudioPermission !== "function") return Promise.resolve(true);
 	try {
 		if (bridge.hasCameraAndAudioPermission()) return Promise.resolve(true);
-	} catch (_unused7) {
+	} catch (_unused8) {
 		return Promise.resolve(true);
 	}
 	if (typeof bridge.requestCameraAndAudioPermission !== "function") return Promise.resolve(true);
@@ -18906,7 +19056,7 @@ function ensureNativeCameraAndAudioPermission() {
 		try {
 			var _bridge$requestCamera;
 			(_bridge$requestCamera = bridge.requestCameraAndAudioPermission) === null || _bridge$requestCamera === void 0 || _bridge$requestCamera.call(bridge);
-		} catch (_unused8) {
+		} catch (_unused9) {
 			finish(false);
 		}
 	});
@@ -18919,7 +19069,7 @@ function isRunningInIframe() {
 	if (typeof window === "undefined") return false;
 	try {
 		return window.self !== window.top;
-	} catch (_unused9) {
+	} catch (_unused10) {
 		return true;
 	}
 }
@@ -18955,7 +19105,7 @@ function getNotificationPermission() {
 		const status = nativeBridge.getNotificationPermission();
 		if (status === "granted" || status === "denied" || status === "default") return status;
 		return "default";
-	} catch (_unused10) {
+	} catch (_unused11) {
 		return "default";
 	}
 	if (!isNotificationSupported()) return "unsupported";
@@ -18964,14 +19114,14 @@ function getNotificationPermission() {
 function loadBlindPushEnabled() {
 	try {
 		return localStorage.getItem(BLIND_PUSH_ENABLED_KEY) === "true";
-	} catch (_unused13) {
+	} catch (_unused14) {
 		return false;
 	}
 }
 function saveBlindPushEnabled(enabled) {
 	try {
 		localStorage.setItem(BLIND_PUSH_ENABLED_KEY, enabled ? "true" : "false");
-	} catch (_unused14) {}
+	} catch (_unused15) {}
 }
 async function requestSeloNotificationPermission() {
 	const nativeBridge = getNativeAndroidBridge();
@@ -18996,7 +19146,7 @@ async function requestSeloNotificationPermission() {
 			window.addEventListener("selo:native-notif-perm", onPermEvent);
 			try {
 				nativeBridge.requestNotificationPermission();
-			} catch (_unused15) {
+			} catch (_unused16) {
 				finish("denied");
 			}
 		});
@@ -19012,7 +19162,7 @@ async function showSeloNotification(options) {
 		try {
 			nativeBridge.showBlindNotification(options.title, options.body);
 			return true;
-		} catch (_unused16) {
+		} catch (_unused17) {
 			return false;
 		}
 	}
@@ -19031,7 +19181,7 @@ async function showSeloNotification(options) {
 				return true;
 			}
 		}
-	} catch (_unused17) {}
+	} catch (_unused18) {}
 	try {
 		const n = new Notification(options.title, payload);
 		n.onclick = () => {
@@ -19039,7 +19189,7 @@ async function showSeloNotification(options) {
 			n.close();
 		};
 		return true;
-	} catch (_unused18) {
+	} catch (_unused19) {
 		return false;
 	}
 }
@@ -19057,7 +19207,7 @@ async function getReadyServiceWorker(timeoutMs = 5e3) {
 		const existing = await navigator.serviceWorker.getRegistration();
 		if (existing === null || existing === void 0 ? void 0 : existing.active) return existing;
 		return await Promise.race([navigator.serviceWorker.ready, new Promise((resolve) => window.setTimeout(() => resolve(null), timeoutMs))]);
-	} catch (_unused19) {
+	} catch (_unused20) {
 		return null;
 	}
 }
@@ -19118,7 +19268,7 @@ async function syncNativePollToken(nativeBridge, targets, targetCredentials) {
 				return;
 			}
 			if (res.status >= 400 && res.status < 500 && res.status !== 403 && res.status !== 429) return;
-		} catch (_unused20) {}
+		} catch (_unused21) {}
 	}
 }
 var lastSyncedFcmSignature = "";
@@ -19178,9 +19328,9 @@ async function syncNativeFcmToken(nativeBridge, targets, targetCredentials, forc
 					return;
 				}
 				if (res.status >= 400 && res.status < 500 && res.status !== 403 && res.status !== 429) return;
-			} catch (_unused21) {}
+			} catch (_unused22) {}
 		}
-	} catch (_unused22) {}
+	} catch (_unused23) {}
 }
 async function enableAndSyncBlindPush(targets, targetCredentials) {
 	const nativeBridge = getNativeAndroidBridge();
@@ -19201,7 +19351,7 @@ async function enableAndSyncBlindPush(targets, targetCredentials) {
 			syncNativeFcmToken(nativeBridge, sliced, targetCredentials);
 			saveBlindPushEnabled(true);
 			return { ok: true };
-		} catch (_unused23) {
+		} catch (_unused24) {
 			return {
 				ok: false,
 				reason: "Não foi possível iniciar o serviço de alertas do Selo no Android."
@@ -19271,7 +19421,7 @@ async function syncBlindPushTargets(targets, targetCredentials) {
 			(_nativeBridge$consume = nativeBridge.consumePollTokenInvalidFlag) === null || _nativeBridge$consume === void 0 || _nativeBridge$consume.call(nativeBridge);
 			syncNativePollToken(nativeBridge, sliced, targetCredentials);
 			syncNativeFcmToken(nativeBridge, sliced, targetCredentials);
-		} catch (_unused24) {}
+		} catch (_unused25) {}
 		return;
 	}
 	if (!isBlindPushSupported() || Notification.permission !== "granted") return;
@@ -19297,7 +19447,7 @@ async function syncBlindPushTargets(targets, targetCredentials) {
 			}),
 			signal: AbortSignal.timeout(3500)
 		});
-	} catch (_unused25) {}
+	} catch (_unused26) {}
 }
 async function disableBlindPush() {
 	saveBlindPushEnabled(false);
@@ -19318,7 +19468,7 @@ async function disableBlindPush() {
 				headers: { "Content-Type": "application/json" },
 				body: JSON.stringify({ token })
 			}).catch(() => {});
-		} catch (_unused26) {}
+		} catch (_unused27) {}
 		return;
 	}
 	if (typeof navigator === "undefined" || !("serviceWorker" in navigator)) return;
@@ -19333,7 +19483,7 @@ async function disableBlindPush() {
 			body: JSON.stringify({ endpoint: sub.endpoint })
 		}).catch(() => {});
 		await sub.unsubscribe().catch(() => {});
-	} catch (_unused27) {}
+	} catch (_unused28) {}
 }
 var PIN_LOCK_KEY = "selo_pin_lock_v1";
 var PIN_PBKDF2_ITERATIONS_V2 = 6e5;
@@ -21116,6 +21266,181 @@ async function downloadAndDecryptAttachment(pointer, skipDelete = false) {
 	if (!skipDelete) deleteRemoteEncryptedAttachment(pointer.id, pointer.deleteToken);
 	return new Uint8Array(plainBuf);
 }
+// src/lib/flash.ts
+var FLASH_TTL_MS = 864e5;
+var FLASH_VIEW_DURATION_MS = 5e3;
+var FLASH_STORAGE_KEY = "selo_flashes_v1";
+var FLASH_LOG_STORAGE_KEY = "selo_flash_log_v1";
+var FLASH_SYNC_STORAGE_KEY = "selo_flash_sync_v1";
+function getFlashBlobKey(flashId) {
+	return `flash_${flashId}`;
+}
+async function computeFlashViewerHash(flashId, viewerPeerId) {
+	const input = new TextEncoder().encode(`selo-flash-view:${flashId}:${viewerPeerId}`);
+	const digest = await crypto.subtle.digest("SHA-256", input);
+	const bytes = new Uint8Array(digest);
+	let hex = "";
+	for (let i = 0; i < 12; i += 1) hex += bytes[i].toString(16).padStart(2, "0");
+	return hex;
+}
+function pruneExpiredFlashes(items, now = Date.now()) {
+	const active = [];
+	const expired = [];
+	for (const item of items) if (item && typeof item.expiresAt === "number" && item.expiresAt > now) active.push(item);
+	else if (item) expired.push(item);
+	return {
+		active,
+		expired
+	};
+}
+function pruneFlashLog(timestamps, now = Date.now()) {
+	const cutoff = now - FLASH_TTL_MS;
+	return timestamps.filter((ts) => typeof ts === "number" && Number.isFinite(ts) && ts > cutoff);
+}
+function loadFlashes() {
+	try {
+		const raw = getSecureItem(FLASH_STORAGE_KEY);
+		if (!raw) return [];
+		const parsed = JSON.parse(raw);
+		if (!Array.isArray(parsed)) return [];
+		const { active, expired } = pruneExpiredFlashes(parsed);
+		if (expired.length > 0) {
+			for (const item of expired) if (item === null || item === void 0 ? void 0 : item.id) deleteAttachmentBlob(getFlashBlobKey(item.id));
+			saveFlashes(active);
+		}
+		return active;
+	} catch (_unused) {
+		return [];
+	}
+}
+function saveFlashes(items) {
+	try {
+		setSecureItem(FLASH_STORAGE_KEY, JSON.stringify(items.slice(-200)));
+	} catch (_unused2) {}
+}
+function loadFlashPublishLog() {
+	try {
+		const raw = getSecureItem(FLASH_LOG_STORAGE_KEY);
+		if (!raw) return [];
+		const parsed = JSON.parse(raw);
+		if (!Array.isArray(parsed)) return [];
+		const clean = pruneFlashLog(parsed);
+		if (clean.length !== parsed.length) saveFlashPublishLog(clean);
+		return clean;
+	} catch (_unused3) {
+		return [];
+	}
+}
+function saveFlashPublishLog(timestamps) {
+	try {
+		setSecureItem(FLASH_LOG_STORAGE_KEY, JSON.stringify(pruneFlashLog(timestamps)));
+	} catch (_unused4) {}
+}
+function loadFlashSyncMap() {
+	try {
+		const raw = getSecureItem(FLASH_SYNC_STORAGE_KEY);
+		if (!raw) return {};
+		const parsed = JSON.parse(raw);
+		return parsed && typeof parsed === "object" ? parsed : {};
+	} catch (_unused5) {
+		return {};
+	}
+}
+function saveFlashSyncMap(map) {
+	try {
+		setSecureItem(FLASH_SYNC_STORAGE_KEY, JSON.stringify(map));
+	} catch (_unused6) {}
+}
+function formatFlashAge(createdAt) {
+	const diffSec = Math.max(0, Math.floor((Date.now() - createdAt) / 1e3));
+	if (diffSec < 60) return "agora";
+	const diffMin = Math.floor(diffSec / 60);
+	if (diffMin < 60) return `há ${diffMin} min`;
+	return `há ${Math.floor(diffMin / 60)} h`;
+}
+function probeVideoDurationSec(file) {
+	return new Promise((resolve, reject) => {
+		const url = URL.createObjectURL(file);
+		const video = document.createElement("video");
+		video.preload = "metadata";
+		video.muted = true;
+		video.playsInline = true;
+		const cleanup = () => {
+			window.clearTimeout(timer);
+			video.onloadedmetadata = null;
+			video.onerror = null;
+			video.removeAttribute("src");
+			video.load();
+			URL.revokeObjectURL(url);
+		};
+		const timer = window.setTimeout(() => {
+			cleanup();
+			reject(/* @__PURE__ */ new Error("Não foi possível ler a duração do vídeo."));
+		}, 6e3);
+		video.onloadedmetadata = () => {
+			const duration = video.duration;
+			cleanup();
+			if (!Number.isFinite(duration) || duration <= 0) {
+				reject(/* @__PURE__ */ new Error("Vídeo inválido ou corrompido."));
+				return;
+			}
+			resolve(duration);
+		};
+		video.onerror = () => {
+			cleanup();
+			reject(/* @__PURE__ */ new Error("Formato de vídeo não suportado neste aparelho."));
+		};
+		video.src = url;
+	});
+}
+async function compressFlashImage(file) {
+	const objectUrl = URL.createObjectURL(file);
+	try {
+		const img = await new Promise((resolve, reject) => {
+			const el = new Image();
+			el.onload = () => resolve(el);
+			el.onerror = () => reject(/* @__PURE__ */ new Error("Não foi possível abrir essa imagem."));
+			el.src = objectUrl;
+		});
+		const natW = img.naturalWidth || img.width;
+		const natH = img.naturalHeight || img.height;
+		if (natW <= 0 || natH <= 0) throw new Error("Dimensões de imagem inválidas.");
+		const scale = Math.min(1, 1080 / Math.max(natW, natH));
+		const dstW = Math.max(1, Math.round(natW * scale));
+		const dstH = Math.max(1, Math.round(natH * scale));
+		const canvas = document.createElement("canvas");
+		canvas.width = dstW;
+		canvas.height = dstH;
+		const ctx = canvas.getContext("2d");
+		if (!ctx) throw new Error("Não foi possível processar a imagem neste aparelho.");
+		ctx.drawImage(img, 0, 0, dstW, dstH);
+		const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", .82));
+		if (!blob) throw new Error("Não foi possível comprimir a imagem do Flash.");
+		return blob;
+	} finally {
+		URL.revokeObjectURL(objectUrl);
+	}
+}
+async function prepareFlashMedia(file) {
+	const mime = (file.type || "").toLowerCase();
+	if (mime.startsWith("image/")) return {
+		blob: await compressFlashImage(file),
+		mimeType: "image/jpeg",
+		mediaType: "image"
+	};
+	if (mime.startsWith("video/")) {
+		if (file.size > 20971520) throw new Error("Vídeo muito grande. Escolha um vídeo curto de até 20 MB.");
+		if (!/^selo-flash-\d+\.(mp4|webm)$/i.test(file.name)) {
+			if (await probeVideoDurationSec(file) > 20.5) throw new Error("O Flash aceita vídeos curtos de até 20 segundos.");
+		}
+		return {
+			blob: file,
+			mimeType: /^video\/(mp4|webm|quicktime|ogg|3gpp)$/i.test(mime) ? mime : "video/mp4",
+			mediaType: "video"
+		};
+	}
+	throw new Error("Escolha uma foto (JPG, PNG, WebP) ou um vídeo curto (até 20s).");
+}
 // src/lib/checkersEngine.ts
 function isDarkSquare(r, c) {
 	return (r + c) % 2 === 1;
@@ -21801,7 +22126,8 @@ function useLocalRelay({ identity, discoverable, searchable, presenceVisible = t
 					fromPeerId: String(data.fromPeerId),
 					fromName: String(data.fromName || "Contato"),
 					fromPublicKeyJwk: data.fromPublicKeyJwk,
-					timestamp: Number(data.timestamp) || Date.now()
+					timestamp: Number(data.timestamp) || Date.now(),
+					...data.silent === true || data.type === "relay:accept" ? { silent: true } : {}
 				});
 				else if (data.type === "relay:ack" && typeof data.messageId === "string") {
 					const st = data.status === "delivered" ? "delivered" : data.status === "queued" ? "queued" : "peer_offline";
@@ -22207,13 +22533,14 @@ function useLocalRelay({ identity, discoverable, searchable, presenceVisible = t
 		connectionState,
 		buildAuthenticatedMailboxPayload
 	]);
-	const sendRelayHandshake = (0, import_react.useCallback)((type, toPeerId) => {
+	const sendRelayHandshake = (0, import_react.useCallback)((type, toPeerId, silent) => {
 		const socket = wsRef.current;
 		if (!socket || socket.readyState !== WebSocket.OPEN) return false;
 		socket.send(JSON.stringify({
 			type,
 			toPeerId,
-			requestId: crypto.randomUUID()
+			requestId: crypto.randomUUID(),
+			...silent || type === "relay:accept" ? { silent: true } : {}
 		}));
 		return true;
 	}, []);
@@ -23737,6 +24064,385 @@ var DecryptPacketPanel = ({ identity, contacts, onUpdateContactRatchet, onDecryp
 		})]
 	});
 };
+// src/components/FlashViewerModal.tsx
+var TRANSPARENT_POSTER$1 = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
+var FlashViewerModal = ({ ownerName, ownerAvatarDataUrl, flashes, isOwn, onMarkViewed, onDeleteFlash, onClose }) => {
+	const [index, setIndex] = (0, import_react.useState)(0);
+	const [mediaUrl, setMediaUrl] = (0, import_react.useState)(null);
+	const [loading, setLoading] = (0, import_react.useState)(true);
+	const [loadError, setLoadError] = (0, import_react.useState)("");
+	const [progress, setProgress] = (0, import_react.useState)(0);
+	const [muted, setMuted] = (0, import_react.useState)(false);
+	const [videoReady, setVideoReady] = (0, import_react.useState)(false);
+	const mediaUrlRef = (0, import_react.useRef)(null);
+	const videoRef = (0, import_react.useRef)(null);
+	const rafRef = (0, import_react.useRef)(null);
+	const startedAtRef = (0, import_react.useRef)(null);
+	const elapsedMsRef = (0, import_react.useRef)(0);
+	const durationRef = (0, import_react.useRef)(FLASH_VIEW_DURATION_MS);
+	const pausedRef = (0, import_react.useRef)(false);
+	const videoStartedForIdRef = (0, import_react.useRef)(null);
+	const pointerStartRef = (0, import_react.useRef)(null);
+	const onCloseRef = (0, import_react.useRef)(onClose);
+	onCloseRef.current = onClose;
+	const onMarkViewedRef = (0, import_react.useRef)(onMarkViewed);
+	onMarkViewedRef.current = onMarkViewed;
+	const currentFlash = flashes[index];
+	const stopTimer = (0, import_react.useCallback)(() => {
+		if (rafRef.current !== null) {
+			cancelAnimationFrame(rafRef.current);
+			rafRef.current = null;
+		}
+		startedAtRef.current = null;
+	}, []);
+	const goNext = (0, import_react.useCallback)(() => {
+		stopTimer();
+		elapsedMsRef.current = 0;
+		pausedRef.current = false;
+		videoStartedForIdRef.current = null;
+		setIndex((prev) => {
+			if (prev + 1 < flashes.length) return prev + 1;
+			window.setTimeout(() => onCloseRef.current(), 0);
+			return prev;
+		});
+	}, [flashes.length, stopTimer]);
+	const goPrev = (0, import_react.useCallback)(() => {
+		stopTimer();
+		elapsedMsRef.current = 0;
+		pausedRef.current = false;
+		videoStartedForIdRef.current = null;
+		setIndex((prev) => Math.max(0, prev - 1));
+	}, [stopTimer]);
+	const runLoop = (0, import_react.useCallback)(() => {
+		if (rafRef.current !== null) {
+			cancelAnimationFrame(rafRef.current);
+			rafRef.current = null;
+		}
+		const tick = (now) => {
+			if (pausedRef.current || startedAtRef.current === null) return;
+			const elapsed = Math.max(0, now - startedAtRef.current);
+			elapsedMsRef.current = elapsed;
+			const pct = Math.min(1, elapsed / durationRef.current);
+			setProgress(pct);
+			if (pct >= 1) {
+				goNext();
+				return;
+			}
+			rafRef.current = requestAnimationFrame(tick);
+		};
+		rafRef.current = requestAnimationFrame(tick);
+	}, [goNext]);
+	const startCountdown = (0, import_react.useCallback)((durationMs, maxMs = FLASH_VIEW_DURATION_MS) => {
+		stopTimer();
+		durationRef.current = Math.max(1e3, Math.min(maxMs, durationMs));
+		elapsedMsRef.current = 0;
+		setProgress(0);
+		if (pausedRef.current) return;
+		startedAtRef.current = performance.now();
+		runLoop();
+	}, [runLoop, stopTimer]);
+	const togglePause = (0, import_react.useCallback)(() => {
+		if (loading || loadError) return;
+		if (!pausedRef.current) {
+			if (startedAtRef.current !== null) elapsedMsRef.current = Math.min(durationRef.current, Math.max(0, performance.now() - startedAtRef.current));
+			stopTimer();
+			pausedRef.current = true;
+			if (videoRef.current && !videoRef.current.paused) videoRef.current.pause();
+		} else {
+			pausedRef.current = false;
+			if (videoRef.current && videoRef.current.paused) videoRef.current.play().catch(() => void 0);
+			startedAtRef.current = performance.now() - elapsedMsRef.current;
+			runLoop();
+		}
+	}, [
+		loadError,
+		loading,
+		runLoop,
+		stopTimer
+	]);
+	const handleSurfacePointerDown = (0, import_react.useCallback)((e) => {
+		pointerStartRef.current = {
+			x: e.clientX,
+			y: e.clientY
+		};
+	}, []);
+	const handleSurfacePointerUp = (0, import_react.useCallback)((e) => {
+		const start = pointerStartRef.current;
+		pointerStartRef.current = null;
+		if (!start) return;
+		const dx = e.clientX - start.x;
+		const dy = e.clientY - start.y;
+		if (Math.abs(dx) >= 45 && Math.abs(dx) > Math.abs(dy)) {
+			if (dx < 0) goNext();
+			else goPrev();
+		} else togglePause();
+	}, [
+		goNext,
+		goPrev,
+		togglePause
+	]);
+	const handleSurfacePointerCancel = (0, import_react.useCallback)(() => {
+		pointerStartRef.current = null;
+	}, []);
+	(0, import_react.useEffect)(() => {
+		if (flashes.length === 0) onCloseRef.current();
+		else if (index >= flashes.length) setIndex(Math.max(0, flashes.length - 1));
+	}, [flashes.length, index]);
+	(0, import_react.useEffect)(() => {
+		if (!currentFlash) return;
+		let cancelled = false;
+		stopTimer();
+		elapsedMsRef.current = 0;
+		pausedRef.current = false;
+		videoStartedForIdRef.current = null;
+		setLoading(true);
+		setLoadError("");
+		setProgress(0);
+		setVideoReady(false);
+		if (mediaUrlRef.current) {
+			URL.revokeObjectURL(mediaUrlRef.current);
+			mediaUrlRef.current = null;
+		}
+		setMediaUrl(null);
+		const loadMedia = async () => {
+			try {
+				const blobKey = getFlashBlobKey(currentFlash.id);
+				let blob = await loadAttachmentBlob(blobKey);
+				if (!blob) {
+					const bytes = await downloadAndDecryptAttachment(currentFlash.filePointer, true);
+					blob = new Blob([bytes], { type: currentFlash.mimeType });
+					saveAttachmentBlob(blobKey, blob);
+				}
+				if (cancelled) return;
+				const nextUrl = URL.createObjectURL(blob);
+				mediaUrlRef.current = nextUrl;
+				setMediaUrl(nextUrl);
+				setLoading(false);
+				onMarkViewedRef.current(currentFlash.id);
+				if (currentFlash.mediaType === "image") startCountdown(FLASH_VIEW_DURATION_MS);
+			} catch (err) {
+				if (cancelled) return;
+				setLoading(false);
+				setLoadError(err instanceof Error ? err.message : "Não foi possível carregar este Flash.");
+				onMarkViewedRef.current(currentFlash.id);
+				startCountdown(FLASH_VIEW_DURATION_MS);
+			}
+		};
+		loadMedia();
+		return () => {
+			cancelled = true;
+			stopTimer();
+		};
+	}, [
+		currentFlash === null || currentFlash === void 0 ? void 0 : currentFlash.id,
+		currentFlash === null || currentFlash === void 0 ? void 0 : currentFlash.mediaType,
+		currentFlash === null || currentFlash === void 0 ? void 0 : currentFlash.mimeType,
+		startCountdown,
+		stopTimer
+	]);
+	(0, import_react.useEffect)(() => {
+		const nextFlash = flashes[index + 1];
+		if (!nextFlash) return;
+		let cancelled = false;
+		const prefetch = async () => {
+			try {
+				const blobKey = getFlashBlobKey(nextFlash.id);
+				if (await loadAttachmentBlob(blobKey) || cancelled) return;
+				const bytes = await downloadAndDecryptAttachment(nextFlash.filePointer, true);
+				if (cancelled) return;
+				await saveAttachmentBlob(blobKey, new Blob([bytes], { type: nextFlash.mimeType }));
+			} catch (_unused) {}
+		};
+		prefetch();
+		return () => {
+			cancelled = true;
+		};
+	}, [flashes, index]);
+	(0, import_react.useEffect)(() => {
+		return () => {
+			stopTimer();
+			if (mediaUrlRef.current) {
+				URL.revokeObjectURL(mediaUrlRef.current);
+				mediaUrlRef.current = null;
+			}
+		};
+	}, [stopTimer]);
+	(0, import_react.useEffect)(() => {
+		const onKeyDown = (e) => {
+			if (e.key === "Escape") onCloseRef.current();
+			else if (e.key === "ArrowRight") goNext();
+			else if (e.key === "ArrowLeft") goPrev();
+			else if (e.key === " ") {
+				e.preventDefault();
+				togglePause();
+			}
+		};
+		window.addEventListener("keydown", onKeyDown);
+		return () => window.removeEventListener("keydown", onKeyDown);
+	}, [
+		goNext,
+		goPrev,
+		togglePause
+	]);
+	if (!currentFlash) return null;
+	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+		role: "dialog",
+		"aria-modal": "true",
+		"aria-label": `Flash de ${ownerName}`,
+		className: "fixed inset-0 z-[90] bg-black flex flex-col select-none",
+		children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+			className: "absolute top-0 inset-x-0 z-20 pt-3 px-3 pb-8 bg-gradient-to-b from-black/80 via-black/35 to-transparent pointer-events-none",
+			children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+				className: "flex items-center gap-1 mb-3",
+				children: flashes.map((f, i) => {
+					const widthPct = i < index ? 100 : i === index ? Math.round(progress * 1e3) / 10 : 0;
+					return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+						className: "flex-1 h-[3px] rounded-full bg-white/30 overflow-hidden",
+						children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+							className: "h-full bg-white transition-none",
+							style: { width: `${widthPct}%` }
+						})
+					}, f.id);
+				})
+			}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				className: "flex items-center justify-between gap-3 pointer-events-auto",
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "flex items-center gap-2.5 min-w-0",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+						className: "h-9 w-9 rounded-full bg-teal-700 text-white text-xs font-semibold flex items-center justify-center overflow-hidden border border-white/30 shrink-0",
+						children: ownerAvatarDataUrl && isValidSafeAvatarDataUrl(ownerAvatarDataUrl) ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", {
+							src: ownerAvatarDataUrl,
+							alt: ownerName,
+							className: "h-full w-full object-cover"
+						}) : ownerName.slice(0, 2).toUpperCase()
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "min-w-0",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+							className: "text-sm font-semibold text-white truncate leading-tight",
+							children: ownerName
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
+							className: "text-[11px] text-white/75 leading-tight mt-0.5",
+							children: [
+								"Flash · ",
+								formatFlashAge(currentFlash.createdAt),
+								" ·",
+								" ",
+								currentFlash.mediaType === "video" ? "até 20s" : "5s"
+							]
+						})]
+					})]
+				}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "flex items-center gap-1.5 shrink-0",
+					children: [
+						currentFlash.mediaType === "video" && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+							type: "button",
+							onClick: () => setMuted((v) => !v),
+							"aria-label": muted ? "Ativar som" : "Silenciar vídeo",
+							title: muted ? "Ativar som" : "Silenciar vídeo",
+							className: "h-9 w-9 rounded-full bg-black/50 hover:bg-black/75 text-white flex items-center justify-center cursor-pointer",
+							children: muted ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(VolumeX, { className: "w-4 h-4" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Volume2, { className: "w-4 h-4" })
+						}),
+						isOwn && onDeleteFlash && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+							type: "button",
+							onClick: () => onDeleteFlash(currentFlash.id),
+							"aria-label": "Excluir este Flash",
+							title: "Excluir este Flash",
+							className: "h-9 w-9 rounded-full bg-black/50 hover:bg-red-600/80 text-white flex items-center justify-center cursor-pointer transition-colors",
+							children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Trash2, { className: "w-4 h-4" })
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+							type: "button",
+							onClick: onClose,
+							"aria-label": "Fechar Flash",
+							title: "Fechar Flash",
+							className: "h-9 w-9 rounded-full bg-black/50 hover:bg-black/75 text-white flex items-center justify-center cursor-pointer",
+							children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(X, { className: "w-5 h-5" })
+						})
+					]
+				})]
+			})]
+		}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+			className: "relative flex-1 flex items-center justify-center overflow-hidden bg-black",
+			children: [
+				loading && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "flex flex-col items-center gap-2 text-white/80 z-10",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(LoaderCircle, { className: "w-8 h-8 animate-spin text-teal-400" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+						className: "text-xs",
+						children: "Abrindo Flash cifrado..."
+					})]
+				}),
+				!loading && loadError && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+					className: "px-6 text-center text-white/85 z-10",
+					children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+						className: "text-sm font-medium",
+						children: loadError
+					})
+				}),
+				!loading && !loadError && mediaUrl && currentFlash.mediaType === "image" && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", {
+					src: mediaUrl,
+					alt: `Flash de ${ownerName}`,
+					className: "w-full h-full object-contain"
+				}),
+				!loading && !loadError && mediaUrl && currentFlash.mediaType === "video" && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [!videoReady && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+					className: "absolute inset-0 flex items-center justify-center z-10 bg-black",
+					children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(LoaderCircle, { className: "w-8 h-8 animate-spin text-teal-400" })
+				}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("video", {
+					ref: videoRef,
+					src: mediaUrl,
+					preload: "auto",
+					autoPlay: true,
+					playsInline: true,
+					muted,
+					controls: false,
+					disablePictureInPicture: true,
+					disableRemotePlayback: true,
+					poster: TRANSPARENT_POSTER$1,
+					onPlaying: (e) => {
+						setVideoReady(true);
+						if (videoStartedForIdRef.current === currentFlash.id) return;
+						videoStartedForIdRef.current = currentFlash.id;
+						const dur = e.currentTarget.duration;
+						const ms = Number.isFinite(dur) && dur > 0 ? Math.min(2e4, Math.round(dur * 1e3)) : 2e4;
+						startCountdown(ms, 2e4);
+					},
+					onEnded: goNext,
+					className: `w-full h-full object-contain ${videoReady ? "opacity-100" : "opacity-0"}`
+				})] }),
+				/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+					role: "button",
+					tabIndex: 0,
+					"aria-label": "Tocar para pausar ou continuar o Flash",
+					onPointerDown: handleSurfacePointerDown,
+					onPointerUp: handleSurfacePointerUp,
+					onPointerCancel: handleSurfacePointerCancel,
+					onKeyDown: (e) => {
+						if (e.key === "Enter" || e.key === " ") {
+							e.preventDefault();
+							togglePause();
+						}
+					},
+					className: "absolute inset-0 z-10 bg-transparent cursor-pointer touch-pan-y focus:outline-none"
+				}),
+				isOwn && (() => {
+					var _currentFlash$viewerH, _currentFlash$viewerH2;
+					const viewCount = (_currentFlash$viewerH = (_currentFlash$viewerH2 = currentFlash.viewerHashes) === null || _currentFlash$viewerH2 === void 0 ? void 0 : _currentFlash$viewerH2.length) !== null && _currentFlash$viewerH !== void 0 ? _currentFlash$viewerH : 0;
+					return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+						className: "absolute bottom-5 left-1/2 -translate-x-1/2 z-20 pointer-events-none",
+						children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "inline-flex items-center gap-1.5 rounded-full bg-black/60 backdrop-blur-sm border border-white/15 px-3.5 py-1.5 text-xs font-medium text-white shadow-lg tabular-nums",
+							"aria-label": `${viewCount} ${viewCount === 1 ? "visualização" : "visualizações"}`,
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Eye, { className: "w-4 h-4 text-teal-300 shrink-0" }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: [
+								viewCount,
+								" ",
+								viewCount === 1 ? "visualização" : "visualizações"
+							] })]
+						})
+					});
+				})()
+			]
+		})]
+	});
+};
 // src/lib/avatar.ts
 var ALLOWED_IMAGE_TYPES = /* @__PURE__ */ new Set([
 	"image/jpeg",
@@ -23808,8 +24514,503 @@ async function compressProfileAvatar(file) {
 		URL.revokeObjectURL(objectUrl);
 	}
 }
+// src/components/FlashCameraModal.tsx
+var MAX_FLASH_VIDEO_MS = 2e4;
+var TRANSPARENT_POSTER = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
+function formatSec(ms) {
+	const s = Math.min(20, Math.max(0, Math.floor(ms / 1e3)));
+	return `00:${String(s).padStart(2, "0")}`;
+}
+function pickBestFlashVideoMime() {
+	if (typeof MediaRecorder === "undefined" || typeof MediaRecorder.isTypeSupported !== "function") return;
+	const probeVideo = document.createElement("video");
+	const candidates = [
+		"video/mp4;codecs=avc1.42E01E,mp4a.40.2",
+		"video/mp4;codecs=avc1,mp4a.40.2",
+		"video/mp4",
+		"video/webm;codecs=vp8,opus",
+		"video/webm;codecs=vp9,opus",
+		"video/webm;codecs=vp8",
+		"video/webm"
+	];
+	return candidates.find((mime) => {
+		if (!MediaRecorder.isTypeSupported(mime)) return false;
+		const canPlay = probeVideo.canPlayType(mime);
+		return canPlay === "probably" || canPlay === "maybe";
+	}) || candidates.find((mime) => MediaRecorder.isTypeSupported(mime));
+}
+var FlashCameraModal = ({ initialMode = "photo", onCapture, onClose }) => {
+	const [mode, setMode] = (0, import_react.useState)(initialMode);
+	const [facingMode, setFacingMode] = (0, import_react.useState)("user");
+	const [phase, setPhase] = (0, import_react.useState)("starting");
+	const [previewKind, setPreviewKind] = (0, import_react.useState)("image");
+	const [previewUrl, setPreviewUrl] = (0, import_react.useState)("");
+	const [previewMuted, setPreviewMuted] = (0, import_react.useState)(false);
+	const [elapsedMs, setElapsedMs] = (0, import_react.useState)(0);
+	const [errorMsg, setErrorMsg] = (0, import_react.useState)("");
+	const [switching, setSwitching] = (0, import_react.useState)(false);
+	const [publishing, setPublishing] = (0, import_react.useState)(false);
+	const liveVideoRef = (0, import_react.useRef)(null);
+	const streamRef = (0, import_react.useRef)(null);
+	const recorderRef = (0, import_react.useRef)(null);
+	const chunksRef = (0, import_react.useRef)([]);
+	const timerRef = (0, import_react.useRef)(null);
+	const startedAtRef = (0, import_react.useRef)(0);
+	const activeMimeRef = (0, import_react.useRef)("video/mp4");
+	const capturedFileRef = (0, import_react.useRef)(null);
+	const currentDeviceIdRef = (0, import_react.useRef)(void 0);
+	const mountedRef = (0, import_react.useRef)(true);
+	const discardOnStopRef = (0, import_react.useRef)(false);
+	const clearTimer = (0, import_react.useCallback)(() => {
+		if (timerRef.current !== null) {
+			window.clearInterval(timerRef.current);
+			timerRef.current = null;
+		}
+	}, []);
+	const stopTracks = (0, import_react.useCallback)(() => {
+		clearTimer();
+		const rec = recorderRef.current;
+		if (rec) {
+			rec.ondataavailable = null;
+			rec.onstop = null;
+			rec.onerror = null;
+			if (rec.state !== "inactive") try {
+				rec.stop();
+			} catch (_unused) {}
+			recorderRef.current = null;
+		}
+		if (streamRef.current) {
+			streamRef.current.getTracks().forEach((t) => {
+				try {
+					t.stop();
+				} catch (_unused2) {}
+			});
+			streamRef.current = null;
+		}
+		if (liveVideoRef.current) liveVideoRef.current.srcObject = null;
+	}, [clearTimer]);
+	const clearPreview = (0, import_react.useCallback)(() => {
+		setPreviewUrl((prev) => {
+			if (prev) URL.revokeObjectURL(prev);
+			return "";
+		});
+		capturedFileRef.current = null;
+	}, []);
+	const acquireStream = (0, import_react.useCallback)(async (targetFacing, withAudio, avoidDeviceId) => {
+		const audio = withAudio ? {
+			echoCancellation: true,
+			noiseSuppression: true,
+			autoGainControl: false,
+			channelCount: 1
+		} : false;
+		const tryGet = async (videoConstraint, includeAudio) => {
+			return navigator.mediaDevices.getUserMedia({
+				video: videoConstraint,
+				audio: includeAudio ? audio : false
+			});
+		};
+		const videoCandidates = [{
+			facingMode: { exact: targetFacing },
+			width: { ideal: 1280 },
+			height: { ideal: 720 },
+			frameRate: {
+				ideal: 30,
+				max: 30
+			}
+		}, { facingMode: { exact: targetFacing } }];
+		if (avoidDeviceId && navigator.mediaDevices.enumerateDevices) try {
+			const cameras = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === "videoinput" && d.deviceId);
+			if (cameras.length > 1) {
+				const wantedRegex = targetFacing === "environment" ? /back|rear|traseir|environment|extern/i : /front|selfie|frontal|user|facetime/i;
+				const picked = cameras.find((c) => wantedRegex.test(c.label) && c.deviceId !== avoidDeviceId) || cameras.find((c) => c.deviceId !== avoidDeviceId);
+				if (picked) videoCandidates.push({
+					deviceId: { exact: picked.deviceId },
+					width: { ideal: 1280 },
+					height: { ideal: 720 }
+				});
+			}
+		} catch (_unused3) {}
+		videoCandidates.push({
+			facingMode: { ideal: targetFacing },
+			width: { ideal: 1280 },
+			height: { ideal: 720 }
+		});
+		videoCandidates.push({});
+		for (const vc of videoCandidates) try {
+			return await tryGet(vc, withAudio);
+		} catch (_unused4) {}
+		if (withAudio) for (const vc of videoCandidates) try {
+			return await tryGet(vc, false);
+		} catch (_unused5) {}
+		throw new Error("Não foi possível acessar a câmera neste aparelho.");
+	}, []);
+	const openCamera = (0, import_react.useCallback)(async (targetFacing, targetMode, avoidId) => {
+		stopTracks();
+		clearPreview();
+		setErrorMsg("");
+		setElapsedMs(0);
+		setPhase("starting");
+		try {
+			var _vTrack$getSettings;
+			if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== "function") throw new Error("Câmera indisponível neste navegador.");
+			if (isNativeCapacitorRuntime()) await ensureNativeCameraAndAudioPermission();
+			const stream = await acquireStream(targetFacing, targetMode === "video", avoidId);
+			if (!mountedRef.current) {
+				stream.getTracks().forEach((t) => t.stop());
+				return;
+			}
+			streamRef.current = stream;
+			const vTrack = stream.getVideoTracks()[0];
+			const settings = vTrack === null || vTrack === void 0 || (_vTrack$getSettings = vTrack.getSettings) === null || _vTrack$getSettings === void 0 ? void 0 : _vTrack$getSettings.call(vTrack);
+			currentDeviceIdRef.current = settings === null || settings === void 0 ? void 0 : settings.deviceId;
+			if (liveVideoRef.current) {
+				liveVideoRef.current.srcObject = stream;
+				await liveVideoRef.current.play().catch(() => void 0);
+			}
+			setPhase("ready");
+		} catch (err) {
+			if (!mountedRef.current) return;
+			setErrorMsg(err instanceof Error ? err.message : "Permita o acesso à câmera para gravar o Flash.");
+			setPhase("error");
+		}
+	}, [
+		acquireStream,
+		clearPreview,
+		stopTracks
+	]);
+	(0, import_react.useEffect)(() => {
+		mountedRef.current = true;
+		openCamera(facingMode, mode);
+		return () => {
+			mountedRef.current = false;
+			discardOnStopRef.current = true;
+			stopTracks();
+			clearPreview();
+		};
+	}, []);
+	(0, import_react.useEffect)(() => {
+		if ((phase === "ready" || phase === "recording") && liveVideoRef.current && streamRef.current) {
+			if (liveVideoRef.current.srcObject !== streamRef.current) liveVideoRef.current.srcObject = streamRef.current;
+			liveVideoRef.current.play().catch(() => void 0);
+		}
+	}, [phase]);
+	const handleSwitchMode = (nextMode) => {
+		if (nextMode === mode || phase === "recording" || publishing) return;
+		setMode(nextMode);
+		if (phase === "ready" || phase === "error") openCamera(facingMode, nextMode);
+	};
+	const handleSwitchCamera = async () => {
+		if (switching || phase !== "ready") return;
+		const nextFacing = facingMode === "user" ? "environment" : "user";
+		setSwitching(true);
+		setFacingMode(nextFacing);
+		await openCamera(nextFacing, mode, currentDeviceIdRef.current);
+		if (mountedRef.current) setSwitching(false);
+	};
+	const handleTakePhoto = async () => {
+		const videoEl = liveVideoRef.current;
+		if (!videoEl || phase !== "ready") return;
+		const w = videoEl.videoWidth || 1280;
+		const h = videoEl.videoHeight || 720;
+		const scale = Math.min(1, 1280 / Math.max(w, h));
+		const dstW = Math.max(1, Math.round(w * scale));
+		const dstH = Math.max(1, Math.round(h * scale));
+		const canvas = document.createElement("canvas");
+		canvas.width = dstW;
+		canvas.height = dstH;
+		const ctx = canvas.getContext("2d");
+		if (!ctx) {
+			setErrorMsg("Não foi possível capturar a foto.");
+			return;
+		}
+		ctx.drawImage(videoEl, 0, 0, dstW, dstH);
+		const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", .86));
+		if (!blob) {
+			setErrorMsg("Falha ao salvar a foto capturada.");
+			return;
+		}
+		const file = new File([blob], `selo-flash-${Date.now()}.jpg`, { type: "image/jpeg" });
+		capturedFileRef.current = file;
+		const url = URL.createObjectURL(blob);
+		stopTracks();
+		setPreviewKind("image");
+		setPreviewUrl(url);
+		setPhase("preview");
+	};
+	const stopRecording = (0, import_react.useCallback)(() => {
+		clearTimer();
+		const rec = recorderRef.current;
+		if (rec && rec.state !== "inactive") try {
+			rec.stop();
+		} catch (_unused6) {}
+	}, [clearTimer]);
+	const handleStartRecording = () => {
+		const stream = streamRef.current;
+		if (!stream || phase !== "ready") return;
+		if (typeof MediaRecorder === "undefined") {
+			setErrorMsg("Gravação de vídeo não suportada neste aparelho.");
+			return;
+		}
+		chunksRef.current = [];
+		discardOnStopRef.current = false;
+		setErrorMsg("");
+		const preferredMime = pickBestFlashVideoMime();
+		let recorder;
+		try {
+			recorder = preferredMime ? new MediaRecorder(stream, {
+				mimeType: preferredMime,
+				videoBitsPerSecond: 15e5
+			}) : new MediaRecorder(stream);
+		} catch (_unused7) {
+			try {
+				recorder = new MediaRecorder(stream);
+			} catch (_unused8) {
+				setErrorMsg("Não foi possível iniciar a gravação de vídeo.");
+				return;
+			}
+		}
+		activeMimeRef.current = recorder.mimeType || preferredMime || "video/webm";
+		recorder.ondataavailable = (ev) => {
+			if (ev.data && ev.data.size > 0) chunksRef.current.push(ev.data);
+		};
+		recorder.onstop = () => {
+			clearTimer();
+			recorderRef.current = null;
+			if (!mountedRef.current || discardOnStopRef.current) return;
+			const chunks = chunksRef.current;
+			chunksRef.current = [];
+			if (chunks.length === 0) {
+				setErrorMsg("O vídeo ficou vazio. Tente gravar novamente.");
+				setPhase("ready");
+				return;
+			}
+			const rawMime = (activeMimeRef.current || "video/webm").split(";")[0].trim().toLowerCase();
+			const baseMime = rawMime === "video/mp4" || rawMime === "video/quicktime" ? "video/mp4" : "video/webm";
+			const ext = baseMime === "video/mp4" ? ".mp4" : ".webm";
+			const blob = new Blob(chunks, { type: baseMime });
+			const file = new File([blob], `selo-flash-${Date.now()}${ext}`, { type: baseMime });
+			capturedFileRef.current = file;
+			const url = URL.createObjectURL(blob);
+			stopTracks();
+			setPreviewKind("video");
+			setPreviewUrl(url);
+			setPreviewMuted(false);
+			setPhase("preview");
+		};
+		recorder.onerror = () => {
+			clearTimer();
+			setErrorMsg("Erro durante a gravação do vídeo.");
+			setPhase("ready");
+		};
+		recorderRef.current = recorder;
+		startedAtRef.current = performance.now();
+		setElapsedMs(0);
+		setPhase("recording");
+		recorder.start(250);
+		timerRef.current = window.setInterval(() => {
+			const elapsed = performance.now() - startedAtRef.current;
+			setElapsedMs(Math.min(MAX_FLASH_VIDEO_MS, elapsed));
+			if (elapsed >= MAX_FLASH_VIDEO_MS) stopRecording();
+		}, 100);
+	};
+	const handlePublish = async () => {
+		const file = capturedFileRef.current;
+		if (!file || publishing) return;
+		setPublishing(true);
+		setErrorMsg("");
+		try {
+			const res = await onCapture(file);
+			if (res.ok) onClose();
+			else {
+				setErrorMsg(res.error || "Não foi possível publicar o Flash.");
+				setPublishing(false);
+			}
+		} catch (err) {
+			setErrorMsg(err instanceof Error ? err.message : "Não foi possível publicar o Flash.");
+			setPublishing(false);
+		}
+	};
+	const handleRetake = () => {
+		if (publishing) return;
+		openCamera(facingMode, mode);
+	};
+	const handleClose = () => {
+		discardOnStopRef.current = true;
+		stopTracks();
+		clearPreview();
+		onClose();
+	};
+	const recProgressPct = Math.min(100, Math.round(elapsedMs / MAX_FLASH_VIDEO_MS * 1e3) / 10);
+	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+		role: "dialog",
+		"aria-modal": "true",
+		"aria-label": "Câmera do Flash",
+		className: "fixed inset-0 z-[95] bg-black flex flex-col select-none",
+		children: [
+			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				className: "absolute top-0 inset-x-0 z-20 p-3 flex items-center justify-between gap-2 bg-gradient-to-b from-black/75 via-black/30 to-transparent",
+				children: [
+					/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+						type: "button",
+						onClick: handleClose,
+						disabled: publishing,
+						"aria-label": "Fechar câmera",
+						className: "h-10 w-10 rounded-full bg-black/50 hover:bg-black/75 text-white flex items-center justify-center cursor-pointer disabled:opacity-50",
+						children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(X, { className: "w-5 h-5" })
+					}),
+					phase === "recording" ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "inline-flex items-center gap-2 rounded-full bg-red-600/90 px-3.5 py-1.5 text-xs font-semibold text-white tabular-nums",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "h-2 w-2 rounded-full bg-white animate-pulse" }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: [formatSec(elapsedMs), " / 00:20"] })]
+					}) : phase === "preview" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+						className: "text-sm font-semibold text-white",
+						children: "Pré-visualização do Flash"
+					}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+						className: "text-sm font-semibold text-white",
+						children: "Novo Flash"
+					}),
+					phase === "preview" && previewKind === "video" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+						type: "button",
+						onClick: () => setPreviewMuted((v) => !v),
+						"aria-label": previewMuted ? "Ativar som" : "Silenciar vídeo",
+						className: "h-10 w-10 rounded-full bg-black/50 hover:bg-black/75 text-white flex items-center justify-center cursor-pointer",
+						children: previewMuted ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(VolumeX, { className: "w-4 h-4" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Volume2, { className: "w-4 h-4" })
+					}) : phase === "ready" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+						type: "button",
+						onClick: () => void handleSwitchCamera(),
+						disabled: switching,
+						"aria-label": "Trocar câmera",
+						title: "Trocar câmera",
+						className: "h-10 w-10 rounded-full bg-black/50 hover:bg-black/75 text-white flex items-center justify-center cursor-pointer disabled:opacity-50",
+						children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(SwitchCamera, { className: "w-5 h-5" })
+					}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "h-10 w-10" })
+				]
+			}),
+			phase === "recording" && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+				className: "absolute top-0 inset-x-0 z-30 h-1 bg-white/25",
+				children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+					className: "h-full bg-red-500 transition-none",
+					style: { width: `${recProgressPct}%` }
+				})
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				className: "relative flex-1 flex items-center justify-center overflow-hidden bg-black",
+				children: [
+					phase === "starting" && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "flex flex-col items-center gap-2 text-white/80 z-10",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(LoaderCircle, { className: "w-8 h-8 animate-spin text-teal-400" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: "text-xs",
+							children: "Abrindo câmera..."
+						})]
+					}),
+					phase === "error" && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "px-6 text-center text-white space-y-3 z-10 max-w-sm",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+							className: "text-sm text-red-300",
+							children: errorMsg
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+							type: "button",
+							onClick: () => void openCamera(facingMode, mode),
+							className: "rounded-xl bg-teal-700 hover:bg-teal-800 px-4 py-2 text-xs font-semibold text-white cursor-pointer",
+							children: "Tentar novamente"
+						})]
+					}),
+					(phase === "ready" || phase === "recording") && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("video", {
+						ref: liveVideoRef,
+						autoPlay: true,
+						playsInline: true,
+						muted: true,
+						controls: false,
+						disablePictureInPicture: true,
+						disableRemotePlayback: true,
+						poster: TRANSPARENT_POSTER,
+						className: `w-full h-full object-cover ${facingMode === "user" ? "scale-x-[-1]" : ""}`
+					}),
+					phase === "preview" && previewUrl && previewKind === "image" && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", {
+						src: previewUrl,
+						alt: "Pré-visualização da foto do Flash",
+						className: "w-full h-full object-contain"
+					}),
+					phase === "preview" && previewUrl && previewKind === "video" && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("video", {
+						src: previewUrl,
+						autoPlay: true,
+						loop: true,
+						playsInline: true,
+						muted: previewMuted,
+						controls: false,
+						disablePictureInPicture: true,
+						disableRemotePlayback: true,
+						poster: TRANSPARENT_POSTER,
+						className: "w-full h-full object-contain"
+					}),
+					errorMsg && phase !== "error" && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+						className: "absolute bottom-28 inset-x-4 z-20 flex justify-center",
+						children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+							className: "rounded-xl bg-red-600/90 px-3.5 py-2 text-xs font-medium text-white shadow-lg text-center",
+							children: errorMsg
+						})
+					})
+				]
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+				className: "absolute bottom-0 inset-x-0 z-20 pb-7 pt-5 px-5 bg-gradient-to-t from-black/85 via-black/45 to-transparent",
+				children: phase === "preview" ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "flex items-center justify-center gap-3 max-w-sm mx-auto",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+						type: "button",
+						onClick: handleRetake,
+						disabled: publishing,
+						className: "flex-1 min-h-[46px] inline-flex items-center justify-center gap-2 rounded-xl bg-white/15 hover:bg-white/25 text-white text-sm font-medium cursor-pointer disabled:opacity-50",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(RotateCcw, { className: "w-4 h-4" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Refazer" })]
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+						type: "button",
+						onClick: () => void handlePublish(),
+						disabled: publishing,
+						className: "flex-1 min-h-[46px] inline-flex items-center justify-center gap-2 rounded-xl bg-teal-600 hover:bg-teal-500 text-white text-sm font-semibold cursor-pointer disabled:opacity-60",
+						children: publishing ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(LoaderCircle, { className: "w-4 h-4 animate-spin" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Publicando..." })] }) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Check, { className: "w-4 h-4" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Publicar Flash" })] })
+					})]
+				}) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "flex flex-col items-center gap-4",
+					children: [phase !== "recording" && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "inline-flex items-center gap-1 rounded-full bg-black/55 border border-white/15 p-1",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+							type: "button",
+							onClick: () => handleSwitchMode("photo"),
+							className: `inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${mode === "photo" ? "bg-white text-slate-900" : "text-white/80 hover:text-white"}`,
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Camera, { className: "w-3.5 h-3.5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Foto" })]
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+							type: "button",
+							onClick: () => handleSwitchMode("video"),
+							className: `inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${mode === "video" ? "bg-white text-slate-900" : "text-white/80 hover:text-white"}`,
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Film, { className: "w-3.5 h-3.5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Vídeo (20s)" })]
+						})]
+					}), phase === "recording" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+						type: "button",
+						onClick: stopRecording,
+						"aria-label": "Parar gravação",
+						className: "h-20 w-20 rounded-full border-4 border-white flex items-center justify-center bg-black/30 cursor-pointer active:scale-95 transition-transform",
+						children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Square, { className: "w-8 h-8 fill-red-500 text-red-500 rounded-sm" })
+					}) : mode === "photo" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+						type: "button",
+						onClick: () => void handleTakePhoto(),
+						disabled: phase !== "ready",
+						"aria-label": "Tirar foto",
+						className: "h-20 w-20 rounded-full border-4 border-white flex items-center justify-center bg-white/15 cursor-pointer disabled:opacity-40 active:scale-95 transition-transform",
+						children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "h-14 w-14 rounded-full bg-white" })
+					}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+						type: "button",
+						onClick: handleStartRecording,
+						disabled: phase !== "ready",
+						"aria-label": "Gravar vídeo",
+						className: "h-20 w-20 rounded-full border-4 border-white flex items-center justify-center bg-white/15 cursor-pointer disabled:opacity-40 active:scale-95 transition-transform",
+						children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "h-14 w-14 rounded-full bg-red-500" })
+					})]
+				})
+			})
+		]
+	});
+};
 // src/components/MyKeyModal.tsx
-var MyKeyPanel = ({ identity, onUpdateDisplayName, onUpdateAvatar, onCreateDisposableAlias, onClose, isModal = false }) => {
+var MyKeyPanel = ({ identity, onUpdateDisplayName, onUpdateAvatar, onCreateDisposableAlias, onPostFlash, onOpenOwnFlashes, ownFlashCount = 0, ownFlashViewsTotal = 0, onClose, isModal = false }) => {
 	const [keyMode, setKeyMode] = (0, import_react.useState)("main");
 	const [disposableAlias, setDisposableAlias] = (0, import_react.useState)(null);
 	const [generatingAlias, setGeneratingAlias] = (0, import_react.useState)(false);
@@ -23821,10 +25022,38 @@ var MyKeyPanel = ({ identity, onUpdateDisplayName, onUpdateAvatar, onCreateDispo
 	const [nameError, setNameError] = (0, import_react.useState)("");
 	const [avatarBusy, setAvatarBusy] = (0, import_react.useState)(false);
 	const [avatarError, setAvatarError] = (0, import_react.useState)("");
+	const [showFlashPicker, setShowFlashPicker] = (0, import_react.useState)(false);
+	const [flashCameraMode, setFlashCameraMode] = (0, import_react.useState)(null);
+	const [flashBusy, setFlashBusy] = (0, import_react.useState)(false);
+	const [flashError, setFlashError] = (0, import_react.useState)("");
+	const [flashSuccess, setFlashSuccess] = (0, import_react.useState)("");
 	const avatarInputRef = (0, import_react.useRef)(null);
-	const handleAvatarSelected = async (e) => {
+	const flashImageInputRef = (0, import_react.useRef)(null);
+	const flashVideoInputRef = (0, import_react.useRef)(null);
+	const handleFlashSelected = async (e) => {
 		var _e$target$files;
 		const file = (_e$target$files = e.target.files) === null || _e$target$files === void 0 ? void 0 : _e$target$files[0];
+		e.target.value = "";
+		if (!file || !onPostFlash) return;
+		setFlashError("");
+		setFlashSuccess("");
+		setShowFlashPicker(false);
+		setFlashBusy(true);
+		try {
+			const res = await onPostFlash(file);
+			if (res.ok) {
+				setFlashSuccess("Flash publicado! Expira automaticamente em 24h.");
+				window.setTimeout(() => setFlashSuccess(""), 3200);
+			} else setFlashError(res.error || "Não foi possível publicar o Flash.");
+		} catch (err) {
+			setFlashError(err instanceof Error ? err.message : "Não foi possível publicar o Flash.");
+		} finally {
+			setFlashBusy(false);
+		}
+	};
+	const handleAvatarSelected = async (e) => {
+		var _e$target$files2;
+		const file = (_e$target$files2 = e.target.files) === null || _e$target$files2 === void 0 ? void 0 : _e$target$files2[0];
 		e.target.value = "";
 		if (!file || !onUpdateAvatar) return;
 		setAvatarError("");
@@ -23903,16 +25132,16 @@ var MyKeyPanel = ({ identity, onUpdateDisplayName, onUpdateAvatar, onCreateDispo
 				className: "flex items-start justify-between gap-4",
 				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", {
 					className: "text-xl font-semibold text-slate-900 dark:text-slate-100",
-					children: "Minha Chave de Contato"
+					children: "Meu Perfil"
 				}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
 					className: "mt-1 text-sm text-slate-600 dark:text-slate-300",
 					children: [
-						"Compartilhe sua chave principal ou gere uma ",
+						"Gerencie sua foto, seus Flashes e sua chave principal ou ",
 						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("strong", {
 							className: "text-slate-800 dark:text-slate-100",
 							children: "Chave Descartável"
 						}),
-						" exclusiva para um único contato."
+						"."
 					]
 				})] }), isModal && onClose && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
 					type: "button",
@@ -24039,40 +25268,132 @@ var MyKeyPanel = ({ identity, onUpdateDisplayName, onUpdateAvatar, onCreateDispo
 							children: keyMode === "disposable" ? `Caixa: ${shownId}` : `ID: ${shownId}`
 						})]
 					}),
-					onUpdateAvatar && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-						className: "mt-3 pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2",
+					(onPostFlash || onUpdateAvatar) && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "mt-3 pt-3 border-t border-slate-100 dark:border-slate-800 space-y-2.5",
 						children: [
-							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-								className: "text-xs text-slate-600 dark:text-slate-300 flex-1 min-w-[180px]",
-								children: "Foto enviada de forma criptografada (sem metadados) apenas para seus contatos."
+							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+								ref: flashImageInputRef,
+								type: "file",
+								accept: "image/jpeg,image/png,image/webp,image/*",
+								className: "hidden",
+								onChange: (e) => void handleFlashSelected(e)
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+								ref: flashVideoInputRef,
+								type: "file",
+								accept: "video/mp4,video/webm,video/quicktime,video/*",
+								className: "hidden",
+								onChange: (e) => void handleFlashSelected(e)
 							}),
 							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-								className: "flex items-center gap-2 shrink-0",
-								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-									type: "button",
-									disabled: avatarBusy,
-									onClick: () => {
-										var _avatarInputRef$curre3;
-										return (_avatarInputRef$curre3 = avatarInputRef.current) === null || _avatarInputRef$curre3 === void 0 ? void 0 : _avatarInputRef$curre3.click();
-									},
-									className: "min-h-[36px] inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors cursor-pointer disabled:opacity-50",
-									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Camera, { className: "w-3.5 h-3.5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: avatarBusy ? "Salvando..." : identity.avatarDataUrl ? "Trocar foto" : "Adicionar foto" })]
-								}), identity.avatarDataUrl && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-									type: "button",
-									disabled: avatarBusy,
-									onClick: () => {
-										setAvatarError("");
-										onUpdateAvatar("");
-									},
-									className: "min-h-[36px] inline-flex items-center gap-1 rounded-lg border border-red-200 dark:border-red-900/70 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 transition-colors cursor-pointer disabled:opacity-50",
-									title: "Remover foto de perfil",
-									"aria-label": "Remover foto de perfil",
-									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Trash2, { className: "w-3.5 h-3.5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Remover" })]
+								className: "flex flex-wrap items-center justify-between gap-2",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+									className: "flex-1 min-w-[170px] space-y-0.5",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+										className: "text-xs text-slate-600 dark:text-slate-300",
+										children: "Flash de foto (5s) ou vídeo curto (até 20s) · some após 24h."
+									}), onUpdateAvatar && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
+										className: "text-[11px] text-slate-500 dark:text-slate-400",
+										children: ["Toque na câmera sobre sua foto acima para alterar o perfil.", identity.avatarDataUrl && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [" · ", /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+											type: "button",
+											disabled: avatarBusy,
+											onClick: () => {
+												setAvatarError("");
+												onUpdateAvatar("");
+											},
+											className: "text-red-600 dark:text-red-400 hover:underline font-medium cursor-pointer disabled:opacity-50",
+											children: "Remover foto"
+										})] })]
+									})]
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+									className: "flex items-center gap-2 shrink-0",
+									children: [ownFlashCount > 0 && onOpenOwnFlashes && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+										type: "button",
+										onClick: onOpenOwnFlashes,
+										className: "min-h-[36px] inline-flex items-center gap-1.5 rounded-lg border border-teal-600/40 dark:border-teal-500/40 bg-teal-50 dark:bg-teal-950/50 px-3 py-1.5 text-xs font-medium text-teal-800 dark:text-teal-300 hover:bg-teal-100 dark:hover:bg-teal-900/50 transition-colors cursor-pointer",
+										children: [
+											/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Play, { className: "w-3.5 h-3.5" }),
+											/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: [
+												"Ver (",
+												ownFlashCount,
+												")"
+											] }),
+											ownFlashViewsTotal > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+												className: "inline-flex items-center gap-0.5 pl-1 border-l border-teal-600/30 dark:border-teal-400/30 tabular-nums",
+												title: `${ownFlashViewsTotal} ${ownFlashViewsTotal === 1 ? "visualização" : "visualizações"} (anônimo)`,
+												children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Eye, { className: "w-3 h-3" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: ownFlashViewsTotal })]
+											})
+										]
+									}), onPostFlash && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+										type: "button",
+										disabled: flashBusy,
+										onClick: () => {
+											setFlashError("");
+											setFlashSuccess("");
+											setShowFlashPicker((v) => !v);
+										},
+										className: "min-h-[36px] inline-flex items-center gap-1.5 rounded-lg bg-teal-700 hover:bg-teal-800 px-3.5 py-1.5 text-xs font-semibold text-white transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed",
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Zap, { className: "w-3.5 h-3.5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: flashBusy ? "Enviando..." : "Adicionar Flash" })]
+									})]
+								})]
+							}),
+							showFlashPicker && onPostFlash && !flashBusy && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "space-y-2 pt-1",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+									className: "grid grid-cols-2 gap-2",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+										type: "button",
+										onClick: () => {
+											setShowFlashPicker(false);
+											setFlashError("");
+											setFlashSuccess("");
+											setFlashCameraMode("photo");
+										},
+										className: "min-h-[40px] flex items-center justify-center gap-2 rounded-xl bg-teal-700 hover:bg-teal-800 px-3 py-2 text-xs font-semibold text-white transition-colors cursor-pointer",
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Camera, { className: "w-4 h-4 shrink-0" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Tirar foto" })]
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+										type: "button",
+										onClick: () => {
+											setShowFlashPicker(false);
+											setFlashError("");
+											setFlashSuccess("");
+											setFlashCameraMode("video");
+										},
+										className: "min-h-[40px] flex items-center justify-center gap-2 rounded-xl bg-teal-700 hover:bg-teal-800 px-3 py-2 text-xs font-semibold text-white transition-colors cursor-pointer",
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Film, { className: "w-4 h-4 shrink-0" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Gravar vídeo (20s)" })]
+									})]
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+									className: "grid grid-cols-2 gap-2",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+										type: "button",
+										onClick: () => {
+											var _flashImageInputRef$c;
+											return (_flashImageInputRef$c = flashImageInputRef.current) === null || _flashImageInputRef$c === void 0 ? void 0 : _flashImageInputRef$c.click();
+										},
+										className: "min-h-[38px] flex items-center justify-center gap-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 hover:bg-slate-100 dark:hover:bg-slate-800 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 transition-colors cursor-pointer",
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Image$1, { className: "w-4 h-4 text-teal-700 dark:text-teal-400" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Foto da galeria" })]
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+										type: "button",
+										onClick: () => {
+											var _flashVideoInputRef$c;
+											return (_flashVideoInputRef$c = flashVideoInputRef.current) === null || _flashVideoInputRef$c === void 0 ? void 0 : _flashVideoInputRef$c.click();
+										},
+										className: "min-h-[38px] flex items-center justify-center gap-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 hover:bg-slate-100 dark:hover:bg-slate-800 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 transition-colors cursor-pointer",
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Film, { className: "w-4 h-4 text-teal-700 dark:text-teal-400" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Vídeo da galeria" })]
+									})]
 								})]
 							}),
 							avatarError && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
 								className: "w-full text-xs font-medium text-red-600 dark:text-red-400",
 								children: avatarError
+							}),
+							flashError && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+								className: "w-full text-xs font-medium text-red-600 dark:text-red-400",
+								children: flashError
+							}),
+							flashSuccess && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+								className: "w-full text-xs font-medium text-emerald-700 dark:text-emerald-400",
+								children: flashSuccess
 							})
 						]
 					}),
@@ -24125,6 +25446,20 @@ var MyKeyPanel = ({ identity, onUpdateDisplayName, onUpdateAvatar, onCreateDispo
 						children: [copied ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Check, { className: "w-4 h-4" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Copy, { className: "w-4 h-4" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: copied ? "Código Copiado" : "Copiar Código" })]
 					}) })
 				]
+			}),
+			flashCameraMode && onPostFlash && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(FlashCameraModal, {
+				initialMode: flashCameraMode,
+				onCapture: async (file) => {
+					setFlashError("");
+					setFlashSuccess("");
+					const res = await onPostFlash(file);
+					if (res.ok) {
+						setFlashSuccess("Flash publicado! Expira automaticamente em 24h.");
+						window.setTimeout(() => setFlashSuccess(""), 3200);
+					}
+					return res;
+				},
+				onClose: () => setFlashCameraMode(null)
 			})
 		]
 	});
@@ -32927,6 +34262,7 @@ var FullscreenVideoRecorder = ({ peerName, viewOnce = false, onCancel, onSend })
 	});
 };
 // src/components/GroupLiveVideoPanel.tsx
+var TRANSPARENT_VIDEO_POSTER$1 = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
 function formatDuration$2(totalSeconds) {
 	const safe = Math.max(0, Math.floor(totalSeconds));
 	const mins = Math.floor(safe / 60);
@@ -32943,11 +34279,12 @@ var GroupLiveVideoPanel = ({ liveVideo, localStream, remoteStream, onRemoteCanva
 	const bgRemoteCanvasRef = (0, import_react.useRef)(null);
 	const [fitContain, setFitContain] = (0, import_react.useState)(false);
 	const [elapsedSec, setElapsedSec] = (0, import_react.useState)(0);
+	const [remoteVideoReady, setRemoteVideoReady] = (0, import_react.useState)(false);
 	const isHost = liveVideo.role === "host";
 	const transportMode = (_liveVideo$transportM = liveVideo.transportMode) !== null && _liveVideo$transportM !== void 0 ? _liveVideo$transportM : "p2p";
 	const showingP2pVideo = !isHost && transportMode === "p2p" && Boolean(remoteStream);
 	const showingRelayVideo = !isHost && transportMode === "relay";
-	const hasRemoteVisual = liveVideo.isCameraOn && (showingP2pVideo || showingRelayVideo && liveVideo.hasRemoteFrame);
+	const hasRemoteVisual = liveVideo.isCameraOn && (showingP2pVideo && remoteVideoReady || showingRelayVideo && liveVideo.hasRemoteFrame);
 	const setRemoteCanvasRefs = (node) => {
 		remoteCanvasNodeRef.current = node;
 		onRemoteCanvasRef(node);
@@ -32981,11 +34318,15 @@ var GroupLiveVideoPanel = ({ liveVideo, localStream, remoteStream, onRemoteCanva
 		fitContain
 	]);
 	(0, import_react.useEffect)(() => {
+		setRemoteVideoReady(false);
+	}, [remoteStream]);
+	(0, import_react.useEffect)(() => {
 		if (isHost) return;
 		const el = remoteVideoRef.current;
 		if (el) {
 			if (showingP2pVideo && remoteStream) {
 				if (el.srcObject !== remoteStream) el.srcObject = remoteStream;
+				if (el.readyState >= 2 && el.videoWidth > 0) setRemoteVideoReady(true);
 				el.play().catch(() => {});
 			} else if (el.srcObject) el.srcObject = null;
 		}
@@ -33087,6 +34428,10 @@ var GroupLiveVideoPanel = ({ liveVideo, localStream, remoteStream, onRemoteCanva
 					autoPlay: true,
 					muted: true,
 					playsInline: true,
+					controls: false,
+					disablePictureInPicture: true,
+					disableRemotePlayback: true,
+					poster: TRANSPARENT_VIDEO_POSTER$1,
 					"aria-hidden": "true",
 					className: `absolute inset-0 w-full h-full object-cover scale-110 blur-2xl opacity-75 pointer-events-none ${liveVideo.facingMode === "user" ? "-scale-x-100" : ""}`
 				}),
@@ -33095,6 +34440,10 @@ var GroupLiveVideoPanel = ({ liveVideo, localStream, remoteStream, onRemoteCanva
 					autoPlay: true,
 					muted: true,
 					playsInline: true,
+					controls: false,
+					disablePictureInPicture: true,
+					disableRemotePlayback: true,
+					poster: TRANSPARENT_VIDEO_POSTER$1,
 					className: `relative z-[1] w-full h-full ${fitContain ? "object-contain bg-transparent" : "object-cover bg-black"} ${liveVideo.facingMode === "user" ? "-scale-x-100" : ""} ${liveVideo.isCameraOn && localStream ? "block" : "hidden"}`
 				}),
 				(!liveVideo.isCameraOn || !localStream) && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
@@ -33105,11 +34454,15 @@ var GroupLiveVideoPanel = ({ liveVideo, localStream, remoteStream, onRemoteCanva
 					})]
 				})
 			] }) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
-				fitContain && showingP2pVideo && liveVideo.isCameraOn && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("video", {
+				fitContain && showingP2pVideo && remoteVideoReady && liveVideo.isCameraOn && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("video", {
 					ref: bgRemoteVideoRef,
 					autoPlay: true,
 					muted: true,
 					playsInline: true,
+					controls: false,
+					disablePictureInPicture: true,
+					disableRemotePlayback: true,
+					poster: TRANSPARENT_VIDEO_POSTER$1,
 					"aria-hidden": "true",
 					className: "absolute inset-0 w-full h-full object-cover scale-110 blur-2xl opacity-75 pointer-events-none"
 				}),
@@ -33123,14 +34476,27 @@ var GroupLiveVideoPanel = ({ liveVideo, localStream, remoteStream, onRemoteCanva
 					autoPlay: true,
 					muted: true,
 					playsInline: true,
-					className: `relative z-[1] w-full h-full ${fitContain ? "object-contain bg-transparent" : "object-cover bg-black"} ${showingP2pVideo && liveVideo.isCameraOn ? "block" : "hidden"}`
+					controls: false,
+					disablePictureInPicture: true,
+					disableRemotePlayback: true,
+					poster: TRANSPARENT_VIDEO_POSTER$1,
+					onLoadedData: () => {
+						var _remoteVideoRef$curre, _remoteVideoRef$curre2;
+						if (((_remoteVideoRef$curre = (_remoteVideoRef$curre2 = remoteVideoRef.current) === null || _remoteVideoRef$curre2 === void 0 ? void 0 : _remoteVideoRef$curre2.videoWidth) !== null && _remoteVideoRef$curre !== void 0 ? _remoteVideoRef$curre : 0) > 0) setRemoteVideoReady(true);
+					},
+					onPlaying: () => setRemoteVideoReady(true),
+					onResize: () => {
+						var _remoteVideoRef$curre3, _remoteVideoRef$curre4;
+						if (((_remoteVideoRef$curre3 = (_remoteVideoRef$curre4 = remoteVideoRef.current) === null || _remoteVideoRef$curre4 === void 0 ? void 0 : _remoteVideoRef$curre4.videoWidth) !== null && _remoteVideoRef$curre3 !== void 0 ? _remoteVideoRef$curre3 : 0) > 0) setRemoteVideoReady(true);
+					},
+					className: `absolute inset-0 z-[1] w-full h-full ${fitContain ? "object-contain bg-transparent" : "object-cover bg-black"} ${showingP2pVideo && remoteVideoReady && liveVideo.isCameraOn ? "opacity-100" : "opacity-0 pointer-events-none"}`
 				}),
 				/* @__PURE__ */ (0, import_jsx_runtime.jsx)("canvas", {
 					ref: setRemoteCanvasRefs,
 					className: `relative z-[1] w-full h-full ${fitContain ? "object-contain bg-transparent" : "object-cover bg-black"} ${showingRelayVideo && liveVideo.isCameraOn && liveVideo.hasRemoteFrame ? "block" : "hidden"}`
 				}),
 				!hasRemoteVisual && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-					className: "absolute inset-0 flex flex-col items-center justify-center bg-slate-950 text-slate-300 gap-2 px-4 text-center",
+					className: "absolute inset-0 z-[2] flex flex-col items-center justify-center bg-slate-950 text-slate-300 gap-2 px-4 text-center",
 					children: !liveVideo.isCameraOn ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(VideoOff, { className: "w-8 h-8 text-amber-400" }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
 						className: "text-sm font-medium",
 						children: [liveVideo.hostName, " pausou a câmera"]
@@ -33229,7 +34595,7 @@ function formatDuration$1(sec) {
 	const s = sec % 60;
 	return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
 }
-var GroupThreadPanel = ({ group, messages, contacts, myPeerId, isAppLocked = false, connectionState, voiceMask, uploadProgress, errorText, onClearError, onBack, onSendMessage, onSendFile, onConsumeViewOnce, onAddMembers, onRemoveMember, onRenameGroup, onUpdateGroupAvatar, onClearMessages, onLeaveGroup, onToggleMute, liveVideo, liveLocalStream, liveRemoteStream, onLiveRemoteCanvasRef, onStartLiveVideo, onAcceptLiveVideo, onDismissOrEndLiveVideo, onToggleLiveCamera, onSwitchLiveCamera }) => {
+var GroupThreadPanel = ({ group, messages, contacts, myPeerId, isAppLocked = false, connectionState, voiceMask, uploadProgress, errorText, onClearError, onBack, onSendMessage, onSendFile, onConsumeViewOnce, onDeleteMessage, onAddMembers, onRemoveMember, onRenameGroup, onUpdateGroupAvatar, onClearMessages, onLeaveGroup, onToggleMute, liveVideo, liveLocalStream, liveRemoteStream, onLiveRemoteCanvasRef, onStartLiveVideo, onAcceptLiveVideo, onDismissOrEndLiveVideo, onToggleLiveCamera, onSwitchLiveCamera }) => {
 	const [draftText, setDraftText] = (0, import_react.useState)("");
 	const [showInAppKeyboard, setShowInAppKeyboard] = (0, import_react.useState)(false);
 	const [keyboardCursorPos, setKeyboardCursorPos] = (0, import_react.useState)(0);
@@ -33242,6 +34608,7 @@ var GroupThreadPanel = ({ group, messages, contacts, myPeerId, isAppLocked = fal
 	const [newMessagesBelowCount, setNewMessagesBelowCount] = (0, import_react.useState)(0);
 	const [replyTarget, setReplyTarget] = (0, import_react.useState)(null);
 	const [highlightedMsgId, setHighlightedMsgId] = (0, import_react.useState)(null);
+	const [confirmDeleteMsgId, setConfirmDeleteMsgId] = (0, import_react.useState)(null);
 	const [showGroupMenu, setShowGroupMenu] = (0, import_react.useState)(false);
 	const [showInfo, setShowInfo] = (0, import_react.useState)(false);
 	const [editingName, setEditingName] = (0, import_react.useState)(false);
@@ -33516,6 +34883,12 @@ var GroupThreadPanel = ({ group, messages, contacts, myPeerId, isAppLocked = fal
 		setDraftText("");
 		setKeyboardCursorPos(0);
 		setReplyTarget(null);
+		if (liveVideo && liveVideo.status !== "incoming") {
+			var _composerTextareaRef$;
+			setShowInAppKeyboard(false);
+			(_composerTextareaRef$ = composerTextareaRef.current) === null || _composerTextareaRef$ === void 0 || _composerTextareaRef$.blur();
+			if (document.activeElement instanceof HTMLInputElement || document.activeElement instanceof HTMLTextAreaElement) document.activeElement.blur();
+		}
 		shouldAutoScrollRef.current = true;
 		setIsThreadScrolledUp(false);
 		setNewMessagesBelowCount(0);
@@ -33547,9 +34920,9 @@ var GroupThreadPanel = ({ group, messages, contacts, myPeerId, isAppLocked = fal
 		replyTarget
 	]);
 	const handleInAppKeyboardClose = (0, import_react.useCallback)(() => {
-		var _composerTextareaRef$;
+		var _composerTextareaRef$2;
 		setShowInAppKeyboard(false);
-		(_composerTextareaRef$ = composerTextareaRef.current) === null || _composerTextareaRef$ === void 0 || _composerTextareaRef$.blur();
+		(_composerTextareaRef$2 = composerTextareaRef.current) === null || _composerTextareaRef$2 === void 0 || _composerTextareaRef$2.blur();
 	}, []);
 	const handleStartRecordingAudio = async () => {
 		var _navigator$mediaDevic;
@@ -33984,11 +35357,36 @@ var GroupThreadPanel = ({ group, messages, contacts, myPeerId, isAppLocked = fal
 													title: msg.status === "read" ? "Visualizada" : msg.status === "sent" ? "Entregue" : msg.status === "received" ? "Recebida" : "Enviando / Na fila",
 													children: msg.status === "read" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(CheckCheck, { className: "w-3.5 h-3.5 text-sky-500 dark:text-sky-400 shrink-0" }) : msg.status === "sent" || msg.status === "received" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(CheckCheck, { className: "w-3.5 h-3.5 text-slate-400 dark:text-slate-500 shrink-0" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Check, { className: "w-3 h-3 text-slate-400 dark:text-slate-500 shrink-0" })
 												}),
-												/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+												isOutgoing && onDeleteMessage ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
 													"aria-hidden": "true",
 													children: "·"
-												}),
-												/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: msg.status === "read" ? "Visualizada" : msg.status === "sent" ? "Entregue" : msg.status === "received" ? "Recebida" : msg.status === "partial" ? "Entrega parcial" : "Enviando..." })
+												}), confirmDeleteMsgId === msg.id ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+													className: "inline-flex items-center gap-1.5",
+													children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+														type: "button",
+														onClick: () => {
+															setConfirmDeleteMsgId(null);
+															onDeleteMessage(group.id, msg.id);
+														},
+														className: "text-[11px] font-semibold text-red-600 dark:text-red-400 hover:underline cursor-pointer",
+														children: "Confirmar"
+													}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+														type: "button",
+														onClick: () => setConfirmDeleteMsgId(null),
+														className: "text-[11px] text-slate-400 hover:text-slate-600 dark:hover:text-slate-300 cursor-pointer",
+														children: "Cancelar"
+													})]
+												}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+													type: "button",
+													onClick: () => setConfirmDeleteMsgId(msg.id),
+													className: "inline-flex items-center gap-0.5 text-[11px] font-medium text-slate-500 hover:text-red-600 dark:text-slate-400 dark:hover:text-red-400 transition-colors cursor-pointer",
+													title: "Apagar mensagem para todos",
+													"aria-label": "Apagar mensagem para todos",
+													children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Apagar" })
+												})] }) : msg.status !== "read" ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+													"aria-hidden": "true",
+													children: "·"
+												}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: msg.status === "sent" ? "Entregue" : msg.status === "received" ? "Recebida" : msg.status === "partial" ? "Entrega parcial" : "Enviando..." })] }) : null
 											]
 										}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 											type: "button",
@@ -34001,8 +35399,8 @@ var GroupThreadPanel = ({ group, messages, contacts, myPeerId, isAppLocked = fal
 												});
 												setShowInAppKeyboard(true);
 												window.requestAnimationFrame(() => {
-													var _composerTextareaRef$2;
-													return (_composerTextareaRef$2 = composerTextareaRef.current) === null || _composerTextareaRef$2 === void 0 ? void 0 : _composerTextareaRef$2.focus();
+													var _composerTextareaRef$3;
+													return (_composerTextareaRef$3 = composerTextareaRef.current) === null || _composerTextareaRef$3 === void 0 ? void 0 : _composerTextareaRef$3.focus();
 												});
 											},
 											className: "shrink-0 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-slate-400 hover:text-teal-700 dark:text-slate-500 dark:hover:text-teal-400 hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors cursor-pointer",
@@ -34151,8 +35549,8 @@ var GroupThreadPanel = ({ group, messages, contacts, myPeerId, isAppLocked = fal
 										"data-form-type": "other",
 										"data-lpignore": "true",
 										onFocus: () => {
-											var _composerTextareaRef$3, _composerTextareaRef$4;
-											const pos = (_composerTextareaRef$3 = (_composerTextareaRef$4 = composerTextareaRef.current) === null || _composerTextareaRef$4 === void 0 ? void 0 : _composerTextareaRef$4.selectionEnd) !== null && _composerTextareaRef$3 !== void 0 ? _composerTextareaRef$3 : draftText.length;
+											var _composerTextareaRef$4, _composerTextareaRef$5;
+											const pos = (_composerTextareaRef$4 = (_composerTextareaRef$5 = composerTextareaRef.current) === null || _composerTextareaRef$5 === void 0 ? void 0 : _composerTextareaRef$5.selectionEnd) !== null && _composerTextareaRef$4 !== void 0 ? _composerTextareaRef$4 : draftText.length;
 											setKeyboardCursorPos(pos);
 											setShowInAppKeyboard(true);
 										},
@@ -35751,6 +37149,7 @@ var SeloMotorDigitalModal = ({ connectionState, auditSnapshot, onClose }) => {
 	});
 };
 // src/components/SilentVideoCallPanel.tsx
+var TRANSPARENT_VIDEO_POSTER = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
 function formatCallDuration(totalSeconds) {
 	const safe = Math.max(0, Math.floor(totalSeconds));
 	const mins = Math.floor(safe / 60);
@@ -35764,6 +37163,7 @@ var SilentVideoCallPanel = ({ peerName, status, durationSec, transportMode = "p2
 	const remoteCanvasNodeRef = (0, import_react.useRef)(null);
 	const bgRemoteCanvasRef = (0, import_react.useRef)(null);
 	const [fitContain, setFitContain] = (0, import_react.useState)(false);
+	const [remoteVideoReady, setRemoteVideoReady] = (0, import_react.useState)(false);
 	const setRemoteCanvasRefs = (node) => {
 		remoteCanvasNodeRef.current = node;
 		onRemoteCanvasRef(node);
@@ -35779,10 +37179,14 @@ var SilentVideoCallPanel = ({ peerName, status, durationSec, transportMode = "p2
 		isCameraOn
 	]);
 	(0, import_react.useEffect)(() => {
+		setRemoteVideoReady(false);
+	}, [remoteStream]);
+	(0, import_react.useEffect)(() => {
 		const el = remoteVideoRef.current;
 		if (el) {
 			if (transportMode === "p2p" && remoteStream) {
 				if (el.srcObject !== remoteStream) el.srcObject = remoteStream;
+				if (el.readyState >= 2 && el.videoWidth > 0) setRemoteVideoReady(true);
 				el.play().catch(() => {});
 			} else if (el.srcObject) el.srcObject = null;
 		}
@@ -35880,11 +37284,15 @@ var SilentVideoCallPanel = ({ peerName, status, durationSec, transportMode = "p2
 		"aria-label": "Chamada de vídeo fixa sem áudio",
 		className: "relative shrink-0 w-full h-[38dvh] min-h-[168px] max-h-[360px] sm:h-[44dvh] sm:max-h-[430px] bg-slate-950 border-b-2 border-teal-500/40 overflow-hidden select-none",
 		children: [
-			fitContain && showingP2pVideo && isRemoteCameraOn && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("video", {
+			fitContain && showingP2pVideo && remoteVideoReady && isRemoteCameraOn && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("video", {
 				ref: bgRemoteVideoRef,
 				autoPlay: true,
 				muted: true,
 				playsInline: true,
+				controls: false,
+				disablePictureInPicture: true,
+				disableRemotePlayback: true,
+				poster: TRANSPARENT_VIDEO_POSTER,
 				"aria-hidden": "true",
 				className: "absolute inset-0 w-full h-full object-cover scale-110 blur-2xl opacity-75 pointer-events-none"
 			}),
@@ -35898,14 +37306,27 @@ var SilentVideoCallPanel = ({ peerName, status, durationSec, transportMode = "p2
 				autoPlay: true,
 				muted: true,
 				playsInline: true,
-				className: `relative z-[1] w-full h-full ${fitContain ? "object-contain bg-transparent" : "object-cover bg-black"} ${showingP2pVideo && isRemoteCameraOn ? "block" : "hidden"}`
+				controls: false,
+				disablePictureInPicture: true,
+				disableRemotePlayback: true,
+				poster: TRANSPARENT_VIDEO_POSTER,
+				onLoadedData: () => {
+					var _remoteVideoRef$curre, _remoteVideoRef$curre2;
+					if (((_remoteVideoRef$curre = (_remoteVideoRef$curre2 = remoteVideoRef.current) === null || _remoteVideoRef$curre2 === void 0 ? void 0 : _remoteVideoRef$curre2.videoWidth) !== null && _remoteVideoRef$curre !== void 0 ? _remoteVideoRef$curre : 0) > 0) setRemoteVideoReady(true);
+				},
+				onPlaying: () => setRemoteVideoReady(true),
+				onResize: () => {
+					var _remoteVideoRef$curre3, _remoteVideoRef$curre4;
+					if (((_remoteVideoRef$curre3 = (_remoteVideoRef$curre4 = remoteVideoRef.current) === null || _remoteVideoRef$curre4 === void 0 ? void 0 : _remoteVideoRef$curre4.videoWidth) !== null && _remoteVideoRef$curre3 !== void 0 ? _remoteVideoRef$curre3 : 0) > 0) setRemoteVideoReady(true);
+				},
+				className: `absolute inset-0 z-[1] w-full h-full ${fitContain ? "object-contain bg-transparent" : "object-cover bg-black"} ${showingP2pVideo && remoteVideoReady && isRemoteCameraOn ? "opacity-100" : "opacity-0 pointer-events-none"}`
 			}),
 			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("canvas", {
 				ref: setRemoteCanvasRefs,
 				className: `relative z-[1] w-full h-full ${fitContain ? "object-contain bg-transparent" : "object-cover bg-black"} ${showingRelayVideo && isRemoteCameraOn && hasRemoteFrame ? "block" : "hidden"}`
 			}),
-			!(isLive && isRemoteCameraOn && (showingRelayVideo ? hasRemoteFrame : showingP2pVideo)) && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-				className: "absolute inset-0 flex flex-col items-center justify-center gap-2.5 bg-slate-950 text-center px-6",
+			!(isRemoteCameraOn && (showingRelayVideo ? isLive && hasRemoteFrame : showingP2pVideo && remoteVideoReady)) && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				className: "absolute inset-0 z-[2] flex flex-col items-center justify-center gap-2.5 bg-slate-950 text-center px-6",
 				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
 					className: `h-14 w-14 rounded-full flex items-center justify-center border ${isLive && !isRemoteCameraOn ? "bg-slate-800 border-slate-700 text-slate-300" : "bg-teal-500/15 border-teal-400/35 text-teal-300 animate-pulse"}`,
 					children: isLive && !isRemoteCameraOn ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(VideoOff, { className: "w-6 h-6" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Video, { className: "w-6 h-6" })
@@ -35948,6 +37369,10 @@ var SilentVideoCallPanel = ({ peerName, status, durationSec, transportMode = "p2
 							autoPlay: true,
 							muted: true,
 							playsInline: true,
+							controls: false,
+							disablePictureInPicture: true,
+							disableRemotePlayback: true,
+							poster: TRANSPARENT_VIDEO_POSTER,
 							className: `w-full h-full object-cover ${facingMode === "user" ? "-scale-x-100" : ""}`
 						}) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 							className: "w-full h-full flex flex-col items-center justify-center bg-slate-900 text-slate-400 gap-1",
@@ -36975,6 +38400,7 @@ function App() {
 	const [localVideoStreamState, setLocalVideoStreamState] = (0, import_react.useState)(null);
 	const [remoteVideoStreamState, setRemoteVideoStreamState] = (0, import_react.useState)(null);
 	const [copiedMsgId, setCopiedMsgId] = (0, import_react.useState)(null);
+	const [confirmDeleteMsgId, setConfirmDeleteMsgId] = (0, import_react.useState)(null);
 	const [unreadDividerByPeer, setUnreadDividerByPeer] = (0, import_react.useState)(null);
 	const lastVisitedChatKeyRef = (0, import_react.useRef)("");
 	const wasChatHiddenRef = (0, import_react.useRef)(false);
@@ -37208,6 +38634,7 @@ function App() {
 	const cloudVaultSyncInFlightRef = (0, import_react.useRef)(false);
 	const sendSilentRatchetResyncRef = (0, import_react.useRef)(async () => {});
 	const sendRelayHandshakeRef = (0, import_react.useRef)(() => false);
+	const silentHandshakePeersRef = (0, import_react.useRef)(/* @__PURE__ */ new Set());
 	const sendProfileAvatarToContactRef = (0, import_react.useRef)(async () => false);
 	const avatarAttemptKeyByPeerRef = (0, import_react.useRef)({});
 	const sentAvatarKeyByPeerRef = (0, import_react.useRef)((() => {
@@ -37224,6 +38651,19 @@ function App() {
 		try {
 			setSecureItem("selo_avatar_sync_v1", JSON.stringify(sentAvatarKeyByPeerRef.current));
 		} catch (_unused6) {}
+	}, []);
+	const [flashes, setFlashes] = (0, import_react.useState)(() => loadFlashes());
+	const [flashLog, setFlashLog] = (0, import_react.useState)(() => loadFlashPublishLog());
+	const [viewingFlashSession, setViewingFlashSession] = (0, import_react.useState)(null);
+	const flashesRef = (0, import_react.useRef)(flashes);
+	flashesRef.current = flashes;
+	const flashLogRef = (0, import_react.useRef)(flashLog);
+	flashLogRef.current = flashLog;
+	const flashAttemptKeyByPeerRef = (0, import_react.useRef)(/* @__PURE__ */ new Set());
+	const flashViewReceiptAttemptRef = (0, import_react.useRef)(/* @__PURE__ */ new Set());
+	const sentFlashIdsByPeerRef = (0, import_react.useRef)(loadFlashSyncMap());
+	const persistSentFlashMap = (0, import_react.useCallback)(() => {
+		saveFlashSyncMap(sentFlashIdsByPeerRef.current);
 	}, []);
 	const sendEncryptedMessageRef = (0, import_react.useRef)(() => false);
 	const sendSealedMessageRef = (0, import_react.useRef)(() => false);
@@ -37317,8 +38757,14 @@ function App() {
 			return next;
 		});
 	}, []);
-	const sendOrQueueHandshake = (0, import_react.useCallback)((peerId) => {
-		if (!sendRelayHandshakeRef.current("relay:request", peerId)) setOutboxHandshakes((prev) => {
+	const sendOrQueueHandshake = (0, import_react.useCallback)((peerId, silent) => {
+		if (sendRelayHandshakeRef.current("relay:request", peerId, silent)) {
+			silentHandshakePeersRef.current.delete(peerId);
+			return;
+		}
+		if (silent) silentHandshakePeersRef.current.add(peerId);
+		else silentHandshakePeersRef.current.delete(peerId);
+		setOutboxHandshakes((prev) => {
 			if (prev.includes(peerId)) return prev;
 			const next = [...prev, peerId].slice(-50);
 			outboxHandshakesRef.current = next;
@@ -37432,7 +38878,9 @@ function App() {
 		}
 		const effId = latestContact.myLocalIdentity || myId;
 		const targetId = latestContact.theirAliasId || latestContact.peerId;
-		if (appearanceRef.current.sealedSender !== false) {
+		const useSealed = appearanceRef.current.sealedSender !== false;
+		const isSilentPacket = Boolean(silent) || outboxKind === "control";
+		if (useSealed) {
 			const groupTag = groupId ? await computeGroupMuteTag({
 				routingId: targetId,
 				groupId,
@@ -37458,7 +38906,7 @@ function App() {
 				sealedEnvelope,
 				timestamp,
 				ephemeral,
-				...silent ? { silent: true } : {}
+				...isSilentPacket ? { silent: true } : {}
 			}) : false;
 			if (!sent && !ephemeral) enqueueOutboxItem({
 				id: envelopeId,
@@ -37469,7 +38917,7 @@ function App() {
 				iv: "dr3",
 				timestamp,
 				kind: outboxKind,
-				...silent ? { silent: true } : {}
+				...isSilentPacket ? { silent: true } : {}
 			});
 			return sent;
 		}
@@ -37480,7 +38928,7 @@ function App() {
 			iv: "dr3",
 			timestamp,
 			ephemeral,
-			...silent ? { silent: true } : {}
+			...isSilentPacket ? { silent: true } : {}
 		}) : false;
 		if (!sent && !ephemeral) enqueueOutboxItem({
 			id: envelopeId,
@@ -37489,7 +38937,7 @@ function App() {
 			iv: "dr3",
 			timestamp,
 			kind: outboxKind,
-			...silent ? { silent: true } : {}
+			...isSilentPacket ? { silent: true } : {}
 		});
 		return sent;
 	}, [enqueueOutboxItem]);
@@ -37691,7 +39139,9 @@ function App() {
 		} : g));
 	}, []);
 	const notifyIfNeeded = (0, import_react.useCallback)((_senderName, peerId, _body, blindSafeBody, groupId) => {
+		var _contactsRef$current$;
 		if (typeof document === "undefined") return;
+		if (!groupId && ((_contactsRef$current$ = contactsRef.current.find((c) => c.peerId === peerId)) === null || _contactsRef$current$ === void 0 ? void 0 : _contactsRef$current$.muted)) return;
 		const isHidden = document.visibilityState !== "visible";
 		if (hasNativeAndroidNotifications()) {
 			if (!isHidden) return;
@@ -38198,6 +39648,19 @@ function App() {
 							});
 							return;
 						}
+						if (ev.action === "delete-message") {
+							const targetMsgId = ev.msgId;
+							if (!targetMsgId) return;
+							const targetMsg = groupMessagesRef.current.find((m) => m.id === targetMsgId && m.groupId === existing.id);
+							if (!targetMsg || targetMsg.direction !== "incoming" || targetMsg.senderPeerId !== senderPeerId) return;
+							deleteAttachmentBlob(targetMsgId);
+							setGroupMessages((prev) => {
+								const next = prev.filter((m) => !(m.id === targetMsgId && m.groupId === existing.id));
+								groupMessagesRef.current = next;
+								return next;
+							});
+							return;
+						}
 						if (ev.action === "live-start") {
 							var _existing$members$fin5;
 							const liveCallId = ev.callId;
@@ -38650,6 +40113,95 @@ function App() {
 							} : c));
 							return;
 						}
+						if (ev.action === "flash-post") {
+							const now = Date.now();
+							if (ev.expiresAt <= now) return;
+							const incomingFlash = {
+								id: ev.flashId,
+								ownerPeerId: latestContact.peerId,
+								ownerName: latestContact.displayName,
+								mediaType: ev.mediaType,
+								mimeType: ev.mimeType,
+								filePointer: ev.filePointer,
+								createdAt: ev.createdAt,
+								expiresAt: ev.expiresAt,
+								viewed: false
+							};
+							setFlashes((prev) => {
+								if (prev.some((f) => f.id === incomingFlash.id && f.ownerPeerId === incomingFlash.ownerPeerId)) return prev;
+								const { active } = pruneExpiredFlashes([...prev, incomingFlash], now);
+								saveFlashes(active);
+								flashesRef.current = active;
+								return active;
+							});
+							(async () => {
+								try {
+									const blobKey = getFlashBlobKey(incomingFlash.id);
+									if (await loadAttachmentBlob(blobKey)) return;
+									const bytes = await downloadAndDecryptAttachment(incomingFlash.filePointer, true);
+									await saveAttachmentBlob(blobKey, new Blob([bytes], { type: incomingFlash.mimeType }));
+								} catch (_unused10) {}
+							})();
+							return;
+						}
+						if (ev.action === "flash-delete") {
+							const targetFlashId = ev.flashId;
+							setFlashes((prev) => {
+								const removed = prev.filter((f) => f.id === targetFlashId && f.ownerPeerId === latestContact.peerId);
+								if (removed.length === 0) return prev;
+								for (const item of removed) deleteAttachmentBlob(getFlashBlobKey(item.id));
+								const next = prev.filter((f) => !(f.id === targetFlashId && f.ownerPeerId === latestContact.peerId));
+								saveFlashes(next);
+								flashesRef.current = next;
+								return next;
+							});
+							return;
+						}
+						if (ev.action === "flash-viewed") {
+							const myId = identityRef.current;
+							if (!myId) return;
+							const targetFlashId = ev.flashId;
+							const viewerPeerId = latestContact.peerId;
+							(async () => {
+								try {
+									const viewerHash = await computeFlashViewerHash(targetFlashId, viewerPeerId);
+									setFlashes((prev) => {
+										let changed = false;
+										const next = prev.map((f) => {
+											if (f.id === targetFlashId && f.ownerPeerId === myId.peerId) {
+												const existingHashes = Array.isArray(f.viewerHashes) ? f.viewerHashes : [];
+												if (!existingHashes.includes(viewerHash)) {
+													changed = true;
+													return {
+														...f,
+														viewerHashes: [...existingHashes, viewerHash]
+													};
+												}
+											}
+											return f;
+										});
+										if (!changed) return prev;
+										saveFlashes(next);
+										flashesRef.current = next;
+										return next;
+									});
+								} catch (_unused11) {}
+							})();
+							return;
+						}
+						if (ev.action === "delete-message") {
+							const targetMsgId = ev.messageId;
+							if (!targetMsgId) return;
+							const targetMsg = messagesRef.current.find((m) => m.id === targetMsgId && m.contactPeerId === latestContact.peerId);
+							if (!targetMsg || targetMsg.direction !== "incoming") return;
+							deleteAttachmentBlob(targetMsgId);
+							setMessages((prev) => {
+								const next = prev.filter((m) => !(m.id === targetMsgId && m.contactPeerId === latestContact.peerId));
+								saveMessages(next);
+								return next;
+							});
+							return;
+						}
 						if (ev.action === "media-viewed") {
 							const viewedId = ev.messageId;
 							setMessages((prev) => {
@@ -38738,7 +40290,7 @@ function App() {
 											};
 											updateContactRatchet(rollingContact.peerId, reEnc.nextRatchet);
 											await deliverRatchetPayload(rollingContact, reEnc.rawPacket, msgItem.id, reEnc.envelope.ts, false, "chat");
-										} catch (_unused10) {}
+										} catch (_unused12) {}
 									});
 								}, 40);
 							}
@@ -38956,7 +40508,7 @@ function App() {
 			}
 			await handleIncomingRelayMessage(unsealed, matchedContact);
 			return;
-		} catch (_unused11) {}
+		} catch (_unused13) {}
 	}, [handleIncomingRelayMessage]);
 	const handleIncomingHandshake = (0, import_react.useCallback)(async (req) => {
 		const myId = identityRef.current;
@@ -38993,7 +40545,7 @@ function App() {
 		}
 		const existingContact = contactsRef.current.find((c) => c.peerId === derived.peerId);
 		if (existingContact) {
-			sendRelayHandshakeRef.current("relay:accept", derived.peerId);
+			sendRelayHandshakeRef.current("relay:accept", derived.peerId, true);
 			if (myId.avatarDataUrl && isValidSafeAvatarDataUrl(myId.avatarDataUrl)) {
 				delete sentAvatarKeyByPeerRef.current[existingContact.peerId];
 				delete avatarAttemptKeyByPeerRef.current[existingContact.peerId];
@@ -39027,7 +40579,7 @@ function App() {
 				timestamp: req.timestamp
 			}, ...prev];
 		});
-		notifyIfNeeded(req.fromName, derived.peerId, "Enviou a chave para conectar com você no Selo");
+		if (!req.silent) notifyIfNeeded(req.fromName, derived.peerId, "Enviou a chave para conectar com você no Selo");
 	}, [notifyIfNeeded, upsertContact]);
 	const handleDeliveryAck = (0, import_react.useCallback)((messageId, status) => {
 		setMessages((prev) => prev.map((m) => {
@@ -39089,7 +40641,7 @@ function App() {
 		try {
 			const res = await fetch(buildApiUrl("/api/rtc/ice-config"), {
 				cache: "no-store",
-				signal: AbortSignal.timeout(1200)
+				signal: AbortSignal.timeout(600)
 			});
 			if (res.ok) {
 				const data = await res.json();
@@ -39101,7 +40653,7 @@ function App() {
 					return data.iceServers;
 				}
 			}
-		} catch (_unused12) {}
+		} catch (_unused14) {}
 		return DEFAULT_VIDEO_RTC_ICE_SERVERS;
 	}, []);
 	const clearVideoCallTimers = (0, import_react.useCallback)(() => {
@@ -39123,7 +40675,7 @@ function App() {
 			pc.oniceconnectionstatechange = null;
 			try {
 				pc.close();
-			} catch (_unused13) {}
+			} catch (_unused15) {}
 			vcallPcRef.current = null;
 		}
 		vcallRemoteStreamRef.current = null;
@@ -39142,7 +40694,7 @@ function App() {
 			vcallLocalStreamRef.current.getTracks().forEach((t) => {
 				try {
 					t.stop();
-				} catch (_unused14) {}
+				} catch (_unused16) {}
 			});
 			vcallLocalStreamRef.current = null;
 		}
@@ -39247,7 +40799,7 @@ function App() {
 						transportMode: "relay"
 					} : prev;
 				});
-			} catch (_unused15) {
+			} catch (_unused17) {
 				var _activeVideoCallRef$c;
 				if (((_activeVideoCallRef$c = activeVideoCallRef.current) === null || _activeVideoCallRef$c === void 0 ? void 0 : _activeVideoCallRef$c.callId) === callId) {
 					cleanupVideoCall();
@@ -39266,7 +40818,7 @@ function App() {
 		closeVideoPeerConnectionSafely,
 		sendSealedVideoSignal
 	]);
-	const scheduleVideoP2pFallback = (0, import_react.useCallback)((callId, delayMs = 3500) => {
+	const scheduleVideoP2pFallback = (0, import_react.useCallback)((callId, delayMs = 2200) => {
 		if (vcallFallbackTimerRef.current !== null) window.clearTimeout(vcallFallbackTimerRef.current);
 		vcallFallbackTimerRef.current = window.setTimeout(() => {
 			var _activeVideoCallRef$c2;
@@ -39327,9 +40879,8 @@ function App() {
 				ev.track.onunmute = () => {
 					var _activeVideoCallRef$c6;
 					if (((_activeVideoCallRef$c6 = activeVideoCallRef.current) === null || _activeVideoCallRef$c6 === void 0 ? void 0 : _activeVideoCallRef$c6.callId) !== callId) return;
-					markConnected();
+					if (pc.connectionState === "connected" || pc.iceConnectionState === "connected" || pc.iceConnectionState === "completed") markConnected();
 				};
-				markConnected();
 			}
 		};
 		pc.onconnectionstatechange = () => {
@@ -39378,7 +40929,7 @@ function App() {
 				entry.pc.onconnectionstatechange = null;
 				entry.pc.oniceconnectionstatechange = null;
 				entry.pc.close();
-			} catch (_unused16) {}
+			} catch (_unused18) {}
 			entry.pc = null;
 		}
 		entry.pendingIce = [];
@@ -39402,7 +40953,7 @@ function App() {
 				groupLiveViewerPcRef.current.onconnectionstatechange = null;
 				groupLiveViewerPcRef.current.oniceconnectionstatechange = null;
 				groupLiveViewerPcRef.current.close();
-			} catch (_unused17) {}
+			} catch (_unused19) {}
 			groupLiveViewerPcRef.current = null;
 		}
 		groupLiveViewerPendingIceRef.current = [];
@@ -39428,7 +40979,7 @@ function App() {
 				entry.pc.onconnectionstatechange = null;
 				entry.pc.oniceconnectionstatechange = null;
 				entry.pc.close();
-			} catch (_unused18) {}
+			} catch (_unused20) {}
 			entry.pc = null;
 		}
 		entry.pendingIce = [];
@@ -39557,8 +41108,8 @@ function App() {
 			entry.fallbackTimer = window.setTimeout(() => {
 				entry.fallbackTimer = null;
 				if (groupLiveViewersRef.current.get(viewerContact.peerId) === entry && entry.pc === pc && entry.transportMode === "p2p" && pc.connectionState !== "connected" && pc.iceConnectionState !== "connected" && pc.iceConnectionState !== "completed") fallbackGroupLiveHostViewerToRelay(callId, viewerContact.peerId, true);
-			}, 3500);
-		} catch (_unused19) {
+			}, 2200);
+		} catch (_unused21) {
 			fallbackGroupLiveHostViewerToRelay(callId, viewerContact.peerId, true);
 		}
 	}, [
@@ -39676,7 +41227,7 @@ function App() {
 			resolvedCamOn = typeof inner.camOn === "boolean" ? inner.camOn : void 0;
 			unsealedOk = true;
 			break;
-		} catch (_unused20) {}
+		} catch (_unused22) {}
 		if (!unsealedOk || !known) return;
 		if (resolvedKind === "glive") {
 			if (!resolvedCallId.startsWith("glive_")) return;
@@ -39696,7 +41247,7 @@ function App() {
 						const queued = entry.pendingIce;
 						entry.pendingIce = [];
 						for (const cand of queued) await pc.addIceCandidate(cand).catch(() => {});
-					} catch (_unused21) {
+					} catch (_unused23) {
 						fallbackGroupLiveHostViewerToRelay(resolvedCallId, known.peerId, true);
 					}
 					return;
@@ -39792,9 +41343,8 @@ function App() {
 						ev.track.onunmute = () => {
 							var _groupLiveStateRef$cu10;
 							if (((_groupLiveStateRef$cu10 = groupLiveStateRef.current) === null || _groupLiveStateRef$cu10 === void 0 ? void 0 : _groupLiveStateRef$cu10.callId) !== resolvedCallId) return;
-							markViewerLive();
+							if (pc.connectionState === "connected" || pc.iceConnectionState === "connected" || pc.iceConnectionState === "completed") markViewerLive();
 						};
-						markViewerLive();
 					}
 				};
 				pc.onconnectionstatechange = () => {
@@ -39816,7 +41366,7 @@ function App() {
 					});
 					for (const t of pc.getTransceivers()) try {
 						t.direction = "recvonly";
-					} catch (_unused22) {}
+					} catch (_unused24) {}
 					const queued = groupLiveViewerPendingIceRef.current;
 					groupLiveViewerPendingIceRef.current = [];
 					for (const cand of queued) await pc.addIceCandidate(cand).catch(() => {});
@@ -39837,8 +41387,8 @@ function App() {
 						var _groupLiveStateRef$cu11;
 						groupLiveViewerFallbackTimerRef.current = null;
 						if (((_groupLiveStateRef$cu11 = groupLiveStateRef.current) === null || _groupLiveStateRef$cu11 === void 0 ? void 0 : _groupLiveStateRef$cu11.callId) === resolvedCallId && groupLiveViewerPcRef.current === pc && !groupLiveViewerRelayActiveRef.current && pc.connectionState !== "connected" && pc.iceConnectionState !== "connected" && pc.iceConnectionState !== "completed") fallbackGroupLiveViewerToRelay(resolvedCallId, true);
-					}, 3500);
-				} catch (_unused23) {
+					}, 2200);
+				} catch (_unused25) {
 					fallbackGroupLiveViewerToRelay(resolvedCallId, true);
 				}
 				return;
@@ -39865,6 +41415,7 @@ function App() {
 					key
 				};
 			}).catch(() => {});
+			fetchCallIceServers();
 			activeVideoCallRef.current = {
 				callId: resolvedCallId,
 				peerId: known.peerId,
@@ -39909,7 +41460,7 @@ function App() {
 						} : prev);
 						scheduleVideoP2pFallback(resolvedCallId);
 					}
-				} catch (_unused24) {
+				} catch (_unused26) {
 					activateVideoRelayFallback(resolvedCallId, true);
 				}
 				return;
@@ -40148,7 +41699,7 @@ function App() {
 					label: c.displayName || "Contato",
 					keyB64
 				});
-			} catch (_unused25) {}
+			} catch (_unused27) {}
 			if (!cancelled) {
 				liveKeysRef.current = derived;
 				syncNativeLiveSignalConfig(derived, audioMode, recipientSecretPhoto, photoMode, photoSourceMode);
@@ -40167,10 +41718,13 @@ function App() {
 	]);
 	(0, import_react.useEffect)(() => {
 		const mutedGroups = groups.filter((g) => Boolean(g.muted));
-		if (!identity || revokedPeers.length === 0 && mutedGroups.length === 0) {
+		const mutedContacts = contacts.filter((c) => Boolean(c.muted));
+		if (!identity || revokedPeers.length === 0 && mutedGroups.length === 0 && mutedContacts.length === 0) {
+			syncNativeMutedDirectPeerIds([]);
 			syncNativeNotificationFilterConfig([], [], []);
 			return;
 		}
+		const mutedDirectIds = Array.from(new Set(mutedContacts.flatMap((c) => [c.peerId, c.theirAliasId]).filter((id) => typeof id === "string" && id.trim().length > 0)));
 		let cancelled = false;
 		(async () => {
 			const primaryRoutingIds = /* @__PURE__ */ new Set([identity.peerId]);
@@ -40211,9 +41765,10 @@ function App() {
 						senderPeerId: member.peerId
 					});
 					mutedTagSet.add(tag);
-				} catch (_unused26) {}
+				} catch (_unused28) {}
 			}
 			if (cancelled) return;
+			syncNativeMutedDirectPeerIds(mutedDirectIds);
 			syncNativeNotificationFilterConfig(revokedPeers, Array.from(mutedTagSet), localIdentities);
 		})();
 		return () => {
@@ -40239,7 +41794,7 @@ function App() {
 					label: c.displayName || "Contato",
 					keyB64
 				});
-			} catch (_unused27) {}
+			} catch (_unused29) {}
 			liveKeysRef.current = derivedOnDemand;
 			candidateKeys = derivedOnDemand;
 		}
@@ -40263,7 +41818,7 @@ function App() {
 				useRecipientPhoto: decoded.useRecipientPhoto
 			});
 			return;
-		} catch (_unused28) {}
+		} catch (_unused30) {}
 	}, [
 		setPeerTyping,
 		setPeerRecordingAudio,
@@ -40284,7 +41839,7 @@ function App() {
 		onDeliveryAck: handleDeliveryAck,
 		onIncomingCallSignal: handleIncomingCallSignal,
 		onNameRejected: (info) => {
-			setComposerError(`${info.message} Toque em "Minha Chave" para escolher outro nome.`);
+			setComposerError(`${info.message} Toque em "Meu Perfil" para escolher outro nome.`);
 		}
 	});
 	connectionStateRef.current = connectionState;
@@ -40331,7 +41886,7 @@ function App() {
 					timestamp: Date.now(),
 					ephemeral: true
 				});
-			} catch (_unused29) {}
+			} catch (_unused31) {}
 		})();
 	}, []);
 	const sendTypingPacket = (0, import_react.useCallback)((peerId, isTyping) => {
@@ -40370,7 +41925,7 @@ function App() {
 					timestamp: Date.now(),
 					ephemeral: true
 				});
-			} catch (_unused30) {}
+			} catch (_unused32) {}
 		})();
 	}, []);
 	const notifyTypingActivity = (0, import_react.useCallback)((peerId, isTyping) => {
@@ -40409,7 +41964,11 @@ function App() {
 	(0, import_react.useEffect)(() => {
 		if (connectionState !== "connected" || outboxHandshakesRef.current.length === 0) return;
 		const remaining = [];
-		for (const peerId of outboxHandshakesRef.current) if (!sendRelayHandshake("relay:request", peerId)) remaining.push(peerId);
+		for (const peerId of outboxHandshakesRef.current) {
+			const isSilent = silentHandshakePeersRef.current.has(peerId);
+			if (sendRelayHandshake("relay:request", peerId, isSilent)) silentHandshakePeersRef.current.delete(peerId);
+			else remaining.push(peerId);
+		}
 		if (remaining.length !== outboxHandshakesRef.current.length) {
 			outboxHandshakesRef.current = remaining;
 			setOutboxHandshakes(remaining);
@@ -40419,6 +41978,9 @@ function App() {
 		outboxHandshakes.length,
 		sendRelayHandshake
 	]);
+	(0, import_react.useEffect)(() => {
+		if (connectionState === "connected") fetchCallIceServers();
+	}, [connectionState, fetchCallIceServers]);
 	const searchAllDirectories = (0, import_react.useCallback)(async (rawQuery, options) => {
 		const trimmed = rawQuery.trim();
 		if (connectionState !== "connected" || trimmed.length < 2) return [];
@@ -40580,7 +42142,11 @@ function App() {
 				const currentHandshakes = outboxHandshakesRef.current;
 				if (currentHandshakes.length > 0) {
 					const unackedHandshakes = [];
-					for (const peerId of currentHandshakes) if (!sendRelayHandshakeRef.current("relay:request", peerId)) unackedHandshakes.push(peerId);
+					for (const peerId of currentHandshakes) {
+						const isSilent = silentHandshakePeersRef.current.has(peerId);
+						if (sendRelayHandshakeRef.current("relay:request", peerId, isSilent)) silentHandshakePeersRef.current.delete(peerId);
+						else unackedHandshakes.push(peerId);
+					}
 					setOutboxHandshakes(unackedHandshakes);
 					outboxHandshakesRef.current = unackedHandshakes;
 					savePendingOutboxHandshakes(unackedHandshakes);
@@ -40717,7 +42283,7 @@ function App() {
 				})));
 				updateContactRatchet(latest.peerId, res.nextRatchet);
 				await deliverRatchetPayload(latest, res.rawPacket, res.envelope.id, res.envelope.ts, false, "control", true);
-			} catch (_unused31) {
+			} catch (_unused33) {
 				networkUnreadIds.forEach((id) => sentReadIdsRef.current.delete(id));
 			}
 		});
@@ -40849,7 +42415,7 @@ function App() {
 		const clampedPos = Math.min(Math.max(0, keyboardCursorPos), draftText.length);
 		if (document.activeElement === el) try {
 			el.setSelectionRange(clampedPos, clampedPos);
-		} catch (_unused32) {}
+		} catch (_unused34) {}
 		if (clampedPos >= draftText.length - 1) el.scrollTop = el.scrollHeight;
 	}, [
 		draftText,
@@ -40865,7 +42431,7 @@ function App() {
 		const clampedPos = Math.min(Math.max(0, searchCursorPos), searchQuery.length);
 		if (document.activeElement === el) try {
 			el.setSelectionRange(clampedPos, clampedPos);
-		} catch (_unused33) {}
+		} catch (_unused35) {}
 		if (clampedPos >= searchQuery.length - 1) el.scrollLeft = el.scrollWidth;
 	}, [
 		searchQuery,
@@ -40976,10 +42542,32 @@ function App() {
 	]);
 	const filteredContacts = (0, import_react.useMemo)(() => {
 		const q = searchQuery.trim().toLowerCase();
-		const sorted = [...contacts].sort((a, b) => (b.lastMessageAt || b.addedAt) - (a.lastMessageAt || a.addedAt));
+		const nowTs = Date.now();
+		const latestUnviewedFlashByPeer = /* @__PURE__ */ new Map();
+		const myPeerId = identity === null || identity === void 0 ? void 0 : identity.peerId;
+		for (const f of flashes) {
+			var _latestUnviewedFlashB;
+			if (f.ownerPeerId === myPeerId || f.viewed || f.expiresAt <= nowTs) continue;
+			const prev = (_latestUnviewedFlashB = latestUnviewedFlashByPeer.get(f.ownerPeerId)) !== null && _latestUnviewedFlashB !== void 0 ? _latestUnviewedFlashB : 0;
+			if (f.createdAt > prev) latestUnviewedFlashByPeer.set(f.ownerPeerId, f.createdAt);
+		}
+		const sorted = [...contacts].sort((a, b) => {
+			var _latestUnviewedFlashB2, _latestUnviewedFlashB3;
+			const flashA = (_latestUnviewedFlashB2 = latestUnviewedFlashByPeer.get(a.peerId)) !== null && _latestUnviewedFlashB2 !== void 0 ? _latestUnviewedFlashB2 : 0;
+			const flashB = (_latestUnviewedFlashB3 = latestUnviewedFlashByPeer.get(b.peerId)) !== null && _latestUnviewedFlashB3 !== void 0 ? _latestUnviewedFlashB3 : 0;
+			if (flashA > 0 && flashB === 0) return -1;
+			if (flashB > 0 && flashA === 0) return 1;
+			if (flashA > 0 && flashB > 0 && flashA !== flashB) return flashB - flashA;
+			return (b.lastMessageAt || b.addedAt) - (a.lastMessageAt || a.addedAt);
+		});
 		if (!q) return sorted;
 		return sorted.filter((c) => c.displayName.toLowerCase().includes(q) || c.peerId.toLowerCase().includes(q));
-	}, [contacts, searchQuery]);
+	}, [
+		contacts,
+		flashes,
+		identity === null || identity === void 0 ? void 0 : identity.peerId,
+		searchQuery
+	]);
 	const { unreadByPeer, totalUnreadCount } = (0, import_react.useMemo)(() => {
 		const counts = {};
 		let total = 0;
@@ -41208,7 +42796,7 @@ function App() {
 		const clampedPos = Math.min(Math.max(0, onboardingCursorPos), currentVal.length);
 		if (document.activeElement === el) try {
 			el.setSelectionRange(clampedPos, clampedPos);
-		} catch (_unused34) {}
+		} catch (_unused36) {}
 		if (clampedPos >= currentVal.length - 1) el.scrollLeft = el.scrollWidth;
 	}, [
 		identity,
@@ -41230,7 +42818,7 @@ function App() {
 					block: "center",
 					behavior: "smooth"
 				});
-			} catch (_unused35) {}
+			} catch (_unused37) {}
 		});
 		return () => window.cancelAnimationFrame(raf);
 	}, [
@@ -41580,7 +43168,7 @@ function App() {
 						...latest,
 						ratchet: res.nextRatchet
 					}, res.rawPacket, res.envelope.id, res.envelope.ts, false, isSilentGroupEvent ? "control" : "chat", isSilentGroupEvent, event.groupId)) delivered += 1;
-				} catch (_unused36) {}
+				} catch (_unused38) {}
 			});
 		}));
 		return {
@@ -42053,6 +43641,26 @@ function App() {
 			sentAt: now
 		});
 	}, [fanOutGroupEvent]);
+	const handleDeleteGroupMessageForEveryone = (0, import_react.useCallback)(async (groupId, msgId) => {
+		const myId = identityRef.current;
+		const group = groupsRef.current.find((g) => g.id === groupId);
+		if (!myId || !group) return;
+		if (!groupMessagesRef.current.find((m) => m.id === msgId && m.groupId === groupId && m.direction === "outgoing")) return;
+		deleteAttachmentBlob(msgId);
+		setGroupMessages((prev) => {
+			const next = prev.filter((m) => !(m.id === msgId && m.groupId === groupId));
+			groupMessagesRef.current = next;
+			return next;
+		});
+		setConfirmDeleteMsgId((cur) => cur === msgId ? null : cur);
+		await fanOutGroupEvent(group.members.map((m) => m.peerId), {
+			action: "delete-message",
+			groupId,
+			msgId,
+			senderName: myId.displayName,
+			sentAt: Date.now()
+		});
+	}, [fanOutGroupEvent]);
 	const handleLeaveGroup = (0, import_react.useCallback)(async (groupId, options) => {
 		const myId = identityRef.current;
 		const group = groupsRef.current.find((g) => g.id === groupId);
@@ -42131,6 +43739,16 @@ function App() {
 				muted: !g.muted
 			} : g);
 			groupsRef.current = next;
+			return next;
+		});
+	}, []);
+	const handleToggleContactMute = (0, import_react.useCallback)((peerId) => {
+		setContacts((prev) => {
+			const next = prev.map((c) => c.peerId === peerId ? {
+				...c,
+				muted: !c.muted
+			} : c);
+			contactsRef.current = next;
 			return next;
 		});
 	}, []);
@@ -42273,7 +43891,7 @@ function App() {
 		let aesKey;
 		try {
 			aesKey = await deriveSilentVideoCallKey((hostContact.myLocalIdentity || myId).privateKeyJwk, hostContact.publicKeyJwk, live.callId);
-		} catch (_unused37) {
+		} catch (_unused39) {
 			setGroupComposerError("Falha ao preparar a chave de vídeo cifrada.");
 			cleanupGroupLiveVideo();
 			return;
@@ -42305,7 +43923,7 @@ function App() {
 			var _groupLiveStateRef$cu14;
 			groupLiveViewerFallbackTimerRef.current = null;
 			if (((_groupLiveStateRef$cu14 = groupLiveStateRef.current) === null || _groupLiveStateRef$cu14 === void 0 ? void 0 : _groupLiveStateRef$cu14.callId) === callId && groupLiveStateRef.current.role === "viewer" && !groupLiveViewerPcRef.current && !groupLiveViewerRelayActiveRef.current) fallbackGroupLiveViewerToRelay(callId, false);
-		}, 5500);
+		}, 2800);
 		await fanOutGroupEvent([live.hostPeerId], {
 			action: "live-join",
 			groupId,
@@ -42379,7 +43997,7 @@ function App() {
 		let nextStream;
 		try {
 			nextStream = await acquireSilentVideoStream(nextFacing);
-		} catch (_unused38) {
+		} catch (_unused40) {
 			return;
 		}
 		const latest = groupLiveStateRef.current;
@@ -42957,7 +44575,7 @@ function App() {
 			recordingTimerRef.current = window.setInterval(() => {
 				setRecordingSeconds((prev) => prev + 1);
 			}, 1e3);
-		} catch (_unused39) {
+		} catch (_unused41) {
 			cleanupAudioRecorder();
 			setComposerError("Permita o acesso ao microfone para gravar e enviar áudio.");
 		}
@@ -43033,7 +44651,7 @@ function App() {
 			myAliasId: generateDisposableMailboxId()
 		};
 		upsertContact(nextContact);
-		sendRelayHandshake("relay:accept", req.fromPeerId);
+		sendRelayHandshake("relay:accept", req.fromPeerId, true);
 		setPendingRequests((prev) => prev.filter((p) => p.fromPeerId !== req.fromPeerId));
 		const myAvatar = (_identityRef$current3 = identityRef.current) === null || _identityRef$current3 === void 0 ? void 0 : _identityRef$current3.avatarDataUrl;
 		if (myAvatar && isValidSafeAvatarDataUrl(myAvatar)) {
@@ -43048,6 +44666,7 @@ function App() {
 		if (!identity) return;
 		const derived = await derivePeerIdAndFingerprint(peer.publicKeyJwk);
 		const safety = await computeSafetyVerification(identity.publicKeyJwk, peer.publicKeyJwk);
+		const wasRevoked = revokedPeersRef.current.includes(derived.peerId);
 		upsertContact({
 			peerId: derived.peerId,
 			displayName: peer.displayName,
@@ -43061,7 +44680,7 @@ function App() {
 			addedAt: Date.now(),
 			myAliasId: generateDisposableMailboxId()
 		});
-		sendOrQueueHandshake(derived.peerId);
+		sendOrQueueHandshake(derived.peerId, wasRevoked);
 		setSearchQuery("");
 		setDirectoryMatches([]);
 	};
@@ -43142,6 +44761,297 @@ function App() {
 		});
 		for (const peer of contactsRef.current) sendProfileAvatarToContact(peer.peerId, cleanAvatar, peer);
 	}, [persistSentAvatarMap, sendProfileAvatarToContact]);
+	(0, import_react.useEffect)(() => {
+		const prune = () => {
+			const now = Date.now();
+			setFlashes((prev) => {
+				const { active, expired } = pruneExpiredFlashes(prev, now);
+				if (expired.length === 0) return prev;
+				for (const item of expired) deleteAttachmentBlob(getFlashBlobKey(item.id));
+				saveFlashes(active);
+				flashesRef.current = active;
+				return active;
+			});
+			setFlashLog((prev) => {
+				const clean = pruneFlashLog(prev, now);
+				if (clean.length === prev.length) return prev;
+				saveFlashPublishLog(clean);
+				flashLogRef.current = clean;
+				return clean;
+			});
+		};
+		const timer = window.setInterval(prune, 6e4);
+		return () => window.clearInterval(timer);
+	}, []);
+	const sendFlashControlToContact = (0, import_react.useCallback)(async (peerId, controlEvent, fallbackContact) => {
+		const myId = identityRef.current;
+		if (!myId) return false;
+		let delivered = false;
+		await withPeerLock(peerId, async () => {
+			try {
+				const latestContact = contactsRef.current.find((c) => c.peerId === peerId) || fallbackContact;
+				if (!latestContact || latestContact.keyChangeBlocked) return;
+				const wireBytes = padWirePayload(encodeControlWirePayload(controlEvent));
+				const res = await ratchetEncryptBytes(latestContact.myLocalIdentity || myId, latestContact, wireBytes);
+				updateContactRatchet(latestContact.peerId, res.nextRatchet);
+				if (await deliverRatchetPayload({
+					...latestContact,
+					ratchet: res.nextRatchet
+				}, res.rawPacket, res.envelope.id, res.envelope.ts, false, "control", true)) {
+					delivered = true;
+					if (controlEvent.action === "flash-post") {
+						const prevList = sentFlashIdsByPeerRef.current[latestContact.peerId] || [];
+						if (!prevList.includes(controlEvent.flashId)) {
+							sentFlashIdsByPeerRef.current[latestContact.peerId] = [...prevList, controlEvent.flashId].slice(-40);
+							persistSentFlashMap();
+						}
+					}
+				}
+			} catch (_unused42) {}
+		});
+		return delivered;
+	}, [
+		deliverRatchetPayload,
+		persistSentFlashMap,
+		updateContactRatchet,
+		withPeerLock
+	]);
+	(0, import_react.useEffect)(() => {
+		if (connectionState !== "connected" || !identity) {
+			flashAttemptKeyByPeerRef.current.clear();
+			flashViewReceiptAttemptRef.current.clear();
+			return;
+		}
+		const now = Date.now();
+		const ownActive = flashes.filter((f) => f.ownerPeerId === identity.peerId && f.expiresAt > now);
+		if (ownActive.length > 0) for (const peer of contacts) {
+			if (peer.keyChangeBlocked || revokedPeersRef.current.includes(peer.peerId)) continue;
+			if (peer.source === "directory" && !peer.ratchet && !peer.theirAliasId && !peer.lastMessageAt) continue;
+			const alreadySent = new Set(sentFlashIdsByPeerRef.current[peer.peerId] || []);
+			for (const item of ownActive) {
+				if (alreadySent.has(item.id)) continue;
+				const attemptKey = `${peer.peerId}:${item.id}`;
+				if (flashAttemptKeyByPeerRef.current.has(attemptKey)) continue;
+				flashAttemptKeyByPeerRef.current.add(attemptKey);
+				sendFlashControlToContact(peer.peerId, {
+					action: "flash-post",
+					flashId: item.id,
+					mediaType: item.mediaType,
+					mimeType: item.mimeType,
+					filePointer: item.filePointer,
+					createdAt: item.createdAt,
+					expiresAt: item.expiresAt,
+					sentAt: now
+				}, peer).then((ok) => {
+					if (!ok) flashAttemptKeyByPeerRef.current.delete(attemptKey);
+				});
+			}
+		}
+		const pendingReceipts = flashes.filter((f) => f.ownerPeerId !== identity.peerId && f.expiresAt > now && f.viewed && !f.viewReceiptSent);
+		for (const item of pendingReceipts) {
+			if (flashViewReceiptAttemptRef.current.has(item.id)) continue;
+			const ownerPeer = contacts.find((c) => c.peerId === item.ownerPeerId);
+			if (!ownerPeer || ownerPeer.keyChangeBlocked) continue;
+			flashViewReceiptAttemptRef.current.add(item.id);
+			sendFlashControlToContact(ownerPeer.peerId, {
+				action: "flash-viewed",
+				flashId: item.id,
+				sentAt: now
+			}, ownerPeer).then((ok) => {
+				if (ok) setFlashes((prev) => {
+					let changed = false;
+					const next = prev.map((f) => {
+						if (f.id === item.id && !f.viewReceiptSent) {
+							changed = true;
+							return {
+								...f,
+								viewReceiptSent: true
+							};
+						}
+						return f;
+					});
+					if (!changed) return prev;
+					saveFlashes(next);
+					flashesRef.current = next;
+					return next;
+				});
+				else flashViewReceiptAttemptRef.current.delete(item.id);
+			});
+		}
+	}, [
+		connectionState,
+		contacts,
+		flashes,
+		identity,
+		sendFlashControlToContact
+	]);
+	const handlePostFlash = (0, import_react.useCallback)(async (file) => {
+		const myId = identityRef.current;
+		if (!myId) return {
+			ok: false,
+			error: "Identidade indisponível."
+		};
+		if (connectionState !== "connected") return {
+			ok: false,
+			error: "Conecte-se à Rede Local para publicar um Flash."
+		};
+		const now = Date.now();
+		const recentLog = pruneFlashLog(flashLogRef.current, now);
+		const prepared = await prepareFlashMedia(file);
+		const pointer = await encryptAndUploadAttachment(prepared.blob);
+		const flashId = `fl_${crypto.randomUUID().replace(/-/g, "").slice(0, 20)}`;
+		const expiresAt = now + FLASH_TTL_MS;
+		await saveAttachmentBlob(getFlashBlobKey(flashId), prepared.blob);
+		const newItem = {
+			id: flashId,
+			ownerPeerId: myId.peerId,
+			ownerName: myId.displayName,
+			mediaType: prepared.mediaType,
+			mimeType: prepared.mimeType,
+			filePointer: pointer,
+			createdAt: now,
+			expiresAt,
+			viewed: false
+		};
+		const nextLog = [...recentLog, now];
+		flashLogRef.current = nextLog;
+		setFlashLog(nextLog);
+		saveFlashPublishLog(nextLog);
+		setFlashes((prev) => {
+			const { active } = pruneExpiredFlashes([...prev, newItem], now);
+			saveFlashes(active);
+			flashesRef.current = active;
+			return active;
+		});
+		const controlPayload = {
+			action: "flash-post",
+			flashId,
+			mediaType: prepared.mediaType,
+			mimeType: prepared.mimeType,
+			filePointer: pointer,
+			createdAt: now,
+			expiresAt,
+			sentAt: now
+		};
+		for (const peer of contactsRef.current) {
+			if (peer.keyChangeBlocked || revokedPeersRef.current.includes(peer.peerId)) continue;
+			if (peer.source === "directory" && !peer.ratchet && !peer.theirAliasId && !peer.lastMessageAt) continue;
+			flashAttemptKeyByPeerRef.current.add(`${peer.peerId}:${flashId}`);
+			sendFlashControlToContact(peer.peerId, controlPayload, peer).then((ok) => {
+				if (!ok) flashAttemptKeyByPeerRef.current.delete(`${peer.peerId}:${flashId}`);
+			});
+		}
+		return { ok: true };
+	}, [connectionState, sendFlashControlToContact]);
+	const handleDeleteOwnFlash = (0, import_react.useCallback)((flashId) => {
+		const myId = identityRef.current;
+		if (!myId) return;
+		const target = flashesRef.current.find((f) => f.id === flashId && f.ownerPeerId === myId.peerId);
+		if (!target) return;
+		deleteAttachmentBlob(getFlashBlobKey(flashId));
+		deleteRemoteEncryptedAttachment(target.filePointer.id, target.filePointer.deleteToken);
+		setFlashes((prev) => {
+			const next = prev.filter((f) => !(f.id === flashId && f.ownerPeerId === myId.peerId));
+			saveFlashes(next);
+			flashesRef.current = next;
+			return next;
+		});
+		const delEvent = {
+			action: "flash-delete",
+			flashId,
+			sentAt: Date.now()
+		};
+		for (const peer of contactsRef.current) {
+			if (peer.keyChangeBlocked || revokedPeersRef.current.includes(peer.peerId)) continue;
+			sendFlashControlToContact(peer.peerId, delEvent, peer);
+		}
+	}, [sendFlashControlToContact]);
+	const handleMarkFlashViewed = (0, import_react.useCallback)((flashId) => {
+		const myId = identityRef.current;
+		const target = flashesRef.current.find((f) => f.id === flashId);
+		setFlashes((prev) => {
+			let changed = false;
+			const next = prev.map((f) => {
+				if (f.id === flashId && !f.viewed) {
+					changed = true;
+					return {
+						...f,
+						viewed: true
+					};
+				}
+				return f;
+			});
+			if (!changed) return prev;
+			saveFlashes(next);
+			flashesRef.current = next;
+			return next;
+		});
+		if (myId && target && target.ownerPeerId !== myId.peerId && !target.viewReceiptSent && !flashViewReceiptAttemptRef.current.has(flashId) && connectionStateRef.current === "connected") {
+			const ownerPeer = contactsRef.current.find((c) => c.peerId === target.ownerPeerId);
+			if (ownerPeer && !ownerPeer.keyChangeBlocked) {
+				flashViewReceiptAttemptRef.current.add(flashId);
+				sendFlashControlToContact(ownerPeer.peerId, {
+					action: "flash-viewed",
+					flashId,
+					sentAt: Date.now()
+				}, ownerPeer).then((ok) => {
+					if (ok) setFlashes((prev) => {
+						let changed = false;
+						const next = prev.map((f) => {
+							if (f.id === flashId && !f.viewReceiptSent) {
+								changed = true;
+								return {
+									...f,
+									viewReceiptSent: true
+								};
+							}
+							return f;
+						});
+						if (!changed) return prev;
+						saveFlashes(next);
+						flashesRef.current = next;
+						return next;
+					});
+					else flashViewReceiptAttemptRef.current.delete(flashId);
+				});
+			}
+		}
+	}, [sendFlashControlToContact]);
+	const handleDeleteChatMessageForEveryone = (0, import_react.useCallback)(async (contactPeerId, messageId) => {
+		if (!messagesRef.current.find((m) => m.id === messageId && m.contactPeerId === contactPeerId && m.direction === "outgoing")) return;
+		deleteAttachmentBlob(messageId);
+		setMessages((prev) => {
+			const next = prev.filter((m) => !(m.id === messageId && m.contactPeerId === contactPeerId));
+			saveMessages(next);
+			return next;
+		});
+		setOutbox((prev) => {
+			const next = prev.filter((item) => item.id !== messageId);
+			if (next.length === prev.length) return prev;
+			outboxRef.current = next;
+			return next;
+		});
+		setConfirmDeleteMsgId((cur) => cur === messageId ? null : cur);
+		await sendFlashControlToContact(contactPeerId, {
+			action: "delete-message",
+			messageId,
+			sentAt: Date.now()
+		});
+	}, [sendFlashControlToContact]);
+	const openFlashViewer = (0, import_react.useCallback)((ownerPeerId) => {
+		const myId = identityRef.current;
+		const nowTs = Date.now();
+		const active = flashesRef.current.filter((f) => f.ownerPeerId === ownerPeerId && f.expiresAt > nowTs).sort((a, b) => a.createdAt - b.createdAt);
+		if (active.length === 0) return;
+		const list = Boolean(myId && ownerPeerId === myId.peerId) ? active : (() => {
+			const unviewed = active.filter((f) => !f.viewed);
+			return unviewed.length > 0 ? unviewed : active;
+		})();
+		setViewingFlashSession({
+			ownerPeerId,
+			flashIds: list.map((f) => f.id)
+		});
+	}, []);
 	const handleToggleVerified = (peerId) => {
 		var _identityRef$current4;
 		let becameVerified = false;
@@ -43206,7 +45116,7 @@ function App() {
 				})) successCount++;
 			}
 			return successCount > 0;
-		} catch (_unused40) {
+		} catch (_unused43) {
 			return false;
 		} finally {
 			setSendingTactile(false);
@@ -43302,7 +45212,7 @@ function App() {
 				cleanupVideoCall();
 				setComposerError("Não foi possível iniciar a chamada de vídeo. Verifique a conexão.");
 			}
-		} catch (_unused41) {
+		} catch (_unused44) {
 			cleanupVideoCall();
 			setComposerError("Permita o acesso à câmera para iniciar a chamada de vídeo sem áudio.");
 		}
@@ -43402,11 +45312,11 @@ function App() {
 					await activateVideoRelayFallback(callId, true);
 					return;
 				}
-				scheduleVideoP2pFallback(callId, 3500);
-			} catch (_unused42) {
+				scheduleVideoP2pFallback(callId, 2200);
+			} catch (_unused45) {
 				await activateVideoRelayFallback(callId, true);
 			}
-		} catch (_unused43) {
+		} catch (_unused46) {
 			cleanupVideoCall();
 			setComposerError("Não foi possível abrir a câmera para atender o vídeo.");
 		}
@@ -43469,7 +45379,7 @@ function App() {
 			oldStream === null || oldStream === void 0 || oldStream.getTracks().forEach((t) => {
 				try {
 					t.stop();
-				} catch (_unused44) {}
+				} catch (_unused47) {}
 			});
 			await new Promise((resolve) => window.setTimeout(resolve, 80));
 			const newStream = await acquireSilentVideoStream(nextFacing, oldDeviceId);
@@ -43498,7 +45408,7 @@ function App() {
 				...prev,
 				facingMode: nextFacing
 			} : prev);
-		} catch (_unused45) {
+		} catch (_unused48) {
 			try {
 				var _activeVideoCallRef$c20;
 				const restored = await acquireSilentVideoStream(prevFacing);
@@ -43515,7 +45425,7 @@ function App() {
 					}
 					if (vcallRelayRef.current) vcallRelayRef.current.replaceStream(restored);
 				} else restored.getTracks().forEach((t) => t.stop());
-			} catch (_unused46) {}
+			} catch (_unused49) {}
 		}
 	};
 	const handleClearContactMessages = (0, import_react.useCallback)((peerId, clearBoth) => {
@@ -44311,11 +46221,11 @@ function App() {
 							className: `py-4 border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center gap-1.5 ${showVaultModal ? "border-teal-700 dark:border-teal-400 text-slate-900 dark:text-slate-100" : "border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100"}`,
 							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(VaultSafeIcon, { className: "w-4 h-4" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Cofre" })]
 						}),
-						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 							type: "button",
 							onClick: () => setActiveView("my-key"),
-							className: `py-4 border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${activeView === "my-key" ? "border-teal-700 dark:border-teal-400 text-slate-900 dark:text-slate-100" : "border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100"}`,
-							children: "Minha Chave"
+							className: `py-4 border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center gap-1.5 ${activeView === "my-key" ? "border-teal-700 dark:border-teal-400 text-slate-900 dark:text-slate-100" : "border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100"}`,
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(User, { className: "w-4 h-4 shrink-0" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Meu Perfil" })]
 						}),
 						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 							type: "button",
@@ -44777,17 +46687,27 @@ function App() {
 									const unreadCount = unreadByPeer[contact.peerId] || 0;
 									const isPeerOnline = connectionState === "connected" && Boolean(onlinePeers[contact.peerId] || contact.theirAliasId && onlinePeers[contact.theirAliasId]);
 									const previewText = lastMsg ? lastMsg.plaintext.trim() || (lastMsg.attachment ? lastMsg.attachment.name || "Arquivo recebido" : "") : "";
-									return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-										type: "button",
-										onClick: () => {
-											if (isMultiSelectPulseMode) {
-												setSelectedPeerIdsForPulse((prev) => prev.includes(contact.peerId) ? prev.filter((id) => id !== contact.peerId) : [...prev, contact.peerId]);
-												return;
+									const nowFlashTs = Date.now();
+									const hasUnviewedFlash = !isMultiSelectPulseMode && flashes.some((f) => f.ownerPeerId === contact.peerId && f.expiresAt > nowFlashTs && !f.viewed);
+									const openContactRow = () => {
+										if (isMultiSelectPulseMode) {
+											setSelectedPeerIdsForPulse((prev) => prev.includes(contact.peerId) ? prev.filter((id) => id !== contact.peerId) : [...prev, contact.peerId]);
+											return;
+										}
+										setSelectedGroupId(null);
+										setSelectedPeerId(contact.peerId);
+										setShowChatManageMenu(false);
+										setActiveView("chats");
+									};
+									return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+										role: "button",
+										tabIndex: 0,
+										onClick: openContactRow,
+										onKeyDown: (e) => {
+											if (e.key === "Enter" || e.key === " ") {
+												e.preventDefault();
+												openContactRow();
 											}
-											setSelectedGroupId(null);
-											setSelectedPeerId(contact.peerId);
-											setShowChatManageMenu(false);
-											setActiveView("chats");
 										},
 										className: `w-full min-h-[68px] px-4 py-3 flex items-center gap-3 text-left transition-colors cursor-pointer ${isSelected ? "bg-teal-50/70 dark:bg-teal-950/50" : isPulseChecked ? "bg-teal-50/40 dark:bg-teal-950/30" : unreadCount > 0 ? "bg-teal-50/35 dark:bg-teal-950/20 hover:bg-teal-50/60 dark:hover:bg-teal-950/35" : "hover:bg-slate-50 dark:hover:bg-slate-800/60"}`,
 										children: [
@@ -44801,25 +46721,57 @@ function App() {
 											}),
 											/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 												className: "relative shrink-0",
-												children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-													className: `h-10 w-10 rounded-full text-sm font-semibold flex items-center justify-center overflow-hidden ${isSelected ? "bg-teal-700 text-white" : "bg-slate-200 dark:bg-slate-800 text-slate-800 dark:text-slate-100"}`,
-													children: contact.avatarDataUrl && isValidSafeAvatarDataUrl(contact.avatarDataUrl) ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", {
-														src: contact.avatarDataUrl,
-														alt: contact.displayName,
-														className: "h-full w-full object-cover"
-													}) : contact.displayName.slice(0, 2).toUpperCase()
-												}), connectionState === "connected" && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-													title: isPeerOnline ? "Online agora" : "Offline · Recebe ao conectar",
-													className: `absolute -bottom-0.5 -right-0.5 h-3 w-3 rounded-full border-2 border-white dark:border-slate-900 ${isPeerOnline ? "bg-emerald-500" : "bg-slate-400 dark:bg-slate-600"}`
-												})]
+												children: [
+													hasUnviewedFlash ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+														type: "button",
+														onClick: (e) => {
+															e.stopPropagation();
+															openFlashViewer(contact.peerId);
+														},
+														title: `Ver Flash de ${contact.displayName}`,
+														"aria-label": `Ver Flash de ${contact.displayName}`,
+														className: "relative h-10 w-10 rounded-full text-sm font-semibold flex items-center justify-center overflow-hidden ring-2 ring-teal-500 ring-offset-2 ring-offset-white dark:ring-offset-slate-900 bg-teal-700 text-white cursor-pointer hover:scale-105 transition-transform",
+														children: contact.avatarDataUrl && isValidSafeAvatarDataUrl(contact.avatarDataUrl) ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", {
+															src: contact.avatarDataUrl,
+															alt: contact.displayName,
+															className: "h-full w-full object-cover"
+														}) : contact.displayName.slice(0, 2).toUpperCase()
+													}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+														className: `h-10 w-10 rounded-full text-sm font-semibold flex items-center justify-center overflow-hidden ${isSelected ? "bg-teal-700 text-white" : "bg-slate-200 dark:bg-slate-800 text-slate-800 dark:text-slate-100"}`,
+														children: contact.avatarDataUrl && isValidSafeAvatarDataUrl(contact.avatarDataUrl) ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", {
+															src: contact.avatarDataUrl,
+															alt: contact.displayName,
+															className: "h-full w-full object-cover"
+														}) : contact.displayName.slice(0, 2).toUpperCase()
+													}),
+													hasUnviewedFlash && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+														type: "button",
+														onClick: (e) => {
+															e.stopPropagation();
+															openFlashViewer(contact.peerId);
+														},
+														className: "absolute -bottom-1.5 left-1/2 -translate-x-1/2 rounded-full bg-teal-600 text-white px-1.5 py-[1px] text-[9px] font-bold leading-none tracking-tight border border-white dark:border-slate-900 shadow-xs cursor-pointer",
+														children: "Flash"
+													}),
+													!hasUnviewedFlash && connectionState === "connected" && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+														title: isPeerOnline ? "Online agora" : "Offline · Recebe ao conectar",
+														className: `absolute -bottom-0.5 -right-0.5 h-3 w-3 rounded-full border-2 border-white dark:border-slate-900 ${isPeerOnline ? "bg-emerald-500" : "bg-slate-400 dark:bg-slate-600"}`
+													})
+												]
 											}),
 											/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 												className: "flex-1 min-w-0",
 												children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 													className: "flex items-center justify-between gap-2",
-													children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-														className: "text-base font-semibold text-slate-900 dark:text-slate-100 truncate",
-														children: contact.displayName
+													children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+														className: "flex items-center gap-1.5 min-w-0",
+														children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+															className: "text-base font-semibold text-slate-900 dark:text-slate-100 truncate",
+															children: contact.displayName
+														}), contact.muted && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(BellOff, {
+															className: "w-3.5 h-3.5 text-slate-400 dark:text-slate-500 shrink-0",
+															"aria-label": "Notificações silenciadas"
+														})]
 													}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
 														className: `text-xs tabular-nums shrink-0 ${unreadCount > 0 ? "font-semibold text-teal-700 dark:text-teal-400" : "text-slate-400 dark:text-slate-500"}`,
 														children: lastMsg ? formatTime(lastMsg.timestamp) : formatTime(contact.addedAt)
@@ -44954,7 +46906,14 @@ function App() {
 										return { ok: true };
 									},
 									onUpdateAvatar: handleUpdateMyAvatar,
-									onCreateDisposableAlias: handleCreateDisposableAlias
+									onCreateDisposableAlias: handleCreateDisposableAlias,
+									onPostFlash: handlePostFlash,
+									onOpenOwnFlashes: () => openFlashViewer(identity.peerId),
+									ownFlashCount: flashes.filter((f) => f.ownerPeerId === identity.peerId && f.expiresAt > Date.now()).length,
+									ownFlashViewsTotal: flashes.filter((f) => f.ownerPeerId === identity.peerId && f.expiresAt > Date.now()).reduce((sum, f) => {
+										var _f$viewerHashes$lengt, _f$viewerHashes;
+										return sum + ((_f$viewerHashes$lengt = (_f$viewerHashes = f.viewerHashes) === null || _f$viewerHashes === void 0 ? void 0 : _f$viewerHashes.length) !== null && _f$viewerHashes$lengt !== void 0 ? _f$viewerHashes$lengt : 0);
+									}, 0)
 								})
 							})
 						}),
@@ -44973,6 +46932,7 @@ function App() {
 							onSendMessage: handleSendGroupMessage,
 							onSendFile: handleSendGroupFile,
 							onConsumeViewOnce: handleConsumeGroupViewOnce,
+							onDeleteMessage: handleDeleteGroupMessageForEveryone,
 							onAddMembers: handleAddGroupMembers,
 							onRemoveMember: handleRemoveGroupMember,
 							onRenameGroup: handleRenameGroup,
@@ -45060,9 +47020,15 @@ function App() {
 												}),
 												/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 													className: "min-w-0 flex-1",
-													children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", {
-														className: "text-sm sm:text-lg font-semibold text-slate-900 dark:text-slate-100 truncate leading-tight",
-														children: activeContact.displayName
+													children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("h2", {
+														className: "text-sm sm:text-lg font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-1.5 min-w-0 leading-tight",
+														children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+															className: "truncate",
+															children: activeContact.displayName
+														}), activeContact.muted && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(BellOff, {
+															className: "w-3.5 h-3.5 sm:w-4 sm:h-4 text-slate-400 dark:text-slate-500 shrink-0",
+															"aria-label": "Notificações silenciadas"
+														})]
 													}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
 														className: "text-xs sm:text-sm text-slate-500 dark:text-slate-400 truncate tabular-nums flex items-center gap-1.5 leading-tight mt-0.5",
 														children: [recordingAudioPeers[activeContact.peerId] ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
@@ -45256,6 +47222,15 @@ function App() {
 																},
 																className: "w-full min-h-[38px] flex items-center gap-2.5 rounded-xl px-3 py-2 text-xs sm:text-sm font-medium text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer text-left",
 																children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(LockOpen, { className: "w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Decifrar pacote offline" })]
+															}),
+															/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+																type: "button",
+																onClick: () => {
+																	setShowChatManageMenu(false);
+																	handleToggleContactMute(activeContact.peerId);
+																},
+																className: "w-full min-h-[38px] flex items-center gap-2.5 rounded-xl px-3 py-2 text-xs sm:text-sm font-medium text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer text-left",
+																children: [activeContact.muted ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Bell, { className: "w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(BellOff, { className: "w-4 h-4 text-slate-500 dark:text-slate-400 shrink-0" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: activeContact.muted ? "Ativar notificações" : "Silenciar notificações" })]
 															}),
 															/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 																type: "button",
@@ -45579,11 +47554,35 @@ function App() {
 																			title: msg.status === "read" ? "Visualizada" : msg.status === "delivered" ? "Entregue" : msg.status === "received" ? "Recebida" : "Enviando / Na fila",
 																			children: msg.status === "read" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(CheckCheck, { className: "w-3.5 h-3.5 text-sky-500 dark:text-sky-400 shrink-0" }) : msg.status === "delivered" || msg.status === "received" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(CheckCheck, { className: "w-3.5 h-3.5 text-slate-400 dark:text-slate-500 shrink-0" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Check, { className: "w-3 h-3 text-slate-400 dark:text-slate-500 shrink-0" })
 																		}),
-																		/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+																		isOutgoing && msg.transport === "local-network" ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
 																			"aria-hidden": "true",
 																			children: "·"
-																		}),
-																		/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: msg.transport === "offline-packet" ? "Pacote offline" : msg.status === "read" ? "Visualizada" : msg.status === "delivered" ? "Entregue" : msg.status === "queued" ? outbox.some((o) => o.id === msg.id) ? "Aguardando sua conexão" : "Na caixa cifrada · Entrega ao conectar" : msg.status === "peer_offline" ? "Destinatário offline na rede" : msg.status === "received" ? "Recebida" : "Enviando..." }),
+																		}), confirmDeleteMsgId === msg.id ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+																			className: "inline-flex items-center gap-1.5",
+																			children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+																				type: "button",
+																				onClick: () => {
+																					handleDeleteChatMessageForEveryone(activeContact.peerId, msg.id);
+																				},
+																				className: "text-[11px] font-semibold text-red-600 dark:text-red-400 hover:underline cursor-pointer",
+																				children: "Confirmar"
+																			}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+																				type: "button",
+																				onClick: () => setConfirmDeleteMsgId(null),
+																				className: "text-[11px] text-slate-400 hover:text-slate-600 dark:hover:text-slate-300 cursor-pointer",
+																				children: "Cancelar"
+																			})]
+																		}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+																			type: "button",
+																			onClick: () => setConfirmDeleteMsgId(msg.id),
+																			className: "inline-flex items-center gap-0.5 text-[11px] font-medium text-slate-500 hover:text-red-600 dark:text-slate-400 dark:hover:text-red-400 transition-colors cursor-pointer",
+																			title: "Apagar mensagem para todos",
+																			"aria-label": "Apagar mensagem para todos",
+																			children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Apagar" })
+																		})] }) : msg.status !== "read" ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+																			"aria-hidden": "true",
+																			children: "·"
+																		}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: msg.transport === "offline-packet" ? "Pacote offline" : msg.status === "delivered" ? "Entregue" : msg.status === "queued" ? outbox.some((o) => o.id === msg.id) ? "Aguardando sua conexão" : "Na caixa cifrada · Entrega ao conectar" : msg.status === "peer_offline" ? "Destinatário offline na rede" : msg.status === "received" ? "Recebida" : "Enviando..." })] }) : null,
 																		msg.ratchetStep !== void 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
 																			"aria-hidden": "true",
 																			children: "·"
@@ -45974,12 +47973,12 @@ function App() {
 						type: "button",
 						onClick: () => setActiveView("my-key"),
 						className: `min-h-[48px] min-w-0 px-0.5 flex flex-col items-center justify-center gap-1 cursor-pointer transition-colors ${activeView === "my-key" ? "text-emerald-600 dark:text-emerald-400 font-semibold" : "text-slate-500 dark:text-slate-400 font-medium"}`,
-						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(KeyRound, {
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(User, {
 							className: "w-5 h-5",
 							strokeWidth: activeView === "my-key" ? 2.4 : 2
 						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
 							className: "text-[10.5px] leading-tight whitespace-nowrap truncate max-w-full",
-							children: "Minha Chave"
+							children: "Meu Perfil"
 						})]
 					}),
 					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
@@ -46170,7 +48169,8 @@ function App() {
 										}) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 											type: "button",
 											onClick: () => {
-												sendOrQueueHandshake(peer.peerId);
+												const wasRevoked = revokedPeersRef.current.includes(peer.peerId);
+												sendOrQueueHandshake(peer.peerId, wasRevoked);
 												setIsSearchOpen(false);
 												setShowSearchKeyboard(false);
 											},
@@ -46472,6 +48472,23 @@ function App() {
 				photoDataUrl: incomingTactileOverlay.photoDataUrl,
 				onDismiss: dismissIncomingTactileOverlay
 			}),
+			viewingFlashSession && (() => {
+				const isOwnViewer = viewingFlashSession.ownerPeerId === identity.peerId;
+				const nowTs = Date.now();
+				const ownerContact = contacts.find((c) => c.peerId === viewingFlashSession.ownerPeerId);
+				const byId = new Map(flashes.filter((f) => f.ownerPeerId === viewingFlashSession.ownerPeerId && f.expiresAt > nowTs).map((f) => [f.id, f]));
+				const sessionFlashes = viewingFlashSession.flashIds.map((id) => byId.get(id)).filter((f) => Boolean(f));
+				if (sessionFlashes.length === 0) return null;
+				return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(FlashViewerModal, {
+					ownerName: isOwnViewer ? identity.displayName : (ownerContact === null || ownerContact === void 0 ? void 0 : ownerContact.displayName) || sessionFlashes[0].ownerName,
+					ownerAvatarDataUrl: isOwnViewer ? identity.avatarDataUrl : ownerContact === null || ownerContact === void 0 ? void 0 : ownerContact.avatarDataUrl,
+					flashes: sessionFlashes,
+					isOwn: isOwnViewer,
+					onMarkViewed: handleMarkFlashViewed,
+					onDeleteFlash: isOwnViewer ? handleDeleteOwnFlash : void 0,
+					onClose: () => setViewingFlashSession(null)
+				});
+			})(),
 			/* @__PURE__ */ (0, import_jsx_runtime.jsx)(GlobalSeloKeyboardHost, {})
 		]
 	});
