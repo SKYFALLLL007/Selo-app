@@ -12,7 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import { ensureNativeCameraAndAudioPermission } from '../lib/notifications';
-import { isNativeCapacitorRuntime } from '../lib/serverEndpoint';
+import { isNativeCapacitorRuntime, setRelayKeepAlive } from '../lib/serverEndpoint';
 
 const MAX_FLASH_VIDEO_MS = 20_000;
 const TRANSPARENT_POSTER =
@@ -78,6 +78,13 @@ export const FlashCameraModal: React.FC<FlashCameraModalProps> = ({
   const currentDeviceIdRef = useRef<string | undefined>(undefined);
   const mountedRef = useRef<boolean>(true);
   const discardOnStopRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    setRelayKeepAlive('flash-camera-modal', true);
+    return () => {
+      setRelayKeepAlive('flash-camera-modal', false);
+    };
+  }, []);
 
   const clearTimer = useCallback(() => {
     if (timerRef.current !== null) {

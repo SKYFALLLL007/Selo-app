@@ -135,7 +135,17 @@ export async function encryptAndUploadAttachment(
   const sha256 = await sha256Hex(cipherBytes);
   const cipherBlob = new Blob([cipherBytes], { type: 'application/octet-stream' });
 
-  const uploaded = await uploadCiphertextWithProgress(cipherBlob, onProgress);
+  let uploaded: { id: string; deleteToken: string; size: number };
+  try {
+    uploaded = await uploadCiphertextWithProgress(cipherBlob, onProgress);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '';
+    const isClientLimit =
+      msg.includes('100 MB') || msg.includes('Muitos envios');
+    if (isClientLimit) throw err;
+    await new Promise((resolve) => window.setTimeout(resolve, 700));
+    uploaded = await uploadCiphertextWithProgress(cipherBlob, onProgress);
+  }
 
   return {
     id: uploaded.id,

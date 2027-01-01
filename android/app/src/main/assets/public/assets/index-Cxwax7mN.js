@@ -13616,6 +13616,41 @@ function buildRelayWsUrl() {
 	}
 	return `${window.location.protocol === "https:" ? "wss:" : "ws:"}//${window.location.host}/ws`;
 }
+var KEEP_ALIVE_REASONS_KEY = "__seloRelayKeepAliveReasons";
+function getKeepAliveReasonsSet() {
+	if (typeof window === "undefined") return null;
+	const win = window;
+	if (!(win[KEEP_ALIVE_REASONS_KEY] instanceof Set)) win[KEEP_ALIVE_REASONS_KEY] = /* @__PURE__ */ new Set();
+	return win[KEEP_ALIVE_REASONS_KEY];
+}
+function setRelayKeepAlive(reason, active) {
+	const set = getKeepAliveReasonsSet();
+	if (!set) return;
+	if (active) set.add(reason);
+	else set.delete(reason);
+}
+function isRelayKeepAliveActive() {
+	const set = getKeepAliveReasonsSet();
+	return Boolean(set && set.size > 0);
+}
+var lastWarmUpAt = 0;
+function warmUpRelayServer() {
+	if (typeof window === "undefined" || !isRelayServerAvailable()) return;
+	const now = Date.now();
+	if (now - lastWarmUpAt < 5e3) return;
+	lastWarmUpAt = now;
+	try {
+		const controller = new AbortController();
+		const timer = window.setTimeout(() => controller.abort(), 5e3);
+		fetch(buildApiUrl("/api/health"), {
+			method: "GET",
+			cache: "no-store",
+			signal: controller.signal
+		}).catch(() => {}).finally(() => {
+			window.clearTimeout(timer);
+		});
+	} catch (_unused4) {}
+}
 async function testSeloServerHealth(rawUrl) {
 	const normalized = normalizeServerUrl(rawUrl);
 	if (!normalized) return {
@@ -21205,7 +21240,16 @@ async function encryptAndUploadAttachment(file, onProgress) {
 	}, key, plainBuf);
 	const cipherBytes = new Uint8Array(cipherBuf);
 	const sha256 = await sha256Hex(cipherBytes);
-	const uploaded = await uploadCiphertextWithProgress(new Blob([cipherBytes], { type: "application/octet-stream" }), onProgress);
+	const cipherBlob = new Blob([cipherBytes], { type: "application/octet-stream" });
+	let uploaded;
+	try {
+		uploaded = await uploadCiphertextWithProgress(cipherBlob, onProgress);
+	} catch (err) {
+		const msg = err instanceof Error ? err.message : "";
+		if (msg.includes("100 MB") || msg.includes("Muitos envios")) throw err;
+		await new Promise((resolve) => window.setTimeout(resolve, 700));
+		uploaded = await uploadCiphertextWithProgress(cipherBlob, onProgress);
+	}
 	return {
 		id: uploaded.id,
 		keyB64: bytesToBase64$1(rawKey),
@@ -21862,7 +21906,7 @@ function useLocalRelay({ identity, discoverable, searchable, presenceVisible = t
 			mailboxProofs: proofs
 		};
 	}, []);
-	const isNativeHiddenWithoutCall = () => isNativeCapacitorRuntime() && typeof document !== "undefined" && document.visibilityState === "hidden" && !window.__seloActiveVideoCall;
+	const isNativeHiddenWithoutCall = () => isNativeCapacitorRuntime() && typeof document !== "undefined" && document.visibilityState === "hidden" && !isRelayKeepAliveActive() && !window.__seloActiveVideoCall;
 	const connectAnonSender = (0, import_react.useCallback)(() => {
 		if (!identityRef.current) return;
 		if (!isRelayServerAvailable()) return;
@@ -21892,7 +21936,7 @@ function useLocalRelay({ identity, discoverable, searchable, presenceVisible = t
 			if (anonWsRef.current === anonSocket && !anonReadyRef.current) try {
 				anonSocket.close();
 			} catch (_unused3) {}
-		}, 4500);
+		}, 8e3);
 		anonSocket.onmessage = (event) => {
 			if (anonConnectTimeoutTimerRef.current) {
 				window.clearTimeout(anonConnectTimeoutTimerRef.current);
@@ -21985,7 +22029,7 @@ function useLocalRelay({ identity, discoverable, searchable, presenceVisible = t
 					if (!isNativeHiddenWithoutCall()) connect();
 				}
 			}
-		}, 4500);
+		}, 8e3);
 		socket.onopen = () => {};
 		socket.onmessage = (event) => {
 			if (pongTimerRef.current) {
@@ -22231,7 +22275,7 @@ function useLocalRelay({ identity, discoverable, searchable, presenceVisible = t
 			}
 			const now = Date.now();
 			const socket = wsRef.current;
-			const isHungConnecting = Boolean(socket && (socket.readyState === WebSocket.CONNECTING || socket.readyState === WebSocket.OPEN && registeredSocketRef.current !== socket) && (forceStaleConnect || now - connectStartedAtRef.current >= 1200));
+			const isHungConnecting = Boolean(socket && (socket.readyState === WebSocket.CONNECTING || socket.readyState === WebSocket.OPEN && registeredSocketRef.current !== socket) && now - connectStartedAtRef.current >= (forceStaleConnect ? 4e3 : 2500));
 			if (!socket || socket.readyState === WebSocket.CLOSED || socket.readyState === WebSocket.CLOSING || isHungConnecting) {
 				if (socket && isHungConnecting) {
 					try {
@@ -22260,7 +22304,7 @@ function useLocalRelay({ identity, discoverable, searchable, presenceVisible = t
 						setConnectionState("disconnected");
 						connect();
 					}
-				}, 1800);
+				}, 4e3);
 			} catch (_unused14) {
 				try {
 					socket.close();
@@ -22295,7 +22339,7 @@ function useLocalRelay({ identity, discoverable, searchable, presenceVisible = t
 						anonWsRef.current = null;
 						connectAnonSender();
 					}
-				}, 2200);
+				}, 4e3);
 			} catch (_unused18) {
 				anonReadyRef.current = false;
 				try {
@@ -22347,7 +22391,7 @@ function useLocalRelay({ identity, discoverable, searchable, presenceVisible = t
 					(_anonWsRef$current2 = anonWsRef.current) === null || _anonWsRef$current2 === void 0 || _anonWsRef$current2.close();
 					anonWsRef.current = null;
 					setConnectionState("disconnected");
-				}, 1500);
+				}, 3e3);
 			}
 		};
 		const handleNetworkRestored = () => verifyOrReconnect(true);
@@ -22365,7 +22409,7 @@ function useLocalRelay({ identity, discoverable, searchable, presenceVisible = t
 				if (!reconnectTimerRef.current) connect();
 				return;
 			}
-			if ((socket.readyState === WebSocket.CONNECTING || socket.readyState === WebSocket.OPEN && registeredSocketRef.current !== socket) && now - connectStartedAtRef.current > 5e3) {
+			if ((socket.readyState === WebSocket.CONNECTING || socket.readyState === WebSocket.OPEN && registeredSocketRef.current !== socket) && now - connectStartedAtRef.current > 8500) {
 				verifyOrReconnect(true);
 				return;
 			}
@@ -24561,6 +24605,12 @@ var FlashCameraModal = ({ initialMode = "photo", onCapture, onClose }) => {
 	const currentDeviceIdRef = (0, import_react.useRef)(void 0);
 	const mountedRef = (0, import_react.useRef)(true);
 	const discardOnStopRef = (0, import_react.useRef)(false);
+	(0, import_react.useEffect)(() => {
+		setRelayKeepAlive("flash-camera-modal", true);
+		return () => {
+			setRelayKeepAlive("flash-camera-modal", false);
+		};
+	}, []);
 	const clearTimer = (0, import_react.useCallback)(() => {
 		if (timerRef.current !== null) {
 			window.clearInterval(timerRef.current);
@@ -25030,15 +25080,53 @@ var MyKeyPanel = ({ identity, onUpdateDisplayName, onUpdateAvatar, onCreateDispo
 	const avatarInputRef = (0, import_react.useRef)(null);
 	const flashImageInputRef = (0, import_react.useRef)(null);
 	const flashVideoInputRef = (0, import_react.useRef)(null);
+	const pickerReleaseTimerRef = (0, import_react.useRef)(null);
+	const clearPickerReleaseTimer = (0, import_react.useCallback)(() => {
+		if (pickerReleaseTimerRef.current !== null) {
+			window.clearTimeout(pickerReleaseTimerRef.current);
+			pickerReleaseTimerRef.current = null;
+		}
+	}, []);
+	const openFlashGalleryPicker = (0, import_react.useCallback)((input) => {
+		if (!input) return;
+		clearPickerReleaseTimer();
+		setRelayKeepAlive("flash-picker", true);
+		const handleFocusBack = () => {
+			window.removeEventListener("focus", handleFocusBack);
+			clearPickerReleaseTimer();
+			pickerReleaseTimerRef.current = window.setTimeout(() => {
+				pickerReleaseTimerRef.current = null;
+				setRelayKeepAlive("flash-picker", false);
+			}, 2500);
+		};
+		window.addEventListener("focus", handleFocusBack);
+		input.click();
+	}, [clearPickerReleaseTimer]);
+	(0, import_react.useEffect)(() => {
+		setRelayKeepAlive("flash-camera", Boolean(flashCameraMode));
+		return () => {
+			setRelayKeepAlive("flash-camera", false);
+		};
+	}, [flashCameraMode]);
+	(0, import_react.useEffect)(() => {
+		return () => {
+			clearPickerReleaseTimer();
+			setRelayKeepAlive("flash-picker", false);
+			setRelayKeepAlive("flash-upload", false);
+		};
+	}, [clearPickerReleaseTimer]);
 	const handleFlashSelected = async (e) => {
 		var _e$target$files;
 		const file = (_e$target$files = e.target.files) === null || _e$target$files === void 0 ? void 0 : _e$target$files[0];
 		e.target.value = "";
+		clearPickerReleaseTimer();
+		setRelayKeepAlive("flash-picker", false);
 		if (!file || !onPostFlash) return;
 		setFlashError("");
 		setFlashSuccess("");
 		setShowFlashPicker(false);
 		setFlashBusy(true);
+		setRelayKeepAlive("flash-upload", true);
 		try {
 			const res = await onPostFlash(file);
 			if (res.ok) {
@@ -25048,6 +25136,7 @@ var MyKeyPanel = ({ identity, onUpdateDisplayName, onUpdateAvatar, onCreateDispo
 		} catch (err) {
 			setFlashError(err instanceof Error ? err.message : "Não foi possível publicar o Flash.");
 		} finally {
+			setRelayKeepAlive("flash-upload", false);
 			setFlashBusy(false);
 		}
 	};
@@ -25366,18 +25455,12 @@ var MyKeyPanel = ({ identity, onUpdateDisplayName, onUpdateAvatar, onCreateDispo
 									className: "grid grid-cols-2 gap-2",
 									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 										type: "button",
-										onClick: () => {
-											var _flashImageInputRef$c;
-											return (_flashImageInputRef$c = flashImageInputRef.current) === null || _flashImageInputRef$c === void 0 ? void 0 : _flashImageInputRef$c.click();
-										},
+										onClick: () => openFlashGalleryPicker(flashImageInputRef.current),
 										className: "min-h-[38px] flex items-center justify-center gap-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 hover:bg-slate-100 dark:hover:bg-slate-800 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 transition-colors cursor-pointer",
 										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Image$1, { className: "w-4 h-4 text-teal-700 dark:text-teal-400" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Foto da galeria" })]
 									}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 										type: "button",
-										onClick: () => {
-											var _flashVideoInputRef$c;
-											return (_flashVideoInputRef$c = flashVideoInputRef.current) === null || _flashVideoInputRef$c === void 0 ? void 0 : _flashVideoInputRef$c.click();
-										},
+										onClick: () => openFlashGalleryPicker(flashVideoInputRef.current),
 										className: "min-h-[38px] flex items-center justify-center gap-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 hover:bg-slate-100 dark:hover:bg-slate-800 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 transition-colors cursor-pointer",
 										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Film, { className: "w-4 h-4 text-teal-700 dark:text-teal-400" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Vídeo da galeria" })]
 									})]
@@ -27137,7 +27220,8 @@ var SettingsModal = ({ appearance, onChangeAppearance, pinConfig, onPinConfigCha
 	});
 };
 // src/components/TactilePulseModal.tsx
-var MAX_AUDIO_CLIP_SECONDS = 6;
+var MAX_AUDIO_CLIP_SECONDS = 60;
+var MAX_AUDIO_CLIP_BYTES = 65e4;
 function blobToBase64$1(blob) {
 	return new Promise((resolve, reject) => {
 		const reader = new FileReader();
@@ -27305,8 +27389,8 @@ var TactilePulseModal = ({ contactName, relayConnected, sending, receivePhotoBlo
 				if (chunks.length === 0) return;
 				const mimeType = recorder.mimeType || supportedMime || "audio/webm";
 				const blob = new Blob(chunks, { type: mimeType });
-				if (blob.size > 38e4) {
-					setStatusFeedback("Áudio ficou muito grande; grave um toque de voz mais curto (até 6s).");
+				if (blob.size > MAX_AUDIO_CLIP_BYTES) {
+					setStatusFeedback("Áudio ficou muito grande; grave um áudio mais curto (até 1 min).");
 					return;
 				}
 				const b64 = await blobToBase64$1(blob);
@@ -27505,7 +27589,7 @@ var TactilePulseModal = ({ contactName, relayConnected, sending, receivePhotoBlo
 											children: "Áudio rápido junto ao pulso (opcional)"
 										}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
 											className: "text-[11px] text-slate-500 dark:text-slate-400",
-											children: "Até 6s · Toca direto se o contato permitir áudio ao vivo fechado."
+											children: "Até 1 min (60s) · Toca direto se o contato permitir áudio ao vivo fechado."
 										})]
 									}),
 									!audioClip && !isRecordingClip && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
@@ -38721,7 +38805,9 @@ function App() {
 		const allowAudioPlayback = Boolean(opts.audioB64) && (!isAppLockedRef.current || audioPrivacy !== "off");
 		const hasAudio = allowAudioPlayback;
 		const patternDurationMs = opts.patternMs.reduce((acc, v) => acc + (Number.isFinite(v) && v > 0 ? v : 0), 0);
-		const holdMs = Math.max(patternDurationMs + 350, photoDataUrl ? 7e3 : 0, hasAudio ? 6800 : 0);
+		const minHoldMs = Math.max(patternDurationMs + 350, photoDataUrl ? 7e3 : 0);
+		const maxHoldMs = Math.max(minHoldMs, hasAudio ? 62e3 : 0);
+		const startedOverlayAt = Date.now();
 		let hardwareTriggered = false;
 		const handle = playTactilePulse(opts.patternMs, { onStepChange: (vibratingNow) => {
 			setIncomingTactileOverlay((prev) => prev ? {
@@ -38737,7 +38823,23 @@ function App() {
 		} });
 		hardwareTriggered = handle.hardwareTriggered;
 		tactilePlaybackRef.current = handle;
-		if (allowAudioPlayback && opts.audioB64) liveAudioPlayerRef.current = playBase64AudioClip(opts.audioB64, opts.audioMime || "audio/webm");
+		if (allowAudioPlayback && opts.audioB64) {
+			const audioEl = playBase64AudioClip(opts.audioB64, opts.audioMime || "audio/webm");
+			liveAudioPlayerRef.current = audioEl;
+			if (audioEl) {
+				const scheduleDismissAfterAudio = () => {
+					if (liveAudioPlayerRef.current !== audioEl) return;
+					const elapsed = Date.now() - startedOverlayAt;
+					const remainingMs = Math.max(450, minHoldMs - elapsed);
+					if (overlayHideTimerRef.current !== null) window.clearTimeout(overlayHideTimerRef.current);
+					overlayHideTimerRef.current = window.setTimeout(() => {
+						dismissIncomingTactileOverlay();
+					}, remainingMs);
+				};
+				audioEl.addEventListener("ended", scheduleDismissAfterAudio, { once: true });
+				audioEl.addEventListener("error", scheduleDismissAfterAudio, { once: true });
+			}
+		}
 		setIncomingTactileOverlay({
 			peerName: opts.peerName,
 			vibratingNow: opts.patternMs.length > 0,
@@ -38747,7 +38849,7 @@ function App() {
 		});
 		overlayHideTimerRef.current = window.setTimeout(() => {
 			dismissIncomingTactileOverlay();
-		}, holdMs);
+		}, maxHoldMs);
 	}, [dismissIncomingTactileOverlay]);
 	const enqueueOutboxItem = (0, import_react.useCallback)((item) => {
 		setOutbox((prev) => {
@@ -44891,58 +44993,61 @@ function App() {
 			ok: false,
 			error: "Identidade indisponível."
 		};
-		if (connectionState !== "connected") return {
-			ok: false,
-			error: "Conecte-se à Rede Local para publicar um Flash."
-		};
-		const now = Date.now();
-		const recentLog = pruneFlashLog(flashLogRef.current, now);
-		const prepared = await prepareFlashMedia(file);
-		const pointer = await encryptAndUploadAttachment(prepared.blob);
-		const flashId = `fl_${crypto.randomUUID().replace(/-/g, "").slice(0, 20)}`;
-		const expiresAt = now + FLASH_TTL_MS;
-		await saveAttachmentBlob(getFlashBlobKey(flashId), prepared.blob);
-		const newItem = {
-			id: flashId,
-			ownerPeerId: myId.peerId,
-			ownerName: myId.displayName,
-			mediaType: prepared.mediaType,
-			mimeType: prepared.mimeType,
-			filePointer: pointer,
-			createdAt: now,
-			expiresAt,
-			viewed: false
-		};
-		const nextLog = [...recentLog, now];
-		flashLogRef.current = nextLog;
-		setFlashLog(nextLog);
-		saveFlashPublishLog(nextLog);
-		setFlashes((prev) => {
-			const { active } = pruneExpiredFlashes([...prev, newItem], now);
-			saveFlashes(active);
-			flashesRef.current = active;
-			return active;
-		});
-		const controlPayload = {
-			action: "flash-post",
-			flashId,
-			mediaType: prepared.mediaType,
-			mimeType: prepared.mimeType,
-			filePointer: pointer,
-			createdAt: now,
-			expiresAt,
-			sentAt: now
-		};
-		for (const peer of contactsRef.current) {
-			if (peer.keyChangeBlocked || revokedPeersRef.current.includes(peer.peerId)) continue;
-			if (peer.source === "directory" && !peer.ratchet && !peer.theirAliasId && !peer.lastMessageAt) continue;
-			flashAttemptKeyByPeerRef.current.add(`${peer.peerId}:${flashId}`);
-			sendFlashControlToContact(peer.peerId, controlPayload, peer).then((ok) => {
-				if (!ok) flashAttemptKeyByPeerRef.current.delete(`${peer.peerId}:${flashId}`);
+		setRelayKeepAlive("flash-post", true);
+		try {
+			if (connectionStateRef.current !== "connected" && typeof window !== "undefined") window.dispatchEvent(new CustomEvent("selo:network-online"));
+			const now = Date.now();
+			const recentLog = pruneFlashLog(flashLogRef.current, now);
+			const prepared = await prepareFlashMedia(file);
+			const pointer = await encryptAndUploadAttachment(prepared.blob);
+			const flashId = `fl_${crypto.randomUUID().replace(/-/g, "").slice(0, 20)}`;
+			const expiresAt = now + FLASH_TTL_MS;
+			await saveAttachmentBlob(getFlashBlobKey(flashId), prepared.blob);
+			const newItem = {
+				id: flashId,
+				ownerPeerId: myId.peerId,
+				ownerName: myId.displayName,
+				mediaType: prepared.mediaType,
+				mimeType: prepared.mimeType,
+				filePointer: pointer,
+				createdAt: now,
+				expiresAt,
+				viewed: false
+			};
+			const nextLog = [...recentLog, now];
+			flashLogRef.current = nextLog;
+			setFlashLog(nextLog);
+			saveFlashPublishLog(nextLog);
+			setFlashes((prev) => {
+				const { active } = pruneExpiredFlashes([...prev, newItem], now);
+				saveFlashes(active);
+				flashesRef.current = active;
+				return active;
 			});
+			const controlPayload = {
+				action: "flash-post",
+				flashId,
+				mediaType: prepared.mediaType,
+				mimeType: prepared.mimeType,
+				filePointer: pointer,
+				createdAt: now,
+				expiresAt,
+				sentAt: now
+			};
+			if (connectionStateRef.current === "connected") for (const peer of contactsRef.current) {
+				if (peer.keyChangeBlocked || revokedPeersRef.current.includes(peer.peerId)) continue;
+				if (peer.source === "directory" && !peer.ratchet && !peer.theirAliasId && !peer.lastMessageAt) continue;
+				flashAttemptKeyByPeerRef.current.add(`${peer.peerId}:${flashId}`);
+				sendFlashControlToContact(peer.peerId, controlPayload, peer).then((ok) => {
+					if (!ok) flashAttemptKeyByPeerRef.current.delete(`${peer.peerId}:${flashId}`);
+				});
+			}
+			else if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent("selo:network-online"));
+			return { ok: true };
+		} finally {
+			setRelayKeepAlive("flash-post", false);
 		}
-		return { ok: true };
-	}, [connectionState, sendFlashControlToContact]);
+	}, [sendFlashControlToContact]);
 	const handleDeleteOwnFlash = (0, import_react.useCallback)((flashId) => {
 		const myId = identityRef.current;
 		if (!myId) return;
@@ -48571,6 +48676,7 @@ if (typeof window !== "undefined" && "serviceWorker" in navigator) {
 	});
 }
 async function bootstrap() {
+	warmUpRelayServer();
 	try {
 		await Promise.race([hydrateSecureLocalStore(), new Promise((resolve) => setTimeout(resolve, 1500))]);
 		seloSentinelAI.reloadFromSecureStore();

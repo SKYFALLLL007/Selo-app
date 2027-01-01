@@ -117,6 +117,58 @@ export function buildRelayWsUrl(): string {
   return `${protocol}//${window.location.host}/ws`;
 }
 
+const KEEP_ALIVE_REASONS_KEY = '__seloRelayKeepAliveReasons';
+
+function getKeepAliveReasonsSet(): Set<string> | null {
+  if (typeof window === 'undefined') return null;
+  const win = window as unknown as Record<string, Set<string> | undefined>;
+  if (!(win[KEEP_ALIVE_REASONS_KEY] instanceof Set)) {
+    win[KEEP_ALIVE_REASONS_KEY] = new Set<string>();
+  }
+  return win[KEEP_ALIVE_REASONS_KEY]!;
+}
+
+export function setRelayKeepAlive(reason: string, active: boolean): void {
+  const set = getKeepAliveReasonsSet();
+  if (!set) return;
+  if (active) {
+    set.add(reason);
+  } else {
+    set.delete(reason);
+  }
+}
+
+export function isRelayKeepAliveActive(): boolean {
+  const set = getKeepAliveReasonsSet();
+  return Boolean(set && set.size > 0);
+}
+
+let lastWarmUpAt = 0;
+
+export function warmUpRelayServer(): void {
+  if (typeof window === 'undefined' || !isRelayServerAvailable()) return;
+  const now = Date.now();
+  if (now - lastWarmUpAt < 5_000) return;
+  lastWarmUpAt = now;
+  try {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 5_000);
+    void fetch(buildApiUrl('/api/health'), {
+      method: 'GET',
+      cache: 'no-store',
+      signal: controller.signal,
+    })
+      .catch(() => {
+        // Best-effort connection warm-up
+      })
+      .finally(() => {
+        window.clearTimeout(timer);
+      });
+  } catch {
+    // Ignore warm-up errors
+  }
+}
+
 export async function testSeloServerHealth(
   rawUrl: string
 ): Promise<{ ok: true; normalizedUrl: string } | { ok: false; error: string }> {

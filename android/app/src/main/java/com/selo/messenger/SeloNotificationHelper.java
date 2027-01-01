@@ -43,6 +43,8 @@ import org.json.JSONObject;
 
 public final class SeloNotificationHelper {
     public static final String PREFS_NAME = "selo_native_prefs";
+    private static final java.util.Set<MediaPlayer> ACTIVE_LIVE_PLAYERS =
+        java.util.Collections.synchronizedSet(new java.util.HashSet<>());
     public static final String KEY_SERVER_URL = "server_url";
     public static final String KEY_TARGETS_JSON = "targets_json";
     public static final String KEY_POLL_TOKEN = "blind_poll_token";
@@ -762,7 +764,7 @@ public final class SeloNotificationHelper {
         File tempFile = null;
         try {
             byte[] bytes = Base64.decode(audioB64, Base64.DEFAULT);
-            if (bytes.length == 0 || bytes.length > 520_000) return;
+            if (bytes.length == 0 || bytes.length > 800_000) return;
 
             String ext = ".webm";
             if (mime != null) {
@@ -782,34 +784,45 @@ public final class SeloNotificationHelper {
 
             final File cleanupFile = tempFile;
             final MediaPlayer mp = new MediaPlayer();
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-                mp.setAudioAttributes(
-                    new AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_MEDIA)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                        .build()
-                );
+            ACTIVE_LIVE_PLAYERS.add(mp);
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                    mp.setAudioAttributes(
+                        new AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build()
+                    );
+                }
+                mp.setDataSource(tempFile.getAbsolutePath());
+                mp.setOnCompletionListener(player -> {
+                    ACTIVE_LIVE_PLAYERS.remove(player);
+                    try {
+                        player.release();
+                    } catch (Throwable ignored) {}
+                    try {
+                        cleanupFile.delete();
+                    } catch (Throwable ignored) {}
+                });
+                mp.setOnErrorListener((player, what, extra) -> {
+                    ACTIVE_LIVE_PLAYERS.remove(player);
+                    try {
+                        player.release();
+                    } catch (Throwable ignored) {}
+                    try {
+                        cleanupFile.delete();
+                    } catch (Throwable ignored) {}
+                    return true;
+                });
+                mp.prepare();
+                mp.start();
+            } catch (Throwable playErr) {
+                ACTIVE_LIVE_PLAYERS.remove(mp);
+                try {
+                    mp.release();
+                } catch (Throwable ignored) {}
+                throw playErr;
             }
-            mp.setDataSource(tempFile.getAbsolutePath());
-            mp.setOnCompletionListener(player -> {
-                try {
-                    player.release();
-                } catch (Throwable ignored) {}
-                try {
-                    cleanupFile.delete();
-                } catch (Throwable ignored) {}
-            });
-            mp.setOnErrorListener((player, what, extra) -> {
-                try {
-                    player.release();
-                } catch (Throwable ignored) {}
-                try {
-                    cleanupFile.delete();
-                } catch (Throwable ignored) {}
-                return true;
-            });
-            mp.prepare();
-            mp.start();
         } catch (Throwable ignored) {
             if (tempFile != null) {
                 try {

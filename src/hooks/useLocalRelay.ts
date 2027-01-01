@@ -5,6 +5,7 @@ import { seloMotorTelemetry } from '../lib/seloMotorTelemetry';
 import {
   buildRelayWsUrl,
   isNativeCapacitorRuntime,
+  isRelayKeepAliveActive,
   isRelayServerAvailable,
   SERVER_ENDPOINT_CHANGED_EVENT,
 } from '../lib/serverEndpoint';
@@ -184,6 +185,7 @@ export function useLocalRelay({
     isNativeCapacitorRuntime() &&
     typeof document !== 'undefined' &&
     document.visibilityState === 'hidden' &&
+    !isRelayKeepAliveActive() &&
     !(window as unknown as { __seloActiveVideoCall?: boolean }).__seloActiveVideoCall;
 
   // Anonymous unregistered WebSocket dedicated exclusively to sending Sealed Sender packets
@@ -230,7 +232,7 @@ export function useLocalRelay({
           // Ignore
         }
       }
-    }, 4500);
+    }, 8000);
 
     anonSocket.onmessage = (event) => {
       if (anonConnectTimeoutTimerRef.current) {
@@ -358,7 +360,7 @@ export function useLocalRelay({
           if (!isNativeHiddenWithoutCall()) connect();
         }
       }
-    }, 4500);
+    }, 8000);
 
     socket.onopen = () => {
       // Wait for relay:challenge from server to authenticate peer:register before entering 'connected'
@@ -662,7 +664,7 @@ export function useLocalRelay({
         socket &&
           (socket.readyState === WebSocket.CONNECTING ||
             (socket.readyState === WebSocket.OPEN && registeredSocketRef.current !== socket)) &&
-          (forceStaleConnect || now - connectStartedAtRef.current >= 1200)
+          (now - connectStartedAtRef.current >= (forceStaleConnect ? 4000 : 2500))
       );
 
       if (
@@ -704,7 +706,7 @@ export function useLocalRelay({
               setConnectionState('disconnected');
               connect();
             }
-          }, 1800);
+          }, 4000);
         } catch {
           try {
             socket.close();
@@ -757,7 +759,7 @@ export function useLocalRelay({
               anonWsRef.current = null;
               connectAnonSender();
             }
-          }, 2200);
+          }, 4000);
         } catch {
           anonReadyRef.current = false;
           try {
@@ -812,7 +814,7 @@ export function useLocalRelay({
           anonWsRef.current?.close();
           anonWsRef.current = null;
           setConnectionState('disconnected');
-        }, 1500);
+        }, 3000);
       }
     };
 
@@ -844,7 +846,7 @@ export function useLocalRelay({
       if (
         (socket.readyState === WebSocket.CONNECTING ||
           (socket.readyState === WebSocket.OPEN && registeredSocketRef.current !== socket)) &&
-        now - connectStartedAtRef.current > 5000
+        now - connectStartedAtRef.current > 8500
       ) {
         verifyOrReconnect(true);
         return;

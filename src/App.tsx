@@ -137,6 +137,7 @@ import {
   isNativeCapacitorRuntime,
   isRelayServerAvailable,
   SERVER_ENDPOINT_CHANGED_EVENT,
+  setRelayKeepAlive,
 } from './lib/serverEndpoint';
 import {
   loadRecipientSecretPhoto,
@@ -1067,11 +1068,15 @@ export default function App() {
         (acc, v) => acc + (Number.isFinite(v) && v > 0 ? v : 0),
         0
       );
-      const holdMs = Math.max(
+      const minHoldMs = Math.max(
         patternDurationMs + 350,
-        photoDataUrl ? 7000 : 0,
-        hasAudio ? 6800 : 0
+        photoDataUrl ? 7000 : 0
       );
+      const maxHoldMs = Math.max(
+        minHoldMs,
+        hasAudio ? 62_000 : 0
+      );
+      const startedOverlayAt = Date.now();
 
       let hardwareTriggered = false;
       const handle = playTactilePulse(opts.patternMs, {
@@ -1093,10 +1098,26 @@ export default function App() {
       tactilePlaybackRef.current = handle;
 
       if (allowAudioPlayback && opts.audioB64) {
-        liveAudioPlayerRef.current = playBase64AudioClip(
+        const audioEl = playBase64AudioClip(
           opts.audioB64,
           opts.audioMime || 'audio/webm'
         );
+        liveAudioPlayerRef.current = audioEl;
+        if (audioEl) {
+          const scheduleDismissAfterAudio = () => {
+            if (liveAudioPlayerRef.current !== audioEl) return;
+            const elapsed = Date.now() - startedOverlayAt;
+            const remainingMs = Math.max(450, minHoldMs - elapsed);
+            if (overlayHideTimerRef.current !== null) {
+              window.clearTimeout(overlayHideTimerRef.current);
+            }
+            overlayHideTimerRef.current = window.setTimeout(() => {
+              dismissIncomingTactileOverlay();
+            }, remainingMs);
+          };
+          audioEl.addEventListener('ended', scheduleDismissAfterAudio, { once: true });
+          audioEl.addEventListener('error', scheduleDismissAfterAudio, { once: true });
+        }
       }
 
       setIncomingTactileOverlay({
@@ -1109,7 +1130,7 @@ export default function App() {
 
       overlayHideTimerRef.current = window.setTimeout(() => {
         dismissIncomingTactileOverlay();
-      }, holdMs);
+      }, maxHoldMs);
     },
     [dismissIncomingTactileOverlay]
   );
@@ -9334,71 +9355,83 @@ export default function App() {
     async (file: File): Promise<{ ok: boolean; error?: string }> => {
       const myId = identityRef.current;
       if (!myId) return { ok: false, error: 'Identidade indisponível.' };
-      if (connectionState !== 'connected') {
-        return { ok: false, error: 'Conecte-se à Rede Local para publicar um Flash.' };
-      }
 
-      const now = Date.now();
-      const recentLog = pruneFlashLog(flashLogRef.current, now);
-
-      const prepared = await prepareFlashMedia(file);
-      const pointer = await encryptAndUploadAttachment(prepared.blob);
-      const flashId = `fl_${crypto.randomUUID().replace(/-/g, '').slice(0, 20)}`;
-      const expiresAt = now + FLASH_TTL_MS;
-
-      await saveAttachmentBlob(getFlashBlobKey(flashId), prepared.blob);
-
-      const newItem: FlashItem = {
-        id: flashId,
-        ownerPeerId: myId.peerId,
-        ownerName: myId.displayName,
-        mediaType: prepared.mediaType,
-        mimeType: prepared.mimeType,
-        filePointer: pointer,
-        createdAt: now,
-        expiresAt,
-        viewed: false,
-      };
-
-      const nextLog = [...recentLog, now];
-      flashLogRef.current = nextLog;
-      setFlashLog(nextLog);
-      saveFlashPublishLog(nextLog);
-
-      setFlashes((prev) => {
-        const { active } = pruneExpiredFlashes([...prev, newItem], now);
-        saveFlashes(active);
-        flashesRef.current = active;
-        return active;
-      });
-
-      const controlPayload: Extract<import('./types').ControlSyncEvent, { action: 'flash-post' }> = {
-        action: 'flash-post',
-        flashId,
-        mediaType: prepared.mediaType,
-        mimeType: prepared.mimeType,
-        filePointer: pointer,
-        createdAt: now,
-        expiresAt,
-        sentAt: now,
-      };
-
-      for (const peer of contactsRef.current) {
-        if (peer.keyChangeBlocked || revokedPeersRef.current.includes(peer.peerId)) continue;
-        if (peer.source === 'directory' && !peer.ratchet && !peer.theirAliasId && !peer.lastMessageAt) {
-          continue;
+      setRelayKeepAlive('flash-post', true);
+      try {
+        // Kick off immediate reconnect in parallel if the WebSocket was momentarily down
+        if (connectionStateRef.current !== 'connected' && typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('selo:network-online'));
         }
-        flashAttemptKeyByPeerRef.current.add(`${peer.peerId}:${flashId}`);
-        void sendFlashControlToContact(peer.peerId, controlPayload, peer).then((ok) => {
-          if (!ok) {
-            flashAttemptKeyByPeerRef.current.delete(`${peer.peerId}:${flashId}`);
-          }
-        });
-      }
 
-      return { ok: true };
+        const now = Date.now();
+        const recentLog = pruneFlashLog(flashLogRef.current, now);
+
+        const prepared = await prepareFlashMedia(file);
+        const pointer = await encryptAndUploadAttachment(prepared.blob);
+        const flashId = `fl_${crypto.randomUUID().replace(/-/g, '').slice(0, 20)}`;
+        const expiresAt = now + FLASH_TTL_MS;
+
+        await saveAttachmentBlob(getFlashBlobKey(flashId), prepared.blob);
+
+        const newItem: FlashItem = {
+          id: flashId,
+          ownerPeerId: myId.peerId,
+          ownerName: myId.displayName,
+          mediaType: prepared.mediaType,
+          mimeType: prepared.mimeType,
+          filePointer: pointer,
+          createdAt: now,
+          expiresAt,
+          viewed: false,
+        };
+
+        const nextLog = [...recentLog, now];
+        flashLogRef.current = nextLog;
+        setFlashLog(nextLog);
+        saveFlashPublishLog(nextLog);
+
+        setFlashes((prev) => {
+          const { active } = pruneExpiredFlashes([...prev, newItem], now);
+          saveFlashes(active);
+          flashesRef.current = active;
+          return active;
+        });
+
+        const controlPayload: Extract<import('./types').ControlSyncEvent, { action: 'flash-post' }> = {
+          action: 'flash-post',
+          flashId,
+          mediaType: prepared.mediaType,
+          mimeType: prepared.mimeType,
+          filePointer: pointer,
+          createdAt: now,
+          expiresAt,
+          sentAt: now,
+        };
+
+        // If already connected, deliver immediately; otherwise the automatic sync effect delivers as soon as connected
+        if (connectionStateRef.current === 'connected') {
+          for (const peer of contactsRef.current) {
+            if (peer.keyChangeBlocked || revokedPeersRef.current.includes(peer.peerId)) continue;
+            if (peer.source === 'directory' && !peer.ratchet && !peer.theirAliasId && !peer.lastMessageAt) {
+              continue;
+            }
+            flashAttemptKeyByPeerRef.current.add(`${peer.peerId}:${flashId}`);
+            void sendFlashControlToContact(peer.peerId, controlPayload, peer).then((ok) => {
+              if (!ok) {
+                flashAttemptKeyByPeerRef.current.delete(`${peer.peerId}:${flashId}`);
+              }
+            });
+          }
+        } else if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('selo:network-online'));
+        }
+
+        return { ok: true };
+      } finally {
+        setRelayKeepAlive('flash-post', false);
+      }
     },
-    [connectionState, sendFlashControlToContact]
+    [sendFlashControlToContact]
   );
 
   const handleDeleteOwnFlash = useCallback(

@@ -47,7 +47,8 @@ interface TactilePulseModalProps {
   onClose: () => void;
 }
 
-const MAX_AUDIO_CLIP_SECONDS = 6;
+const MAX_AUDIO_CLIP_SECONDS = 60;
+const MAX_AUDIO_CLIP_BYTES = 650_000;
 
 function blobToBase64(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -77,7 +78,7 @@ export const TactilePulseModal: React.FC<TactilePulseModalProps> = ({
   const [isTestActive, setIsTestActive] = useState(false);
   const [statusFeedback, setStatusFeedback] = useState<string>('');
 
-  // Quick audio clip (up to 6s)
+  // Quick audio clip (up to 60s / 1 min)
   const [isRecordingClip, setIsRecordingClip] = useState(false);
   const [clipSeconds, setClipSeconds] = useState(0);
   const [audioClip, setAudioClip] = useState<{ base64: string; mimeType: string; seconds: number } | null>(null);
@@ -266,8 +267,8 @@ export const TactilePulseModal: React.FC<TactilePulseModalProps> = ({
         if (chunks.length === 0) return;
         const mimeType = recorder.mimeType || supportedMime || 'audio/webm';
         const blob = new Blob(chunks, { type: mimeType });
-        if (blob.size > 380_000) {
-          setStatusFeedback('Áudio ficou muito grande; grave um toque de voz mais curto (até 6s).');
+        if (blob.size > MAX_AUDIO_CLIP_BYTES) {
+          setStatusFeedback('Áudio ficou muito grande; grave um áudio mais curto (até 1 min).');
           return;
         }
         const b64 = await blobToBase64(blob);
@@ -510,7 +511,7 @@ export const TactilePulseModal: React.FC<TactilePulseModalProps> = ({
                 Áudio rápido junto ao pulso (opcional)
               </p>
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                Até 6s · Toca direto se o contato permitir áudio ao vivo fechado.
+                Até 1 min (60s) · Toca direto se o contato permitir áudio ao vivo fechado.
               </p>
             </div>
             {!audioClip && !isRecordingClip && (

@@ -4463,7 +4463,7 @@ async function startServer() {
           msg.id.length > 80 ||
           typeof msg.envelope !== 'string' ||
           !msg.envelope.startsWith('SELO-LP1:') ||
-          msg.envelope.length > 900_000
+          msg.envelope.length > 1_400_000
         ) {
           return;
         }

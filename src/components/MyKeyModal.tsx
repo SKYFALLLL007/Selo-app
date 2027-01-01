@@ -20,6 +20,7 @@ import {
   generateDisposableAlias,
 } from '../lib/crypto';
 import { compressProfileAvatar } from '../lib/avatar';
+import { setRelayKeepAlive } from '../lib/serverEndpoint';
 import { FlashCameraModal } from './FlashCameraModal';
 import type { PendingAliasRecord, UserIdentity } from '../types';
 
@@ -68,15 +69,61 @@ export const MyKeyPanel: React.FC<MyKeyModalProps> = ({
   const avatarInputRef = useRef<HTMLInputElement | null>(null);
   const flashImageInputRef = useRef<HTMLInputElement | null>(null);
   const flashVideoInputRef = useRef<HTMLInputElement | null>(null);
+  const pickerReleaseTimerRef = useRef<number | null>(null);
+
+  const clearPickerReleaseTimer = useCallback(() => {
+    if (pickerReleaseTimerRef.current !== null) {
+      window.clearTimeout(pickerReleaseTimerRef.current);
+      pickerReleaseTimerRef.current = null;
+    }
+  }, []);
+
+  const openFlashGalleryPicker = useCallback(
+    (input: HTMLInputElement | null) => {
+      if (!input) return;
+      clearPickerReleaseTimer();
+      setRelayKeepAlive('flash-picker', true);
+      const handleFocusBack = () => {
+        window.removeEventListener('focus', handleFocusBack);
+        clearPickerReleaseTimer();
+        // Give Android WebView time to fire onChange before releasing keep-alive
+        pickerReleaseTimerRef.current = window.setTimeout(() => {
+          pickerReleaseTimerRef.current = null;
+          setRelayKeepAlive('flash-picker', false);
+        }, 2500);
+      };
+      window.addEventListener('focus', handleFocusBack);
+      input.click();
+    },
+    [clearPickerReleaseTimer]
+  );
+
+  useEffect(() => {
+    setRelayKeepAlive('flash-camera', Boolean(flashCameraMode));
+    return () => {
+      setRelayKeepAlive('flash-camera', false);
+    };
+  }, [flashCameraMode]);
+
+  useEffect(() => {
+    return () => {
+      clearPickerReleaseTimer();
+      setRelayKeepAlive('flash-picker', false);
+      setRelayKeepAlive('flash-upload', false);
+    };
+  }, [clearPickerReleaseTimer]);
 
   const handleFlashSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
+    clearPickerReleaseTimer();
+    setRelayKeepAlive('flash-picker', false);
     if (!file || !onPostFlash) return;
     setFlashError('');
     setFlashSuccess('');
     setShowFlashPicker(false);
     setFlashBusy(true);
+    setRelayKeepAlive('flash-upload', true);
     try {
       const res = await onPostFlash(file);
       if (res.ok) {
@@ -88,6 +135,7 @@ export const MyKeyPanel: React.FC<MyKeyModalProps> = ({
     } catch (err) {
       setFlashError(err instanceof Error ? err.message : 'Não foi possível publicar o Flash.');
     } finally {
+      setRelayKeepAlive('flash-upload', false);
       setFlashBusy(false);
     }
   };
@@ -451,7 +499,7 @@ export const MyKeyPanel: React.FC<MyKeyModalProps> = ({
                 <div className="grid grid-cols-2 gap-2">
                   <button
                     type="button"
-                    onClick={() => flashImageInputRef.current?.click()}
+                    onClick={() => openFlashGalleryPicker(flashImageInputRef.current)}
                     className="min-h-[38px] flex items-center justify-center gap-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 hover:bg-slate-100 dark:hover:bg-slate-800 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 transition-colors cursor-pointer"
                   >
                     <ImageIcon className="w-4 h-4 text-teal-700 dark:text-teal-400" />
@@ -459,7 +507,7 @@ export const MyKeyPanel: React.FC<MyKeyModalProps> = ({
                   </button>
                   <button
                     type="button"
-                    onClick={() => flashVideoInputRef.current?.click()}
+                    onClick={() => openFlashGalleryPicker(flashVideoInputRef.current)}
                     className="min-h-[38px] flex items-center justify-center gap-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 hover:bg-slate-100 dark:hover:bg-slate-800 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 transition-colors cursor-pointer"
                   >
                     <Film className="w-4 h-4 text-teal-700 dark:text-teal-400" />

@@ -37,6 +37,8 @@ import android.os.BatteryManager;
 import android.os.Debug;
 import android.provider.Settings;
 import com.getcapacitor.BridgeActivity;
+import java.net.HttpURLConnection;
+import java.net.URL;
 
 public class MainActivity extends BridgeActivity {
     private View launchOverlayView = null;
@@ -82,6 +84,7 @@ public class MainActivity extends BridgeActivity {
 
         configureSystemBarInsets();
         attachLaunchOverlay();
+        warmUpRelayServerAsync();
 
         try {
             IntentFilter filter = new IntentFilter();
@@ -137,6 +140,44 @@ public class MainActivity extends BridgeActivity {
             this.launchOverlayHandler.postDelayed(this.launchOverlayFailsafe, 2400L);
         } catch (Throwable ignored) {
         }
+    }
+
+    private void warmUpRelayServerAsync() {
+        final Context ctx = getApplicationContext();
+        Thread t = new Thread(() -> {
+            HttpURLConnection conn = null;
+            try {
+                SharedPreferences prefs = ctx.getSharedPreferences(
+                    SeloNotificationHelper.PREFS_NAME,
+                    Context.MODE_PRIVATE
+                );
+                String rawUrl = prefs.getString(
+                    SeloNotificationHelper.KEY_SERVER_URL,
+                    SeloNotificationHelper.DEFAULT_SERVER_URL
+                );
+                String baseUrl = (rawUrl == null || rawUrl.trim().isEmpty())
+                    ? SeloNotificationHelper.DEFAULT_SERVER_URL
+                    : rawUrl.trim().replaceAll("/+$", "");
+                URL url = new URL(baseUrl + "/api/health");
+                conn = (HttpURLConnection) url.openConnection();
+                conn.setRequestMethod("GET");
+                conn.setUseCaches(false);
+                conn.setConnectTimeout(4500);
+                conn.setReadTimeout(4500);
+                conn.getResponseCode();
+            } catch (Throwable ignored) {
+                // Best-effort early connection warm-up during splash overlay
+            } finally {
+                if (conn != null) {
+                    try {
+                        conn.disconnect();
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+        }, "selo-relay-warmup");
+        t.setDaemon(true);
+        t.start();
     }
 
     public void dismissLaunchOverlay() {

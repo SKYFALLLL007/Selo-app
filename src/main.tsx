@@ -67,7 +67,7 @@ import './index.css';
 import { applyAppearancePreferences, loadAppearancePreferences } from './lib/preferences';
 import { hydrateSecureLocalStore } from './lib/secureLocalStore';
 import { seloSentinelAI } from './lib/seloSentinelAI';
-import { isNativeCapacitorRuntime } from './lib/serverEndpoint';
+import { isNativeCapacitorRuntime, warmUpRelayServer } from './lib/serverEndpoint';
 
 applyAppearancePreferences(loadAppearancePreferences());
 
@@ -130,6 +130,8 @@ if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
 }
 
 async function bootstrap() {
+  // Start DNS/TCP/TLS and server wake-up immediately while the splash overlay is visible
+  warmUpRelayServer();
   try {
     await Promise.race([
       hydrateSecureLocalStore(),
